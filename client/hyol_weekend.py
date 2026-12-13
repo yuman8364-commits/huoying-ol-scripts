@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import datetime
 
 import hyol_scheduler as hs
-from hyol_errors import TaskUnavailable
+from hyol_errors import TaskUnavailable, pending_if, require_verified
 
 
 class WeekendUnavailable(TaskUnavailable):
@@ -50,26 +50,22 @@ def run_all(r) -> None:
             if name == 'daruma':
                 from hyol_daruma import is_weekend as daruma_open_day
                 if not daruma_open_day():
-                    if daruma_pending:
-                        raise hs.PendingError('达摩原操作仍未决，日历门关闭；保留原页面，不转开拼图')
+                    pending_if(daruma_pending, '达摩原操作仍未决，日历门关闭；保留原页面，不转开拼图')
                     raise WeekendUnavailable('达摩未通过周末五点活动日门；未核实游戏开放状态')
             handler(r)
         except WeekendUnavailable as exc:
             unavailable.append(str(exc))
             r.event('weekend_activity_unavailable', activity=name, detail=str(exc))
             continue
-        if name == 'puzzle' and not progress_complete(record.get('puzzle')):
-            raise hs.PendingError('三个拼图难度的通关和领奖证据尚未齐全')
+        pending_if(name == 'puzzle' and not progress_complete(record.get('puzzle')), '三个拼图难度的通关和领奖证据尚未齐全')
         if name == 'daruma':
             if not legacy_pending:
                 current = r.record('daruma')
-                if not daruma_verified(current):
-                    raise hs.PendingError('达摩独立执行器未提供奖励归零及断点证据')
+                require_verified(daruma_verified(current), '达摩独立执行器未提供奖励归零及断点证据')
                 current.update(status='done',task_completed=True,home_returned=True,finished_at=hs.now_iso())
                 record.update({key:current[key] for key in ('remaining','zero_verified','zero_evidence','checkpoint')})
                 record['daruma_engine'] = 'standalone'
-            if not (record.get('zero_verified') and record.get('zero_evidence')):
-                raise hs.PendingError('达摩剩余次数为0的证据缺失，不把跳过记为完成')
+            require_verified(record.get('zero_verified') and record.get('zero_evidence'), '达摩剩余次数为0的证据缺失，不把跳过记为完成')
             record['legacy_daruma_finished'] = bool(record.get('zero_verified') and record.get('zero_evidence'))
             record['daruma_game_day'] = activity_day()
             r.save()

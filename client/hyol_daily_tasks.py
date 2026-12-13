@@ -14,8 +14,10 @@ import tkinter as tk
 from tkinter import ttk
 import numpy as np
 
+from hyol_checkpoints import save_fields
 import hyol_scheduler as hs
-from hyol_errors import TaskUnavailable
+from hyol_errors import TaskUnavailable, pending_if, require_verified
+from hyol_client_tools import TaskWindow
 from hyol_daruma_task import verified as daruma_verified
 
 VERSION = '2026.10.24.1'
@@ -111,8 +113,7 @@ class DailyScheduler(hs.Scheduler):
         runners = getattr(self, '_combat_navigators', {})
         if account.name in runners:
             self.navigator = runners[account.name]
-        if getattr(self, 'navigator', None) is None:
-            raise hs.PendingError('生存演习入口缺少当前账号的任务上下文')
+        pending_if(getattr(self, 'navigator', None) is None, '生存演习入口缺少当前账号的任务上下文')
         self.navigator.enter("survival")
 
     def _ensure_survival_battle_x2(self, slot, frame=None):
@@ -133,10 +134,8 @@ class DailyScheduler(hs.Scheduler):
         if not self._battle_auto_on_visible(frame):
             return False
         status = self.state.action_status(account.name, action)
-        if status == 'pending':
-            raise hs.PendingError('生存二倍速切换结果未核实；禁止重复点击切换按钮')
-        if status == 'done':
-            raise hs.PendingError('本场二倍速曾确认开启，但当前画面又显示x1；保留状态待核实')
+        pending_if(status == 'pending', '生存二倍速切换结果未核实；禁止重复点击切换按钮')
+        pending_if(status == 'done', '本场二倍速曾确认开启，但当前画面又显示x1；保留状态待核实')
         anchors = ['battle_auto_on.bmp', 'battle_auto_on_current.bmp',
                    'battle_auto_on_current_core.bmp', 'battle_speed_x1.png']
         if not self.click_template(
@@ -146,8 +145,7 @@ class DailyScheduler(hs.Scheduler):
                     self._battle_auto_on_visible(fresh)
                     and self.template('battle_speed_x1.png', roi, fresh, threshold=.84)[0]):
             return False
-        if not self.wait_template('battle_speed_x2.png', roi, 1.2, threshold=.84):
-            raise hs.PendingError('生存二倍速切换已发送，但x2状态尚未确认')
+        require_verified(self.wait_template('battle_speed_x2.png', roi, 1.2, threshold=.84), '生存二倍速切换已发送，但x2状态尚未确认')
         self.commit_action(account, action, '生存战斗速度已从x1切换并确认x2')
         self.event('survival_battle_speed_x2_verified', account, index=slot.next_index)
         return True
@@ -340,8 +338,7 @@ class DailyRunner:
             self.event('daily_entry_verified',task=task,detail='生存演习顶部入口已核实')
             return
         if not self.visible("daily_practice_anchor.bmp", DAILY_ROI):
-            if not s.main_ready():
-                raise hs.PendingError("请停留在游戏主界面、日常秘炼或当前任务页面")
+            require_verified(s.main_ready(), "请停留在游戏主界面、日常秘炼或当前任务页面")
             self.click("daily_practice_toolbar.bmp", (651,69,851,169), 20,20,
                        "daily_open", ["anchor_top_menu.bmp"])
             self.wait("daily_practice_anchor.bmp", DAILY_ROI)
@@ -385,8 +382,7 @@ class DailyRunner:
             self.wait(detail,(1090,310,1220,350),5)
         participate_roi = (1051,569,1351,819)
         if self.visible("daily_participate_disabled_current.bmp", participate_roi, threshold=.98):
-            if task == "group":
-                raise hs.PendingError("组队副本当前未开放（开放时间08:00—24:00），未点击灰色参与按钮")
+            pending_if(task == "group", "组队副本当前未开放（开放时间08:00—24:00），未点击灰色参与按钮")
             raise hs.PendingError(f"{LABELS[task]}当前不可参与，未点击灰色参与按钮")
         self.click("daily_participate.bmp", participate_roi,51,18,
                    "daily_participate_"+task,["daily_practice_anchor.bmp",detail],
@@ -465,8 +461,7 @@ class DailyRunner:
                 if task == 'wanted':
                     actions = self.scheduler.state.accounts[self.account.name].get('actions', {})
                     keys = [key for key in actions if key.startswith('daily_wanted_')]
-                    if any(actions[key].get('status') == 'pending' for key in keys):
-                        raise hs.PendingError('通缉上次操作仍未核实，先续接结果')
+                    pending_if(any(actions[key].get('status') == 'pending' for key in keys), '通缉上次操作仍未核实，先续接结果')
                     rec.setdefault('action_history', []).append({key: actions.pop(key) for key in keys})
                     rec['phase'] = 'ready'
                     self.scheduler.state.save_account(self.account.name)
@@ -487,10 +482,8 @@ class DailyRunner:
             battle = rec["completed"] + 1
             self.poll_group(battle)
             after = s._read_team_reward_remaining(self.account,hs.TEAM_ACTIVITY_BY_KEY["group_instance"],s.capture())
-            if after != rec["reward_before"] - 1 and not self.friendship_settled(rec):
-                raise hs.PendingError("组队续接后奖励次数不符")
-            rec.update(completed=battle,phase="ready")
-            self.save()
+            pending_if(after != rec["reward_before"] - 1 and not self.friendship_settled(rec), "组队续接后奖励次数不符")
+            save_fields(self, rec, completed=battle, phase="ready")
         # Prepare the preset before the first entry. The former flow entered
         # only to read a counter, closed it, then entered again even for keep.
         formation_prepared='group' in self.__dict__.get('_activity_formations',{})
@@ -510,8 +503,7 @@ class DailyRunner:
             if 1 <= reward_delta <= reward_before:
                 s.wait_interruptible(1)
                 if self.visible(PAGE_ANCHORS["group"],PAGE_ROIS["group"]) and s._read_team_reward_remaining(self.account,hs.TEAM_ACTIVITY_BY_KEY["group_instance"],s.capture()) == after and (reward_before-after == reward_delta or self.friendship_settled(rec)):
-                    rec.update(completed=rec["completed"]+reward_delta,phase="ready")
-                    self.save()
+                    save_fields(self, rec, completed=rec["completed"]+reward_delta, phase="ready")
                     self.event("daily_group_settlement_reconciled",detail=f"稳定返回选择页且奖励次数减少{reward_delta}，补记{reward_delta}场自动结算")
             elif reward_delta == 0 and rec["phase"] == "running":
                 # A manual stop can land after the selection/solo-confirm
@@ -538,8 +530,7 @@ class DailyRunner:
                     for suffix in ("select", "solo_confirm"):
                         s.state.set_action(self.account.name,f"daily_group_{battle}_{suffix}","new",
                                            "暂停恢复：稳定选择页且奖励未减少，确认尚未入场")
-                    rec["phase"] = "ready"
-                    self.save()
+                    save_fields(self, rec, phase="ready")
                     self.event("daily_group_unstarted_reopened",detail="暂停发生在实际入场前，已安全恢复本场重试")
         if self.group_selection_cancelled and rec["phase"] in ("start_pending", "running"):
             remaining = s._read_team_reward_remaining(self.account, hs.TEAM_ACTIVITY_BY_KEY["group_instance"],s.capture())
@@ -547,15 +538,12 @@ class DailyRunner:
                     or self.friendship_remaining() == rec.get('friendship_before')):
                 battle = rec["completed"] + 1
                 s.state.set_action(self.account.name,f"daily_group_{battle}_select","new","实机未组队确认框已取消，奖励次数未变化，尚未入场")
-                rec["phase"] = "ready"
-                self.save()
-        if rec["phase"] != "ready":
-            raise hs.PendingError("上次组队副本战斗未完整结算，保留断点，不能重复开战")
+                save_fields(self, rec, phase="ready")
+        pending_if(rec["phase"] != "ready", "上次组队副本战斗未完整结算，保留断点，不能重复开战")
         if self.group_needs_more(rec):
             remaining_now = s._read_team_reward_remaining(self.account,hs.TEAM_ACTIVITY_BY_KEY["group_instance"],s.capture())
             if remaining_now == 0:
-                rec["reward_exhausted"] = True
-                self.save()
+                save_fields(self, rec, reward_exhausted=True)
             elif not formation_prepared:
                 self.close_page("group")
                 self.ensure_activity_formation('group')
@@ -563,8 +551,7 @@ class DailyRunner:
         while self.group_needs_more(rec):
             remaining = s._read_team_reward_remaining(self.account, hs.TEAM_ACTIVITY_BY_KEY["group_instance"],s.capture())
             if remaining == 0:
-                rec["reward_exhausted"] = True
-                self.save()
+                save_fields(self, rec, reward_exhausted=True)
                 break
             battle = rec["completed"] + 1
             rec.update(phase="start_pending", reward_before=remaining)
@@ -573,14 +560,12 @@ class DailyRunner:
             self.save()
             self.once("team_instance_hard_card.bmp",(550,300,950,650),200,130,
                       f"daily_group_{battle}_select")
-            rec["phase"] = "running"
-            self.save()
+            save_fields(self, rec, phase="running")
             self.poll_group(battle)
             after = s._read_team_reward_remaining(self.account, hs.TEAM_ACTIVITY_BY_KEY["group_instance"],s.capture())
             if after != remaining - 1 and not self.friendship_settled(rec):
                 raise hs.PendingError(f"组队结算后奖励次数未减少1：{remaining}→{after}，本场未计完成")
-            rec.update(completed=battle,phase="ready")
-            self.save()
+            save_fields(self, rec, completed=battle, phase="ready")
             self.event("daily_battle_complete", task="group", completed=battle, requested=self.group_count)
         self.close_page("group")
 
@@ -626,15 +611,13 @@ class DailyRunner:
                 raise hs.PendingError("组队副本60秒未确认阶段进展，保留原战斗")
             if self.visible("arena_loading_anchor.bmp", hs.ARENA_LOADING_ROI,f, .90):
                 loading_since = loading_since or time.monotonic()
-                if time.monotonic()-loading_since >= 60:
-                    raise hs.PendingError("游戏超时：玩家加载60秒无进展")
+                pending_if(time.monotonic()-loading_since >= 60, "游戏超时：玩家加载60秒无进展")
                 s.wait_interruptible(.4)
                 continue
             loading_since = None
             result = s._team_result_template(f)
             reward = s._team_reward_result_visible(f)
-            if self.visible("group_return_game_current.bmp",GROUP_RETURN_ROI,f,.90):
-                raise hs.PendingError('返回游戏按钮存在，但结算标题尚未核实，保留原场')
+            pending_if(self.visible("group_return_game_current.bmp",GROUP_RETURN_ROI,f,.90), '返回游戏按钮存在，但结算标题尚未核实，保留原场')
             if self.visible("group_solo_warning_current.bmp",(760,480,1150,540),f,.95):
                 self.dismiss_login_warning()
                 self.once("group_solo_confirm_current.bmp",(810,530,960,600),50,17,f"daily_group_{battle}_solo_confirm")
@@ -655,8 +638,7 @@ class DailyRunner:
                 self.once("team_leader_final_start.bmp",(650,400,1250,850),55,18,f"daily_group_{battle}_final_start")
             elif self.visible("battle_auto_off.bmp",hs.BATTLE_AUTO_ROI,f):
                 self.click("battle_auto_off.bmp",hs.BATTLE_AUTO_ROI,29,29,f"daily_group_{battle}_auto",["battle_auto_off.bmp"])
-                if not s._wait_battle_auto_on(5):
-                    raise hs.PendingError("组队副本自动战斗未确认开启")
+                require_verified(s._wait_battle_auto_on(5), "组队副本自动战斗未确认开启")
             elif self.ensure_battle_x2(f,battle):
                 continue
             elif self.visible(PAGE_ANCHORS["group"],PAGE_ROIS["group"],f):
@@ -668,8 +650,7 @@ class DailyRunner:
                         continue
                     if transition_since is None:
                         transition_since = time.monotonic()
-                    if time.monotonic()-transition_since >= 60:
-                        raise hs.PendingError("组队副本60秒未离开选择页或未确认结算，不计数")
+                    pending_if(time.monotonic()-transition_since >= 60, "组队副本60秒未离开选择页或未确认结算，不计数")
                     s.wait_interruptible(.4)
                     continue
                 stable = True
@@ -701,15 +682,13 @@ class DailyRunner:
         # Use the tested score-checkpoint state machine, scoped to this account.
         self.scheduler.accounts = [self.account]
         self.scheduler.run_combat_interleaved("survival")
-        if self.scheduler.state.module_status(self.account.name, "survival") != "done":
-            raise hs.PendingError("生存演习仍有未核实战斗或奖励，保留断点")
+        pending_if(self.scheduler.state.module_status(self.account.name, "survival") != "done", "生存演习仍有未核实战斗或奖励，保留断点")
         if not self.scheduler.wait_until_main(8):
             # The reward page can repaint after the module close click. Use the
             # shared guarded return path to finish the transition; it never
             # retries a combat or reward action.
             self.return_to_main()
-        if not self.scheduler.main_ready():
-            raise hs.PendingError("生存演习结束后未确认主界面")
+        require_verified(self.scheduler.main_ready(), "生存演习结束后未确认主界面")
         from hyol_task_progress import survival_execution_counts
         self.record('survival').update(survival_execution_counts(
             self.scheduler.state.accounts[self.account.name]))
@@ -719,8 +698,7 @@ class DailyRunner:
         s, rec = self.scheduler, self.record("wanted")
         if rec["phase"] == "running":
             if self.visible("wanted_available_auto_current.bmp",(1650,450,1910,560),threshold=.92):
-                rec["phase"] = "ready"
-                self.save()
+                save_fields(self, rec, phase="ready")
                 self.click("wanted_available_auto_current.bmp",(1650,450,1910,560),108,15,
                            "daily_recover_wanted_from_task_auto",["wanted_available_auto_current.bmp"])
                 self.wait(PAGE_ANCHORS["wanted"],PAGE_ROIS["wanted"],45)
@@ -734,22 +712,18 @@ class DailyRunner:
         if self.wanted_selection_cancelled and rec["phase"] == "auto_pending":
             s.state.set_action(self.account.name,"daily_wanted_auto","new","单人确认框已取消，自动链尚未启动")
             rec["phase"] = "ready"
-        if rec["phase"] != "ready":
-            raise hs.PendingError("上次通缉自动链结果未知，禁止重新点击自动完成")
-        rec["phase"] = "auto_pending"
-        self.save()
+        pending_if(rec["phase"] != "ready", "上次通缉自动链结果未知，禁止重新点击自动完成")
+        save_fields(self, rec, phase="auto_pending")
         action = "daily_wanted_auto"
         self.click("wanted_team_auto.bmp",(1050,300,1300,500),58,17,action,["wanted_team_anchor.bmp"],True)
         start_deadline = time.monotonic()+30
         while self.visible("wanted_team_anchor.bmp",PAGE_ROIS["wanted"]):
-            if time.monotonic() >= start_deadline:
-                raise hs.PendingError("通缉自动完成未离开任务页，保留待确认")
+            pending_if(time.monotonic() >= start_deadline, "通缉自动完成未离开任务页，保留待确认")
             if self.visible("wanted_solo_warning_current.bmp",(780,500,1135,570),threshold=.95):
                 self.once("wanted_solo_yes_current.bmp",(810,555,945,620),50,15,"daily_wanted_solo_yes")
             s.wait_interruptible(.4)
         s.commit_action(self.account,action,"已确认单人提示并离开通缉任务页")
-        rec["phase"] = "running"
-        self.save()
+        save_fields(self, rec, phase="running")
         return self.poll_wanted(rec)
 
     def poll_wanted(self, rec):
@@ -760,16 +734,14 @@ class DailyRunner:
         while time.monotonic() < deadline:
             s.check_stop()
             f = s.capture()
-            if self.visible("offline_login_prompt.bmp",(780,450,1140,660),f,.98):
-                raise hs.PendingError("通缉过程中账号掉线，保留待处理")
+            pending_if(self.visible("offline_login_prompt.bmp",(780,450,1140,660),f,.98), "通缉过程中账号掉线，保留待处理")
             if time.monotonic() >= next_report:
                 self.event("daily_wanted_observed",detail="通缉自动链运行中，等待任务列表清空")
                 next_report = time.monotonic()+15
             if s.main_ready(f) and hs.wanted_task_list_is_empty(f):
                 stable += 1
                 if stable >= 5:
-                    rec.update(phase="ready",completed=1)
-                    self.save()
+                    save_fields(self, rec, phase="ready", completed=1)
                     return
             else:
                 stable = 0
@@ -789,8 +761,7 @@ class DailyRunner:
         self.click("battle_speed_x1.png",SPEED_ROI,14,14,
                    f"daily_group_{battle}_speed_x2",anchors,
                    threshold=.84, anchor_threshold=.90)
-        if not self.scheduler.wait_template("battle_speed_x2.png",SPEED_ROI,5,threshold=.84):
-            raise hs.PendingError("战斗速度未确认切换到x2")
+        require_verified(self.scheduler.wait_template("battle_speed_x2.png",SPEED_ROI,5,threshold=.84), "战斗速度未确认切换到x2")
         self.event("daily_battle_speed_verified",detail=f"第{battle}场战斗已切换x2")
         return True
 
@@ -843,8 +814,7 @@ class DailyRunner:
                         s.save_raw_evidence(frame,self.account,activity+'_formation_kept','observed'))
                 raise hs.PendingError('阵容入口后的页面未确认，保留当前页面')
         frame=s.capture()
-        if not self.visible('ninja_close_current.bmp',(1570,100,1640,175),frame,.95):
-            raise hs.PendingError('阵容页关闭按钮未确认，未切换预设')
+        require_verified(self.visible('ninja_close_current.bmp',(1570,100,1640,175),frame,.95), '阵容页关闭按钮未确认，未切换预设')
         for mode in priority:
             already=(self.visible('ninja_main_selected_current.bmp',presets,frame,.98)
                      if mode=='main' else fast_selected(frame))
@@ -864,8 +834,7 @@ class DailyRunner:
         evidence=s.save_raw_evidence(s.capture(),self.account,activity+'_formation_'+(selected or 'kept'),'verified')
         self.click('ninja_close_current.bmp',(1570,100,1640,175),20,20,
                    'daily_'+activity+'_close_formation',['ninja_page_current.bmp'],threshold=.95)
-        if not s.wait_main_after_close(self.account,'ninja_page_current.bmp',page_roi):
-            raise hs.PendingError('阵容检查后未核实返回主界面')
+        require_verified(s.wait_main_after_close(self.account,'ninja_page_current.bmp',page_roi), '阵容检查后未核实返回主界面')
         label={'fast':'速刷','main':'主力'}.get(selected)
         return save_result(selected or 'keep',
             (label+'预设已核实，上阵4/4' if selected else '未识别到'+('速刷或主力' if activity=='group' else '主力')+'预设，保持当前阵容'),evidence)
@@ -877,8 +846,7 @@ class DailyRunner:
         s = self.scheduler
         page_roi = (300,270,490,345)
         if not self.visible("ninja_page_current.bmp",page_roi):
-            if not s.main_ready():
-                raise hs.PendingError("阵容核对前未确认主界面，停止开战")
+            require_verified(s.main_ready(), "阵容核对前未确认主界面，停止开战")
             self.click("ninja_toolbar_current.bmp",(1380,950,1490,1030),20,14,
                        "daily_open_ninja",["anchor_top_menu.bmp"])
             self.wait("ninja_page_current.bmp",page_roi)
@@ -907,8 +875,7 @@ class DailyRunner:
             for name in fast_selected
         ) and not fast_gold(s.capture()):
             ok, _score, x, y = s.template("ninja_fast_unselected_current.bmp", (490,295,595,760), threshold=.95)
-            if not ok:
-                raise hs.PendingError("速刷／鲨鱼预设按钮未确认，停止开战")
+            require_verified(ok, "速刷／鲨鱼预设按钮未确认，停止开战")
             self.click("ninja_fast_unselected_current.bmp", (490,295,595,760), 27, 13,
                        "daily_select_fast_formation", ["ninja_page_current.bmp"])
             self.fast_preset_point = (x, y)
@@ -925,8 +892,7 @@ class DailyRunner:
         evidence = s.save_raw_evidence(s.capture(),self.account,self.formation+"_formation_verified","verified")
         self.event("daily_formation_verified",detail=detail+"；本次启动不再重复查询",evidence=str(evidence))
         self.click("ninja_close_current.bmp",(1570,100,1640,175),20,20,"daily_close_ninja",["ninja_page_current.bmp"])
-        if not s.wait_main_after_close(self.account, "ninja_page_current.bmp", page_roi):
-            raise hs.PendingError("阵容核对后未返回主界面")
+        require_verified(s.wait_main_after_close(self.account, "ninja_page_current.bmp", page_roi), "阵容核对后未返回主界面")
 
     def bind(self):
         s = self.scheduler
@@ -937,8 +903,7 @@ class DailyRunner:
             context = getattr(s, 'run_context', None)
             if (context and isinstance(context.binding,dict) and context.binding.get('resumed_original_binding')
                     and tuple(getattr(self,'selected_tasks',())) == ('training_record',)):
-                if len(context.binding['mapping']) != 1:
-                    raise hs.PendingError('独立修行录原范围不是单窗口，未扩大或缩小账号范围')
+                pending_if(len(context.binding['mapping']) != 1, '独立修行录原范围不是单窗口，未扩大或缩小账号范围')
                 context.adopt_solo(s)
                 self.account=next(iter(s.accounts))
                 from hyol_checkpoints import load_tasks
@@ -1011,8 +976,7 @@ class DailyRunner:
             close_shells(s,self.account,cancel_prompt=True)
         if self.visible("ninja_page_current.bmp",(300,270,490,345)):
             self.click("ninja_close_current.bmp",(1570,100,1640,175),20,20,"daily_bootstrap_close_ninja",["ninja_page_current.bmp"])
-            if not s.wait_until_main(8):
-                raise hs.PendingError("关闭忍者界面后未返回主界面")
+            require_verified(s.wait_until_main(8), "关闭忍者界面后未返回主界面")
         if self.visible("group_solo_warning_current.bmp",(760,480,1150,540),threshold=.95):
             self.click("group_solo_cancel_current.bmp",(960,530,1100,600),50,17,
                        "daily_cancel_unstarted_group",["group_solo_warning_current.bmp"])
@@ -1026,12 +990,10 @@ class DailyRunner:
         if self.visible('strong_approach_anchor.bmp',(250,80,1720,950)):
             self.click('team_activity_close.bmp',(1300,280,1420,390),17,17,
                        'daily_bootstrap_close_strong',['strong_approach_anchor.bmp'])
-            if not s.wait_absent('strong_approach_anchor.bmp',(250,80,1720,950),8):
-                raise hs.PendingError('强者页面未关闭')
+            require_verified(s.wait_absent('strong_approach_anchor.bmp',(250,80,1720,950),8), '强者页面未关闭')
         if self.visible("daily_practice_anchor.bmp",DAILY_ROI):
             self.click("daily_practice_close.bmp",(1370,200,1460,280),20,20,"daily_bootstrap_close",["daily_practice_anchor.bmp"])
-            if not s.wait_until_main(8):
-                raise hs.PendingError("关闭日常秘炼后未返回主界面")
+            require_verified(s.wait_until_main(8), "关闭日常秘炼后未返回主界面")
         # Ranking is a solo-only page and is therefore not part of TASKS.
         # A previous safe stop can leave it open and hide the normal identity
         # strip; close only after its page anchor is positively matched.
@@ -1040,8 +1002,7 @@ class DailyRunner:
             if self.visible("ranking_page.bmp", ranking_page):
                 self.click("ranking_close.bmp",(1600,95,1670,160),17,17,
                            "daily_bootstrap_close_ranking",["ranking_page.bmp"])
-                if not s.wait_until_main(8):
-                    raise hs.PendingError("关闭排位赛后未返回主界面")
+                require_verified(s.wait_until_main(8), "关闭排位赛后未返回主界面")
         if self.generic_current_window and not s.main_ready() and not any(
             self.visible(PAGE_ANCHORS[task],PAGE_ROIS[task]) for task in TASKS
         ):
@@ -1109,8 +1070,7 @@ class DailyRunner:
 
     def welfare(self):
         self.scheduler.module_welfare(self.account)
-        if not self.scheduler.welfare_claims_complete(self.account):
-            raise hs.PendingError('在线福利尚未全部核实领取')
+        require_verified(self.scheduler.welfare_claims_complete(self.account), '在线福利尚未全部核实领取')
 
     def anniversary(self):
         from hyol_anniversary import run
@@ -1146,8 +1106,7 @@ class DailyRunner:
                 self.record('arena').update(outcome)
                 self.save()
             raise
-        if self.scheduler.state.module_status(self.account.name, 'arena') != 'done':
-            raise hs.PendingError('竞技场尚未核实每日目标')
+        pending_if(self.scheduler.state.module_status(self.account.name, 'arena') != 'done', '竞技场尚未核实每日目标')
 
     def strong(self):
         from dataclasses import replace
@@ -1159,8 +1118,7 @@ class DailyRunner:
         team = hs.Team(0,(self.account.name,))
         rec = self.record('strong')
         self.scheduler.run_verified_strong_approach(team, self.account, spec, target_count=None)
-        rec['completed'] = self.scheduler._next_team_attempt_index(team,self.account,spec)-1
-        self.save()
+        save_fields(self, rec, completed=self.scheduler._next_team_attempt_index(team,self.account,spec)-1)
 
     def run(self):
         from hyol_escort import EscortNotOpen, verified as escort_verified
@@ -1178,8 +1136,7 @@ class DailyRunner:
         skipped = []
         try:
             owned = lease.acquire()
-            if not owned:
-                raise hs.PendingError("已有脚本占用游戏窗口，请等其结束")
+            require_verified(owned, "已有脚本占用游戏窗口，请等其结束")
             if getattr(self, 'run_context', None):
                 self.run_context.begin()
             self.scheduler.start_f12_monitor()
@@ -1204,8 +1161,7 @@ class DailyRunner:
                         and (task != 'ranking' or rec.get('zero_verified'))
                         and (task != 'daruma' or daruma_verified(rec))
                         and (task != 'escort' or escort_verified(rec))):
-                    rec["last_error"] = ""
-                    self.save()
+                    save_fields(self, rec, last_error="")
                     self.event("daily_task_skipped",task=task,detail="本日已有完整完成记录")
                     continue
                 if task=='quiz':
@@ -1216,8 +1172,7 @@ class DailyRunner:
                         skipped.append(str(exc));self.save()
                         self.event('daily_task_pending',task=task,detail=str(exc))
                         continue
-                rec["status"] = "running"
-                self.save()
+                save_fields(self, rec, status="running")
                 self.event("daily_task_started",task=task,detail=LABELS[task]+"开始")
                 task_already_finished = rec.get("task_completed", False) and (
                     task != "group" or not self.group_needs_more(rec)) and (task != 'ranking' or rec.get('zero_verified')) and (
@@ -1240,8 +1195,7 @@ class DailyRunner:
                         self.save()
                         self.event('daily_task_pending', task=task, detail=str(exc))
                         self.return_to_main()
-                        rec['home_returned']=True
-                        self.save()
+                        save_fields(self, rec, home_returned=True)
                         if task=='arena' and rec.get('outcome')=='quota_exhausted':
                             from hyol_daily_observation import after_task
                             after_task(self,task)
@@ -1252,12 +1206,10 @@ class DailyRunner:
                     if partial:
                         from hyol_escort import remaining_verified
                         result = self.record('escort_remaining')
-                        if not remaining_verified(result,partial):
-                            raise hs.PendingError('剩余押镖完成及回村凭据不足，保留待处理')
-                        rec.update(status='pending',task_completed=False,home_returned=True,
-                                   partial_scope='remaining_only',partial_completed=partial,
-                                   last_error='仅本次剩余押镖已核实，此前次数未补记为脚本完成')
-                        self.save()
+                        require_verified(remaining_verified(result,partial), '剩余押镖完成及回村凭据不足，保留待处理')
+                        save_fields(self, rec, status='pending', task_completed=False, home_returned=True,
+                                    partial_scope='remaining_only', partial_completed=partial,
+                                    last_error='仅本次剩余押镖已核实，此前次数未补记为脚本完成')
                         self.event('daily_task_partial_complete',task=task,
                                    detail=f'本次剩余{partial}次押镖和回村已核实；此前次数保留原记录',
                                    evidence=result['legs'][-1]['completion_evidence'])
@@ -1267,13 +1219,11 @@ class DailyRunner:
                         rec.update(status='skipped',task_completed=False,home_returned=True,last_error='')
                         self.save()
                         continue
-                    rec.update(task_completed=True)
-                    self.save()
+                    save_fields(self, rec, task_completed=True)
                 preserve = getattr(self,'preserve_activity_page',None)
                 if callable(preserve) and preserve(task):
-                    rec.update(status='done',activity_ready=True,team_preserved=True,
-                               home_returned=False,finished_at=hs.now_iso(),last_error='')
-                    self.save()
+                    save_fields(self, rec, status='done', activity_ready=True, team_preserved=True,
+                                home_returned=False, finished_at=hs.now_iso(), last_error='')
                     evidence=self.scheduler.save_raw_evidence(self.scheduler.capture(),self.account,
                                                              'daily_'+task+'_current_complete','verified')
                     self.event('daily_task_complete',task=task,completion_scope='current_account',
@@ -1283,8 +1233,7 @@ class DailyRunner:
                 if not rec.get('home_returned'):
                     self.return_to_main()
                 rec["home_returned"] = True
-                rec.update(status="done",finished_at=hs.now_iso(),last_error="")
-                self.save()
+                save_fields(self, rec, status="done", finished_at=hs.now_iso(), last_error="")
                 evidence = self.scheduler.save_raw_evidence(self.scheduler.capture(),self.account,"daily_"+task+"_complete","verified")
                 self.event("daily_task_complete",task=task,detail=LABELS[task]+"完成并返回主界面",evidence=str(evidence))
                 if task in ('quiz','arena','ranking','survival','escort') and not rec.get('preexisting_complete'):
@@ -1355,13 +1304,11 @@ class DailyRunner:
         """Leave the account managed only after every selected task settled."""
         from hyol_managed import blocking_tasks
         tasks = self.selected_tasks
-        if not tasks or blocking_tasks(self, tasks):
-            raise hs.PendingError('单人日常仍有未完成或未回村任务，不能开始托管')
+        pending_if(not tasks or blocking_tasks(self, tasks), '单人日常仍有未完成或未回村任务，不能开始托管')
         self.scheduler.check_stop()
         self.current = 'managed'
         rec = self.record('managed')
-        rec.update(status='running', task_completed=False, last_error='')
-        self.save()
+        save_fields(self, rec, status='running', task_completed=False, last_error='')
         incomplete = [task for task in tasks if not self.record(task).get('task_completed')]
         detail = ('竞技场战令已用尽并回村，未达成奖励保留，开始最后托管'
                   if incomplete else '单人日常完成，开始托管')
@@ -1369,13 +1316,12 @@ class DailyRunner:
         self.scheduler.run_managed_gate(self.account)
         evidence = self.scheduler.save_raw_evidence(
             self.scheduler.capture(), self.account, 'solo_managed_complete', 'verified')
-        rec.update(status='done', task_completed=True, finished_at=hs.now_iso(),
-                   evidence=str(evidence), last_error='')
-        self.save()
+        save_fields(self, rec, status='done', task_completed=True, finished_at=hs.now_iso(),
+                    evidence=str(evidence), last_error='')
         self.event('daily_task_complete', task='managed', detail='已确认托管中', evidence=str(evidence))
 
 
-class DailyClient(tk.Tk):
+class DailyClient(TaskWindow):
     def __init__(self,task, *, config_path=None, generic_current_window=True):
         super().__init__()
         self.task = task
@@ -1383,7 +1329,7 @@ class DailyClient(tk.Tk):
         self.geometry("800x680+50+100")
         self.events = queue.Queue()
         self.runner = None
-        self.worker = None
+        self.worker: threading.Thread | None = None
         self.config_path = config_path
         self.generic_current_window = generic_current_window
         self.count = tk.IntVar(value=5)
@@ -1427,18 +1373,7 @@ class DailyClient(tk.Tk):
         if task == 'all':
             self.managed_control = ttk.Checkbutton(body,text='最后进入托管',variable=self.managed_enabled)
             self.managed_control.pack(anchor='w',pady=(8,0))
-        controls = ttk.Frame(body)
-        controls.pack(fill="x",pady=12)
-        self.start_button = ttk.Button(controls,text="开始 / 继续",command=self.start)
-        self.start_button.pack(side="left")
-        ttk.Button(controls,text="停止",command=self.stop).pack(side="left",padx=12)
-        ttk.Label(body,textvariable=self.status,wraplength=710).pack(anchor="w",pady=8)
-        from hyol_client_tools import add_diagnostic_controls
-        add_diagnostic_controls(body, hs.ROOT, lambda: self.runner.scheduler if self.runner else None)
-        self.log = tk.Text(body,state="disabled",wrap="word")
-        self.log.pack(fill="both",expand=True)
-        self.protocol("WM_DELETE_WINDOW",self.close)
-        self.after(150,self.drain)
+        self.add_runner_controls(body, hs.ROOT, 710, padding=12)
 
     def start(self):
         if self.worker and self.worker.is_alive():
@@ -1454,58 +1389,26 @@ class DailyClient(tk.Tk):
         except (ValueError,tk.TclError) as exc:
             self.status.set(str(exc))
             return
-        self.start_button.configure(state="disabled")
+        self.launch("运行中，请保持游戏窗口可见，不切换账号")
+
+    def set_running(self, running):
+        super().set_running(running)
+        state = "disabled" if running else "normal"
         for check in self.task_checks:
-            check.configure(state="disabled")
-        if hasattr(self,"spin"):
-            self.spin.configure(state="disabled")
-            self.until_zero_check.configure(state="disabled")
-        if hasattr(self, "arena_spin"):
-            self.arena_spin.configure(state="disabled")
-        self.formation_box.configure(state="disabled")
-        self.status.set("运行中，请保持游戏窗口可见，不切换账号")
-        self.iconify()
-        self.worker = threading.Thread(target=self.runner.run,daemon=False)
-        self.worker.start()
+            check.configure(state=state)
+        for key in ("spin", "until_zero_check", "arena_spin"):
+            if hasattr(self, key):
+                getattr(self, key).configure(state=state)
+        self.formation_box.configure(state="disabled" if running else "readonly")
 
-    def stop(self):
-        if self.runner:
-            self.runner.scheduler.stop.set()
+    def log_event(self, name):
+        return name.startswith("daily_") or name in ("combat_module_done", "combat_slot_pending")
 
-    def close(self):
-        if self.worker and self.worker.is_alive():
-            self.stop()
-            self.after(200,self.close)
-        else:
-            self.destroy()
-
-    def drain(self):
-        try:
-            while True:
-                event = self.events.get_nowait()
-                name = event.get("event","")
-                if name.startswith("daily_") or name in ("combat_module_done","combat_slot_pending"):
-                    self.log.configure(state="normal")
-                    self.log.insert("end",f"{datetime.now():%H:%M:%S} {event.get('detail') or name}\n")
-                    self.log.see("end")
-                    self.log.configure(state="disabled")
-                if name == "daily_summary":
-                    self.status.set("完成：所选任务均已核实" if event["result"] == 0 else "未完成："+event["detail"])
-                    if event.get("diagnostic_path"):
-                        self.status.set(self.status.get()+"\n诊断包："+event["diagnostic_path"])
-                    self.start_button.configure(state="normal")
-                    for check in self.task_checks:
-                        check.configure(state="normal")
-                    if hasattr(self,"spin"):
-                        self.spin.configure(state="normal")
-                        self.until_zero_check.configure(state="normal")
-                    if hasattr(self, "arena_spin"):
-                        self.arena_spin.configure(state="normal")
-                    self.formation_box.configure(state="readonly")
-                    self.deiconify()
-        except queue.Empty:
-            pass
-        self.after(150,self.drain)
+    def update_status(self, name, event):
+        if name == "daily_summary":
+            self.status.set("完成：所选任务均已核实" if event["result"] == 0 else "未完成：" + event["detail"])
+            if event.get("diagnostic_path"):
+                self.status.set(self.status.get() + "\n诊断包：" + event["diagnostic_path"])
 
 
 def main(task="all", *, config_path=None, generic_current_window=True):

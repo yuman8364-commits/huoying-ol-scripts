@@ -15,7 +15,7 @@ import hyol_scheduler as hs
 import hyol_arena_3v3 as trio
 from hyol_bond import BondRunner, BOND_READY_ROI, BOND_MATCH_ROI
 from hyol_team_bond import TeamBondDriver
-from hyol_errors import TaskUnavailable
+from hyol_errors import TaskUnavailable, pending_if
 
 
 BOND_CAPTAIN='bond_current_captain_badge_20261109.bmp'
@@ -68,8 +68,7 @@ def observe_bond_party(runner):
     for sample in range(2):
         frame=_current_frame(runner)
         observation=bond_party(frame,runner.scheduler.templates)
-        if observation is None:
-            raise hs.PendingError('当前羁绊准备页未确认本号队长与真实二人队伍；保留队伍，未发送匹配')
+        pending_if(observation is None, '当前羁绊准备页未确认本号队长与真实二人队伍；保留队伍，未发送匹配')
         found.append(observation)
         proof.append(str(runner.scheduler.save_raw_evidence(frame,runner.account,
                                                             'current_bond_party_'+str(sample+1),'observed')))
@@ -90,8 +89,7 @@ def bind_preserved_bond(runner,frame=None):
     from hyol_multi_solo import active_tab_centers,tab_close_positions
     s=runner.scheduler;frame=frame if frame is not None else s.capture()
     rows=lobby_identity(frame,s.templates)
-    if not rows or not BondRunner.ready_visible(SimpleNamespace(scheduler=s),frame):
-        raise hs.PendingError('当前羁绊准备页及队长姓名未确认，未关闭页面或匹配')
+    pending_if(not rows or not BondRunner.ready_visible(SimpleNamespace(scheduler=s),frame), '当前羁绊准备页及队长姓名未确认，未关闭页面或匹配')
     markers=tab_close_positions(frame);centers=active_tab_centers(markers)
     tab_x=s._generic_active_tab_x(frame)
     if tab_x not in centers:raise hs.PendingError('当前羁绊浏览器标签未唯一确认')
@@ -104,8 +102,7 @@ def bind_preserved_bond(runner,frame=None):
                 or legacy.get('markers')!=list(markers) or legacy.get('lobby_rows')!=rows):
             raise hs.PendingError('当前羁绊页面与原会话姓名凭据不同，保留原轮次')
         original=read_checkpoint(s.shared_state_directory/'bond'/(hs.slug(legacy['owner'])+'.json'))
-        if original and original.get('status')!='done':
-            raise hs.PendingError('本号已有独立羁绊原轮次待核实，请沿原轮次继续；未创建新匹配')
+        pending_if(original and original.get('status')!='done', '本号已有独立羁绊原轮次待核实，请沿原轮次继续；未创建新匹配')
     owner=legacy.get('owner') or 'bond_scope_'+hashlib.sha256((scope_key+json.dumps(rows)).encode()).hexdigest()[:32]
     account=hs.Account(centers.index(tab_x)+1,owner,tab_x)
     samples=[]
@@ -164,14 +161,12 @@ class CurrentBondDriver(TeamBondDriver):
                                    verify_all_combatants=False,save=ledger.save)
         rec=self.request
         if rec.get('goal') not in (None,self.goal):raise hs.PendingError('羁绊原目标未结清，未覆盖原场数或击杀目标')
-        if rec.get('party_signature') not in (None,party['signature']):
-            raise hs.PendingError('羁绊当前队伍与原轮次不同，保留原匹配')
+        pending_if(rec.get('party_signature') not in (None,party['signature']), '羁绊当前队伍与原轮次不同，保留原匹配')
         defaults=dict(status='running',phase='ready',completed=0,requested=limit,goal=self.goal,
                       run_id='current_bond_'+ledger.owner+'_'+self.scheduler.state.day,
                       owner=ledger.owner,members=self.slot['members'],verified_results=[])
         for key,value in defaults.items():rec.setdefault(key,value)
-        if type(rec['completed']) is not int or not 0<=rec['completed']<=limit:
-            raise hs.PendingError('羁绊原场数记录无效，未新建轮次')
+        pending_if(type(rec['completed']) is not int or not 0<=rec['completed']<=limit, '羁绊原场数记录无效，未新建轮次')
         rec.update(party_signature=party['signature'],party_observation=party,
                    team_evidence=party['evidence'],observation_scope='current_account',
                    completion_scope='current_account',claim_policy='after_kill_target')
@@ -196,8 +191,7 @@ class CurrentBondDriver(TeamBondDriver):
     def start_battle(self,battle_no):
         frame=_current_frame(self.runner)
         party=bond_party(frame,self.scheduler.templates)
-        if not party or party['signature']!=self.request['party_signature']:
-            raise hs.PendingError('羁绊匹配前当前队长或队友姓名改变，未发送匹配')
+        pending_if(not party or party['signature']!=self.request['party_signature'], '羁绊匹配前当前队长或队友姓名改变，未发送匹配')
         self.ledger.check_history()
         super().start_battle(battle_no)
 
@@ -221,8 +215,7 @@ class CurrentBondDriver(TeamBondDriver):
         # run_bond has just collected two independent party frames. Keep that
         # proof and check one fresh frame, instead of repeating the whole pass.
         party=bond_party(_current_frame(self.runner),self.scheduler.templates)
-        if not party or party['signature']!=self.request.get('party_signature'):
-            raise hs.PendingError('羁绊旧完成记录与当前队伍不一致，未重复匹配')
+        pending_if(not party or party['signature']!=self.request.get('party_signature'), '羁绊旧完成记录与当前队伍不一致，未重复匹配')
         if self.goal['mode']=='battles':
             results=self.request.get('verified_results',[])
             complete=(self.request.get('completed')==self.request.get('requested')
@@ -257,8 +250,7 @@ class CurrentBondDriver(TeamBondDriver):
         if self.request.get('phase')=='finishing':
             if not self.ready_visible_stable():raise hs.PendingError('本号羁绊目标结束后准备页尚未稳定，保留原场')
             party=bond_party(self.scheduler.capture(),self.scheduler.templates)
-            if not party or party['signature']!=self.request['party_signature']:
-                raise hs.PendingError('本号羁绊收尾队伍尚未核实，未退出或重开')
+            pending_if(not party or party['signature']!=self.request['party_signature'], '本号羁绊收尾队伍尚未核实，未退出或重开')
             proof=str(self.scheduler.save_raw_evidence(self.scheduler.capture(),self.account,'current_bond_kept_ready','verified'))
             self.request.update(status='done',phase='done',task_completed=True,activity_ready=True,
                                 home_returned=False,completion_scope='current_account',evidence=proof,
@@ -346,18 +338,15 @@ class CurrentArena3v3Driver(trio.Arena3v3Driver):
             observations.append(masks)
             proof.append(str(self.s.save_raw_evidence(frame,self.account,'current_3v3_party_'+str(sample+1),'observed')))
             if sample==0:self.s.wait_interruptible(.2)
-        if any(hs.mask_f1(a,b)<.98 for a,b in zip(*observations)):
-            raise hs.PendingError('当前3v3队伍姓名未连续稳定，未发送匹配')
+        pending_if(any(hs.mask_f1(a,b)<.98 for a,b in zip(*observations)), '当前3v3队伍姓名未连续稳定，未发送匹配')
         signature=hashlib.sha256(b''.join(mask.tobytes() for mask in observations[-1])).hexdigest()
         old=self.rec.get('party_signature')
-        if old is not None and old!=signature:
-            raise hs.PendingError('当前3v3队伍与原匹配不同，原场和奖励凭据保留')
+        pending_if(old is not None and old!=signature, '当前3v3队伍与原匹配不同，原场和奖励凭据保留')
         self.rec.update(party_signature=signature,party_observation=dict(member_count=3,
             captain=True,signature=signature,samples=proof,evidence=proof[-1],observation_scope='current_account'))
         mask=trio.identity_mask(frame,self.s.templates)
         aliases=getattr(self.s,'_arena3v3_masks',{})
-        if self.account.index in aliases and hs.mask_f1(aliases[self.account.index],mask)<.98:
-            raise hs.PendingError('当前3v3本号姓名发生变化')
+        pending_if(self.account.index in aliases and hs.mask_f1(aliases[self.account.index],mask)<.98, '当前3v3本号姓名发生变化')
         aliases[self.account.index]=mask;self.s._arena3v3_masks=aliases
         from hyol_checkpoints import encode_mask
         self.ledger.attach_material(dict(mask=encode_mask(mask),shape=list(mask.shape),kind='arena3v3_lobby'))
@@ -388,8 +377,7 @@ class CurrentArena3v3Driver(trio.Arena3v3Driver):
 
     def verify_completed(self):
         self.rec['activity_ready']=False
-        if self.rec.get('activity_day')!=arena_activity_day():
-            raise hs.PendingError('3v3活动日已变化，旧完成结果保留，当前奖励需要重新核实')
+        pending_if(self.rec.get('activity_day')!=arena_activity_day(), '3v3活动日已变化，旧完成结果保留，当前奖励需要重新核实')
         frame=_current_frame(self.runner)
         if not trio.page_visible(frame,self.s.templates):
             if not self.s.main_ready(frame):raise hs.PendingError('3v3旧完成复核前当前页面未知，未发送导航')

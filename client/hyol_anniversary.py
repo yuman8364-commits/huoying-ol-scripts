@@ -13,6 +13,7 @@ import uuid
 
 import numpy as np
 from PIL import Image
+from hyol_errors import pending_if, require_verified
 import hyol_scheduler as hs
 
 CAMPAIGN = 'xinhuo-2026-11'
@@ -159,8 +160,7 @@ def _close(s, account):
             'welfare_anniversary_close',[name('shell')],threshold=.98,
             anchor_threshold=.98,frame_predicate=lambda f:shell_visible(s,f)):
         raise hs.PendingError('限时活动关闭按钮未确认')
-    if not s.wait_absent(name('shell'),SHELL_ROI,5,threshold=.98):
-        raise hs.PendingError('限时活动关闭结果未确认')
+    require_verified(s.wait_absent(name('shell'),SHELL_ROI,5,threshold=.98), '限时活动关闭结果未确认')
 
 
 def _open_if_present(s, account):
@@ -173,27 +173,23 @@ def _open_if_present(s, account):
                 'welfare_limited_rewards_open',['anchor_top_menu.bmp'],
                 threshold=.98,anchor_threshold=.98):
             return False
-        if not s.wait_template(name('shell'),SHELL_ROI,6,threshold=.98):
-            raise hs.PendingError('限时活动入口已打开，页面尚未确认')
+        require_verified(s.wait_template(name('shell'),SHELL_ROI,6,threshold=.98), '限时活动入口已打开，页面尚未确认')
         _move_clear(s)
         s.wait_interruptible(.3)
         frame=s.capture()
     # Two known list pages. Search text, never a row number or a paid panel.
     seen=set()
     for _ in range(3):
-        if not shell_visible(s,frame):
-            raise hs.PendingError('限时活动目录发生变化，保留页面')
+        require_verified(shell_visible(s,frame), '限时活动目录发生变化，保留页面')
         for key in ('row','row_selected'):
             if matches(s,key,ROW_ROI,frame):
                 if not s.click_template(account,name(key),ROW_ROI,25,8,
                         'welfare_anniversary_select',[name('shell')],threshold=.98,
                         anchor_threshold=.98,frame_predicate=lambda f:shell_visible(s,f)):
                     raise hs.PendingError('限时签到入口点击前发生变化')
-                if not s.wait_template(name('title'),TITLE_ROI,6,threshold=.98):
-                    raise hs.PendingError('签到活动标题未确认')
+                require_verified(s.wait_template(name('title'),TITLE_ROI,6,threshold=.98), '签到活动标题未确认')
                 _move_clear(s)
-                if not page_visible(s,s.capture()):
-                    raise hs.PendingError('签到活动期次或关闭按钮未确认')
+                require_verified(page_visible(s,s.capture()), '签到活动期次或关闭按钮未确认')
                 return True
         signature=hs.image_hash(frame.crop((500,350,660,737)))
         if signature in seen:break
@@ -229,15 +225,13 @@ def _activity_identity(s, account):
         centers=binding.get('centers',())
         slot=centers.index(account.tab_x)+1 if account.tab_x in centers else account.index
         owner=getattr(s.state,'aliases',{}).get(account.name,account.name)
-        if binding.get('mapping',{}).get(slot)!=owner:
-            raise hs.PendingError('限时签到账号与当前标签映射不一致')
+        pending_if(binding.get('mapping',{}).get(slot)!=owner, '限时签到账号与当前标签映射不一致')
         observations=dict(binding.get('observations',{}))
     else:
         slot=account.index
         observations={index:(mask,)*3 for index,mask in
                       getattr(s,'_dynamic_identity_masks',{}).items()}
-    if slot not in observations:
-        raise hs.PendingError('限时签到缺少本轮连续核实的角色身份，保留原领取凭据')
+    pending_if(slot not in observations, '限时签到缺少本轮连续核实的角色身份，保留原领取凭据')
     path=folder/'identities.json'
     original=read_checkpoint(path)
     refs={key:dict(row) for key,row in original.items()}
@@ -248,8 +242,7 @@ def _activity_identity(s, account):
     mapping,updated=resolve_observations(observations,refs,
         id_factory=lambda:'reward_'+uuid.uuid4().hex)
     for row in updated.values():row.pop('has_unresolved_work',None)
-    if read_checkpoint(path)!=original:
-        raise hs.PendingError('限时签到的身份凭据被更新，请先核对原记录')
+    pending_if(read_checkpoint(path)!=original, '限时签到的身份凭据被更新，请先核对原记录')
     hs.atomic_json(path,updated)
     return mapping[slot],folder
 
@@ -266,8 +259,7 @@ def _journal(s, account):
     journal.setdefault('account',account.name)
     journal['last_observed_account']=account.name
     journal.setdefault('days',{})
-    if not isinstance(journal['days'],dict):
-        raise hs.PendingError('限时签到原领取凭据格式异常')
+    require_verified(isinstance(journal['days'],dict), '限时签到原领取凭据格式异常')
     return path,journal
 
 
@@ -294,8 +286,7 @@ def collect_if_present(s, account):
     while day>1:
         frame,day,state=_step(s,account,day,-1)
     for expected in range(1,LAST_DAY+1):
-        if china_day()!=today:
-            raise hs.PendingError('签到检查期间日期已切换，原领取凭据保留到下次核对')
+        pending_if(china_day()!=today, '签到检查期间日期已切换，原领取凭据保留到下次核对')
         if day!=expected:raise hs.PendingError('签到实际日期与原预览顺序不一致')
         prior=journal['days'].get(str(day),{})
         if not isinstance(prior,dict):raise hs.PendingError('签到原领取凭据无法核验')
@@ -333,8 +324,7 @@ def collect_if_present(s, account):
             while True:
                 frame,observed_day,state=_snapshot(s,account,day)
                 if observed_day==day and state=='claimed':break
-                if time.monotonic()>=deadline:
-                    raise hs.PendingError('签到领取已发送，但已领取印章尚未确认；禁止重发')
+                pending_if(time.monotonic()>=deadline, '签到领取已发送，但已领取印章尚未确认；禁止重发')
                 s.wait_interruptible(.3)
             result['claimed_now']+=1
             pending=True

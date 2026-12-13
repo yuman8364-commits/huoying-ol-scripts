@@ -10,6 +10,8 @@ import re
 import time
 import uuid
 
+from hyol_checkpoints import save_fields
+from hyol_errors import pending_if, require_verified
 import hyol_scheduler as hs
 from hyol_ocr import recognize
 
@@ -287,14 +289,12 @@ def activity_identity(s, account):
             try:slot=binding['centers'].index(account.tab_x)+1
             except ValueError:raise hs.PendingError('押镖账号不在本次已核实标签布局中')
             owner=getattr(s.state,'aliases',{}).get(account.name,account.name)
-            if binding.get('mapping',{}).get(slot)!=owner:
-                raise hs.PendingError('押镖标签与账号实名映射不一致，未关联次数凭据')
+            pending_if(binding.get('mapping',{}).get(slot)!=owner, '押镖标签与账号实名映射不一致，未关联次数凭据')
         masks=binding.get('observations',{}).get(slot)
     if not masks:
         mask = getattr(s,'_dynamic_identity_masks',{}).get(account.index)
         if mask is not None:masks=(mask,)*3
-    if not masks:
-        raise hs.PendingError('押镖缺少本轮已核实身份，不能关联当日押送凭据')
+    require_verified(masks, '押镖缺少本轮已核实身份，不能关联当日押送凭据')
     for key,row in refs.items():
         saved=read_checkpoint(folder/(key+'.json'))
         sample=read_checkpoint(folder/(key+'_remaining_once.json'))
@@ -332,10 +332,8 @@ def pending_activity_records(s,account):
     refs=read_checkpoint(folder/'identities.json')
     if not refs:return []
     mask=masks.get(account.index)
-    if mask is None:
-        raise hs.PendingError('检查缺少押镖当日身份核对资料，保留原路线')
-    if int(mask.sum())<50:
-        raise hs.PendingError('押镖当前身份资料不足，保留原路线')
+    pending_if(mask is None, '检查缺少押镖当日身份核对资料，保留原路线')
+    pending_if(int(mask.sum())<50, '押镖当前身份资料不足，保留原路线')
     active=set()
     for key in refs:
         row=read_checkpoint(folder/(key+'.json'))
@@ -422,15 +420,13 @@ def read_ss_fraction(s, image):
 def reward_kind(snapshot, requested):
     if requested!='coupon':return requested,''
     quota=snapshot.get('free_ss')
-    if type(quota) is not int or not 0<=quota<=2:
-        raise hs.PendingError('SS免费接取次数未核实，未接取或降级任务')
+    pending_if(type(quota) is not int or not 0<=quota<=2, 'SS免费接取次数未核实，未接取或降级任务')
     if quota==0:return 'coin','ss_free_quota_exhausted'
     if any(offer['kind']=='coupon' for offer in snapshot['offers']):
         return 'coupon',''
     if snapshot.get('rows_complete') is True:
         free=snapshot.get('free_refresh')
-        if type(free) is not int or free<0:
-            raise hs.PendingError('当前没有可接SS，但免费刷新次数未知，禁止降级铜币')
+        pending_if(type(free) is not int or free<0, '当前没有可接SS，但免费刷新次数未知，禁止降级铜币')
         if free>0:return 'coupon',''
         return 'coin','ss_free_refresh_exhausted'
     raise hs.PendingError('押镖任务行未全部读清，不能判定没有SS任务')
@@ -593,8 +589,7 @@ def layout(s,frame):
 
 def panel(s,frame, *, counters_only=False):
     origin=layout(s,frame)
-    if origin is None:
-        raise hs.PendingError('押镖标题和关闭按钮未同时确认')
+    pending_if(origin is None, '押镖标题和关闭按钮未同时确认')
     ox,oy=origin
     box=(max(1,ox+60),max(69,oy+75),min(1919,ox+831),min(1031,oy+548))
     data=recognize(frame.crop(box))
@@ -708,8 +703,7 @@ def inspect_daily_remaining(r, *, leave_open=False):
             if found:row=(name,x,y);break
         if row:break
         from hyol_daily_observation import scroll_once
-        if not scroll_once(r,'down',frame,'escort_count_scroll'):
-            raise hs.PendingError('日常活动押镖行未确认，未读取其他活动次数')
+        require_verified(scroll_once(r,'down',frame,'escort_count_scroll'), '日常活动押镖行未确认，未读取其他活动次数')
     else:raise hs.PendingError('日常活动押镖行未确认')
     name,x,y=row
     r.click(name,(x-2,y-2,x+100,y+35),20,10,'escort_count_select_row',['daily_practice_anchor.bmp'],threshold=.95)
@@ -730,10 +724,8 @@ def inspect_daily_remaining(r, *, leave_open=False):
         readings.append(snapshot['remaining'])
         samples.append(str(s.save_raw_evidence(frame,r.account,'escort_daily_remaining_'+str(index+1),'observed')))
         if index<2:s.wait_interruptible(.3)
-        if len(readings)<3 and time.monotonic()>=deadline:
-            raise hs.PendingError('日常押镖次数在12秒内未稳定三帧')
-    if readings[0]!=readings[1] or readings[1]!=readings[2]:
-        raise hs.PendingError('日常押镖剩余次数三帧变化，未按零处理')
+        pending_if(len(readings)<3 and time.monotonic()>=deadline, '日常押镖次数在12秒内未稳定三帧')
+    pending_if(readings[0]!=readings[1] or readings[1]!=readings[2], '日常押镖剩余次数三帧变化，未按零处理')
     if not leave_open:
         r.click('daily_practice_close.bmp',(1370,200,1460,280),17,17,'escort_count_close_daily',['daily_practice_anchor.bmp'])
     result=dict(remaining=readings[0],samples=samples,source='daily_escort_row',observed_at=hs.now_iso(),
@@ -776,8 +768,7 @@ def open_page(r, *, selected_daily=None):
                      and current['remaining']==selected_daily.get('remaining')
                      and (not selected_daily.get('counter_proof')
                           or fresh_proof(s.capture(),selected_daily['counter_proof'])))
-        if not reuse_daily:
-            raise hs.PendingError('已核实的押镖日常行发生变化，未重复导航或前往')
+        require_verified(reuse_daily, '已核实的押镖日常行发生变化，未重复导航或前往')
     if not reuse_daily and s.template('daily_limited_tab_current.bmp',(510,250,800,310))[0]:
         r.click('daily_limited_tab_current.bmp',(510,250,800,310),40,15,'escort_limited_tab',['daily_practice_anchor.bmp'])
     for _ in range(15):
@@ -838,8 +829,7 @@ class Driver:
         if remaining_only is not None and (single_kind is not None or type(remaining_only) is not int
                                            or remaining_only not in (1,2)):
             raise ValueError('续做剩余次数必须为1或2，且不能混用单次验收')
-        if remaining_only is not None and prior_settled is not True:
-            raise hs.PendingError('此前押送是否已经交付未确认，不能开始剩余次数')
+        pending_if(remaining_only is not None and prior_settled is not True, '此前押送是否已经交付未确认，不能开始剩余次数')
         self.single_kind=single_kind
         self.remaining_only=remaining_only
         self.targets=(single_kind,) if single_kind else ('coupon',)*remaining_only if remaining_only else TARGETS
@@ -878,8 +868,7 @@ class Driver:
                 if remaining_only and saved.get('baseline_remaining') not in (None,remaining_only):
                     raise hs.PendingError('剩余押镖原始次数不一致，不能重新设定')
                 if saved.get('active') or saved.get('legs') or saved.get('baseline_remaining') is not None:
-                    if self.rec.get('active') and self.rec['active']!=saved.get('active'):
-                        raise hs.PendingError('押镖本轮与当日凭据冲突，禁止覆盖')
+                    pending_if(self.rec.get('active') and self.rec['active']!=saved.get('active'), '押镖本轮与当日凭据冲突，禁止覆盖')
                     self.rec.update(saved)
                     if not (remaining_only and remaining_verified(saved,remaining_only)):
                         self.rec.update(status='pending',home_returned=False,task_completed=False)
@@ -932,8 +921,7 @@ class Driver:
         active.update(deadline_at=deadline_at(active), deadline_checked_at=time.time(),
                       seconds_remaining=max(0, round(remaining, 1)))
         if remaining <= 0:
-            active['deadline_status'] = 'exceeded_pending'
-            self.save()
+            save_fields(self, active, deadline_status='exceeded_pending')
             raise EscortDeadlineExceeded('原押镖已到30分钟本地截止时间；不再发送出发或交付，不重接，实际结果保留待核实')
         if remaining <= DEADLINE_WARNING_SECONDS and not active.get('deadline_warning_sent'):
             active['deadline_warning_sent'] = True
@@ -949,8 +937,7 @@ class Driver:
         source=active.get('state_directory')
         if source and Path(source)!=original.directory:
             directory=Path(source).resolve()
-            if not directory.is_relative_to(s.identity_directory.resolve()):
-                raise hs.PendingError('押镖原凭据目录不属于本机身份目录')
+            require_verified(directory.is_relative_to(s.identity_directory.resolve()), '押镖原凭据目录不属于本机身份目录')
             s.state=hs.StateStore([source_account],directory=directory)
         try:
             if detail is None:
@@ -958,8 +945,7 @@ class Driver:
             status=s.state.action_status(source_account,active['action'])
             if status=='done' and s.state.action_record(source_account,active['action']).get('detail')==detail:
                 return
-            if status!='pending':
-                raise hs.PendingError('押镖原开始凭据未确认，不能补记完成')
+            pending_if(status!='pending', '押镖原开始凭据未确认，不能补记完成')
             source=hs.Account(self.r.account.index,source_account,self.r.account.tab_x)
             s.commit_action(source,active['action'],detail)
         finally:s.state=original
@@ -978,8 +964,7 @@ class Driver:
         if not isinstance(directory, Path) or not source or not owner or not day:
             return False
         source = Path(source).resolve()
-        if not source.is_relative_to(directory.resolve()):
-            raise hs.PendingError('押镖原凭据目录不属于本机身份目录')
+        require_verified(source.is_relative_to(directory.resolve()), '押镖原凭据目录不属于本机身份目录')
         path = source/day/(hs.slug(owner)+'.json')
         if not path.is_file():
             return False
@@ -1048,8 +1033,7 @@ class Driver:
                 if (not active.get('delivery_sent') or not active.get('delivery_action')
                         or not Path(active.get('delivery_before_evidence','')).is_file()):
                     raise hs.PendingError('额外奖励弹窗缺少原交付凭据，未确认或推断完成')
-                if active.get('bonus_confirm_action'):
-                    raise hs.PendingError('原额外奖励确认已请求，不重复确认')
+                pending_if(active.get('bonus_confirm_action'), '原额外奖励确认已请求，不重复确认')
                 label=active['delivery_action']+'_bonus_confirm'
                 active.update(bonus_confirm_action=label,bonus_account=r.account.name,
                     bonus_state_directory=str(s.state.directory));self.save()
@@ -1086,35 +1070,30 @@ class Driver:
                 if prior_intent and not unsent_departure(s,r.account,active,label):
                     raise hs.PendingError('原出发已发送但申请支援页仍在，保留原押送，不重复出发')
                 found,_,x,y=s.template('escort_depart.bmp',hs.VIEW,frame,threshold=.97)
-                if not found:
-                    raise hs.PendingError('押镖申请支援页已确认，出发按钮未核实')
+                require_verified(found, '押镖申请支援页已确认，出发按钮未核实')
                 self.require_live_deadline(active)
                 if prior_intent:
                     proof=str(s.save_raw_evidence(frame,r.account,'escort_departure_not_sent','verified'))
                     active.update(departure_unsent_verified=True,departure_unsent_evidence=proof)
                     s.event('escort_departure_unsent_verified',r.account,evidence=proof,
                         detail='原接镖凭据存在、原出发动作账本无发送记录；仅首次发送原出发，不重新接镖')
-                active.update(departure_action=label,departure_account=r.account.name,
-                              departure_state_directory=str(s.state.directory),phase='depart_pending')
-                self.save()
+                save_fields(self, active, departure_action=label, departure_account=r.account.name,
+                            departure_state_directory=str(s.state.directory), phase='depart_pending')
                 r.click('escort_depart.bmp',(x-2,y-2,x+95,y+35),45,15,label,
                         ['escort_support_title.bmp','escort_depart.bmp'],irreversible=True,
                         threshold=.97,anchor_threshold=.97,
                         frame_predicate=lambda fresh: seconds_remaining(active)>0)
-                active.update(phase='departed',departure_sent=True,departure_sent_at=time.time())
-                self.save()
+                save_fields(self, active, phase='departed', departure_sent=True, departure_sent_at=time.time())
                 s.event('escort_departed',r.account,kind=active['kind'],leg=active['leg'],operation=label)
                 return False
             delivery=delivery_layout(s,frame)
             if delivery:
-                if not active.get('departure_sent'):
-                    raise hs.PendingError('押镖交付页缺少原出发凭据，保留原任务')
+                require_verified(active.get('departure_sent'), '押镖交付页缺少原出发凭据，保留原任务')
                 label=active['action']+'_delivery'
                 if active.get('delivery_action') and not unsent_delivery(s,r.account,active,label):
                     raise hs.PendingError('原交付已发送且任务页仍在，不重复领取')
                 currency=delivery_reward_currency(s,frame,delivery)
-                if currency is None or currency['kind']!=active.get('kind'):
-                    raise hs.PendingError('终点奖励实际币种未确认或与原选定币种不一致，未点击交付')
+                pending_if(currency is None or currency['kind']!=active.get('kind'), '终点奖励实际币种未确认或与原选定币种不一致，未点击交付')
                 active['delivery_currency_proof']=currency
                 number=delivery_reward_amount(s,frame,delivery,currency=currency)
                 if number is None or number['amount']<=0:
@@ -1137,9 +1116,8 @@ class Driver:
                 before=str(s.save_raw_evidence(frame,r.account,'escort_delivery_before','before'))
                 active.setdefault('delivery_before_evidence',before)
                 active['delivery_latest_before_evidence']=before
-                active.update(delivery_action=label,delivery_account=r.account.name,
-                              delivery_state_directory=str(s.state.directory),phase='delivery_pending')
-                self.save()
+                save_fields(self, active, delivery_action=label, delivery_account=r.account.name,
+                            delivery_state_directory=str(s.state.directory), phase='delivery_pending')
                 x,y=delivery['x'],delivery['y']
                 r.click('escort_complete_task.bmp',delivery_button_roi(delivery),35,8,label,
                         ['escort_delivery_title.bmp','escort_delivery_task.bmp','escort_delivery_reward.bmp'],
@@ -1166,13 +1144,11 @@ class Driver:
                 return False
             snapshot=panel(s,open_page(r),counters_only=True)
             expected=active['before_remaining']-1
-            if snapshot['remaining']!=expected:
-                raise hs.PendingError('押镖完成提示与剩余次数未同时核实，保留原场')
+            pending_if(snapshot['remaining']!=expected, '押镖完成提示与剩余次数未同时核实，保留原场')
             # The explicit completion and fresh completion counter must agree
             # twice; no waiting-duration or disappearing button credit.
             second=panel(s,s.capture(),counters_only=True)
-            if second['remaining']!=expected:
-                raise hs.PendingError('押镖完成次数复查变化，保留原场')
+            pending_if(second['remaining']!=expected, '押镖完成次数复查变化，保留原场')
             if active.get('delivery_sent') and not active.get('completion_observed'):
                 active.update(completion_observed=True,
                     completion_evidence=str(s.save_raw_evidence(s.capture(),r.account,'escort_delivered_counter','verified')))
@@ -1192,8 +1168,7 @@ class Driver:
             s.event('escort_leg_complete',r.account,kind=active['kind'],leg=active['leg'],evidence=active['completion_evidence'])
             return False
         if len(rec['legs'])==len(self.targets):
-            if not self.valid_legs():
-                raise hs.PendingError('三次押镖及SS改铜币的凭据不完整')
+            require_verified(self.valid_legs(), '三次押镖及SS改铜币的凭据不完整')
             from hyol_navigation import return_to_leaf
             f=s.capture();origin=layout(s,f)
             if origin:
@@ -1217,16 +1192,14 @@ class Driver:
         """Use only this tick's panel; the input guard rechecks fresh pixels."""
         s,r,rec=self.s,self.r,self.rec
         if self.remaining_only and rec.get('baseline_remaining') is None:
-            if snapshot['remaining']!=self.remaining_only:
-                raise hs.PendingError('本轮剩余押镖次数与指定范围不一致')
+            pending_if(snapshot['remaining']!=self.remaining_only, '本轮剩余押镖次数与指定范围不一致')
             first=str(s.save_raw_evidence(frame,r.account,'escort_remaining_baseline_1','verified'))
             s.wait_interruptible(.3)
             frame=s.capture()
             if (s._generic_active_tab_x(frame)!=r.account.tab_x or not s.verify_identity(r.account,frame)[0]):
                 raise hs.PendingError('复核剩余押镖次数时账号或标签变化')
             second=panel(s,frame)
-            if second['remaining']!=self.remaining_only:
-                raise hs.PendingError('剩余押镖次数两帧不一致，未开始押送')
+            pending_if(second['remaining']!=self.remaining_only, '剩余押镖次数两帧不一致，未开始押送')
             second_evidence=str(s.save_raw_evidence(frame,r.account,'escort_remaining_baseline_2','verified'))
             rec.update(baseline_remaining=self.remaining_only,baseline_evidence=[first,second_evidence],
                        prior_consumed_unverified=3-self.remaining_only,prior_settled_confirmed=True,
@@ -1241,24 +1214,20 @@ class Driver:
             raise hs.PendingError('押镖剩余次数不足或无法确认，保留已完成次数，不补发')
         pending=rec.get('refresh_pending')
         if pending:
-            if snapshot['free_refresh'] != pending['before']-1:
-                raise hs.PendingError('免费刷新已发送，剩余免费次数未确认变化，不重复刷新')
+            pending_if(snapshot['free_refresh'] != pending['before']-1, '免费刷新已发送，剩余免费次数未确认变化，不重复刷新')
             s.commit_action(r.account,pending['action'],'免费刷新次数已确认减少一次')
             rec.pop('refresh_pending');self.save()
         requested=self.targets[len(rec['legs'])]
         kind,fallback=reward_kind(snapshot,requested)
-        if kind=='coin' and snapshot.get('rows_complete') is not True:
-            raise hs.PendingError('铜币任务金额未全部读清，不能确定当前最高奖励')
+        pending_if(kind=='coin' and snapshot.get('rows_complete') is not True, '铜币任务金额未全部读清，不能确定当前最高奖励')
         candidates=[offer for offer in snapshot['offers'] if offer['kind']==kind]
         if getattr(self,'prefer_existing_offers',False) and candidates:
             choice,offer='dispatch',max(candidates,key=lambda offer:offer['amount'])
         else:
             choice,offer=choose_offer(snapshot['offers'],kind,snapshot['free_refresh'])
-        if choice=='pending':
-            raise hs.PendingError('当前押镖奖励或免费刷新未核实')
+        pending_if(choice=='pending', '当前押镖奖励或免费刷新未核实')
         if choice=='refresh':
-            if rec['refreshes']>=12 or snapshot['free_refresh'] is None:
-                raise hs.PendingError('免费刷新上限或次数未核实，不点击付费刷新')
+            pending_if(rec['refreshes']>=12 or snapshot['free_refresh'] is None, '免费刷新上限或次数未核实，不点击付费刷新')
             action=f'{self.prefix}_free_refresh_{rec["refreshes"]+1}'
             rec['refresh_pending']=dict(before=snapshot['free_refresh'],action=action)
             rec['refreshes']+=1;self.save()
@@ -1268,8 +1237,7 @@ class Driver:
                     frame_predicate=lambda fresh: opened() and fresh_proof(fresh,snapshot.get('refresh_proof')))
             return False
         index=len(rec['legs'])+1;action=f'{self.prefix}_{kind}_{index}_start'
-        if s.state.action_status(r.account.name,action)!='new':
-            raise hs.PendingError('原押镖开始凭据未决，禁止重新押送')
+        pending_if(s.state.action_status(r.account.name,action)!='new', '原押镖开始凭据未决，禁止重新押送')
         rec['active']=dict(kind=kind,leg=index,amount=offer['amount'],action=action,
                            base_amount=offer.get('base_amount',offer['amount']),
                            reward_multiplier=offer.get('reward_multiplier',1),
@@ -1376,21 +1344,18 @@ class RemainingPriorityDriver(Driver):
         snapshot=self.read_panel(frame)
         if not opened() and snapshot.get('remaining')!=0:
             raise EscortNotOpen('押镖未开放，未接新任务；原次数保留')
-        if snapshot.get('remaining') is None:
-            raise hs.PendingError('当前真实剩余次数未确认，未派发任务')
+        pending_if(snapshot.get('remaining') is None, '当前真实剩余次数未确认，未派发任务')
         if self.rec.get('policy_baseline_remaining') is None:
             self.rec['policy_baseline_remaining']=snapshot['remaining'];self.save()
         if snapshot['remaining']==0:
-            if self.rec.get('refresh_pending'):
-                raise hs.PendingError('次数已用尽，但原免费刷新结果仍未核实；保留原凭据')
+            pending_if(self.rec.get('refresh_pending'), '次数已用尽，但原免费刷新结果仍未核实；保留原凭据')
             samples=[str(s.save_raw_evidence(frame,r.account,'escort_remaining_zero_1','verified'))]
             s.wait_interruptible(.3);fresh=s.capture()
             if (s._generic_active_tab_x(fresh)!=r.account.tab_x
                     or not s.verify_identity(r.account,fresh)[0]):
                 raise hs.PendingError('剩余次数复核时账号或标签变化')
             second=panel(s,fresh)
-            if second.get('remaining')!=0:
-                raise hs.PendingError('剩余次数两帧不一致，未记完成')
+            pending_if(second.get('remaining')!=0, '剩余次数两帧不一致，未记完成')
             samples.append(str(s.save_raw_evidence(fresh,r.account,'escort_remaining_zero_2','verified')))
             ox,oy=second['origin']
             r.click('escort_close.bmp',(ox+827,oy+52,ox+884,oy+108),17,17,'escort_remaining_close',
@@ -1474,11 +1439,10 @@ def reconcile_previous_for_navigation(s,account):
                 'counted_as_completed':False,'observed_at':hs.now_iso(),'current_remaining':0,
                 'availability_samples':daily['samples'],'original_ledger':str(ledger_path),
                 'original_ledger_sha256':hashlib.sha256(ledger_path.read_bytes()).hexdigest()})
-            driver.rec.update(status='pending',task_completed=False,home_returned=False,
-                policy_leg_start=len(driver.rec.get('legs',())),policy_baseline_remaining=0,
-                previous_outcome_pending=True,last_daily_remaining=daily,
-                last_error='原押镖超过半小时；空闲木叶及日常0/3已核实，原交付结果未知且未计脚本完成')
-            driver.save()
+            save_fields(driver, driver.rec, status='pending', task_completed=False, home_returned=False,
+                        policy_leg_start=len(driver.rec.get('legs',())), policy_baseline_remaining=0,
+                        previous_outcome_pending=True, last_daily_remaining=daily,
+                        last_error='原押镖超过半小时；空闲木叶及日常0/3已核实，原交付结果未知且未计脚本完成')
             s.event('escort_previous_deadline_reconciled',account,task='escort',current_remaining=0,
                 evidence=daily['samples'],detail='空闲木叶和日常0/3释放导航；原交付仍未知，原账本未修改')
             return True
@@ -1582,8 +1546,7 @@ def tick_through_departure(driver, scheduler):
         scheduler.wait_interruptible(.5)
     detail='接镖后出发尚未核实，保持当前账号并停止轮转；原接取与截止凭据保留'
     if last_pending is not None:detail+='：'+str(last_pending)
-    driver.rec.update(status='pending',task_completed=False,home_returned=False,last_error=detail)
-    driver.save()
+    save_fields(driver, driver.rec, status='pending', task_completed=False, home_returned=False, last_error=detail)
     raise hs.SafetyError(detail)
 
 
@@ -1657,15 +1620,13 @@ def run_multi(coordinator):
                 driver.last_pending_reason=str(exc)
                 active=driver.rec.get('active')
                 if isinstance(exc,EscortNotOpen) and not active:
-                    driver.rec['availability']=dict(status='not_open',reason=str(exc))
-                    driver.save()
+                    save_fields(driver, driver.rec, availability=dict(status='not_open',reason=str(exc)))
                     # The daily counter is intentionally left open until the
                     # escort decision. A closed time window must close that
                     # proven panel before the next task uses the toolbar.
                     if driver.r.return_to_main() is not True:
                         raise hs.LeaseBlocked('押镖未开放，活动面板关闭及回村仍待核实') from exc
-                    driver.rec['home_returned']=True
-                    driver.save()
+                    save_fields(driver, driver.rec, home_returned=True)
                     coordinator.event('multi_solo_task_unavailable',driver.r.account,task='escort',
                         detail=str(exc),task_completed=False,home_returned=True)
                     drivers.remove(driver)

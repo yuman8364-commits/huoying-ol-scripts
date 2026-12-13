@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import threading
 
+from hyol_errors import pending_if, require_verified
 import hyol_scheduler as hs
 from hyol_daily_tasks import DailyRunner, DEFAULT_SOLO_OPTIONS, SOLO_OPTIONS
 from hyol_multi_solo import MultiSoloRunner
@@ -15,7 +16,7 @@ from hyol_bond import BondRunner, BOND_ACCOUNT, MAX_BATTLES, target_reached
 from hyol_diagnostics import manual_pause_status, mark_manual_pause, run_id
 from tools.preflight_live import run as preflight_live
 
-VERSION = '2026.12.13.1-opencv'
+VERSION = '2026.12.13.2-opencv'
 RELEASE_DATE = '2026-12-13'
 EDITION = 'OpenCV版'
 BASELINE_VERSION = '2026.10.25.4-opencv'
@@ -186,8 +187,7 @@ def validated_bond_finish(record):
     if not record:
         return None
     original = record.get('request')
-    if record.get('status') not in ('pending', 'done') or not isinstance(original, dict):
-        raise hs.PendingError('羁绊收尾断点无法核验，不重复战斗')
+    pending_if(record.get('status') not in ('pending', 'done') or not isinstance(original, dict), '羁绊收尾断点无法核验，不重复战斗')
     requested, completed = original.get('requested'), original.get('completed')
     if (original.get('status') != 'done' or not isinstance(original.get('run_id'), str)
             or original.get('phase') != 'ready'
@@ -199,8 +199,7 @@ def validated_bond_finish(record):
     owner = record.get('owner')
     if not isinstance(owner, str) or not owner.strip() or original.get('owner') != owner:
         raise hs.PendingError('羁绊原轮次未绑定同一实名账号，不重复战斗或收尾')
-    if record['status'] == 'done' and not record.get('evidence'):
-        raise hs.PendingError('羁绊收尾记录缺少已确认凭据，保留原票据，不重复战斗')
+    pending_if(record['status'] == 'done' and not record.get('evidence'), '羁绊收尾记录缺少已确认凭据，保留原票据，不重复战斗')
     return original
 
 
@@ -254,8 +253,7 @@ def _make_runner(request, event_sink, root, run_context):
         options=dict(arena_second_skill=request.arena_second_skill,grocery_items=list(request.grocery_items))
         option_file=directory/'desktop_options.json'
         previous=read_record(option_file)
-        if previous and previous!=options:
-            raise hs.PendingError('原运行的第二技能或杂货屋设置不同，请沿用原设置接续')
+        pending_if(previous and previous!=options, '原运行的第二技能或杂货屋设置不同，请沿用原设置接续')
         if not previous:hs.atomic_json(option_file,options)
     if request.mode == 'team_then_multi':
         original = getattr(run_context, 'pipeline_original_request_key', None)
@@ -490,8 +488,7 @@ class RuntimeController:
             raise hs.PendingError('羁绊战斗结果或原动作未全部确认，不能收尾托管')
         self._not_cancelled(check_pause=True)
         owner = getattr(runner, '_unified_owner', '')
-        if not owner:
-            raise hs.PendingError('原羁绊账号未唯一确认；战斗已完成，回村和托管保留待处理，不重开战斗')
+        require_verified(owner, '原羁绊账号未唯一确认；战斗已完成，回村和托管保留待处理，不重开战斗')
         config = hs.read_config(self.root/'DAILY_Client.ini')
         config['AutoForeground'] = '0'
         scheduler = hs.Scheduler(config, 'unified_bond_finish', False, False, event_sink=self.sink)
@@ -500,17 +497,14 @@ class RuntimeController:
         lease = hs.ForegroundRuntimeLease()
         owned = False
         try:
-            if manual_pause_status(self.root)['paused']:
-                raise hs.PendingError('F12暂停仍在，羁绊收尾保留待处理')
+            pending_if(manual_pause_status(self.root)['paused'], 'F12暂停仍在，羁绊收尾保留待处理')
             owned = lease.acquire()
-            if not owned:
-                raise hs.PendingError('窗口仍被占用，羁绊收尾保留待处理')
+            require_verified(owned, '窗口仍被占用，羁绊收尾保留待处理')
             self._not_cancelled(check_pause=True)
             scheduler.start_f12_monitor()
             scheduler.bind_window(wait=True, timeout_seconds=15)
             account = scheduler.bind_generic_current_window(require_game_context=False)
-            if account.name != owner:
-                raise hs.PendingError('当前账号与原羁绊结果身份不同，保留原收尾；不点击回村或托管')
+            pending_if(account.name != owner, '当前账号与原羁绊结果身份不同，保留原收尾；不点击回村或托管')
             source = read_record(shared_directory(self.root)/'bond'/(hs.slug(owner)+'.json'))
             if (source.get('owner') != owner or source.get('run_id') != request.get('run_id')
                     or source.get('status') != 'done' or source.get('phase') != 'ready'
@@ -549,8 +543,7 @@ class RuntimeController:
         context = None
         try:
             self._not_cancelled()
-            if not lease.acquire():
-                raise hs.PendingError('已有脚本占用游戏窗口')
+            require_verified(lease.acquire(), '已有脚本占用游戏窗口')
             from hyol_run_context import RunContext
             from hyol_training_resume import is_training, read_candidate, save_cursor
             from hyol_training_policy import local_day
@@ -590,8 +583,7 @@ class RuntimeController:
                 from hyol_preparation import scope_for_request, failure_reason
                 from hyol_training_resume import restore_binding, verify_resume_window
                 restored = bool((training or pipeline) and candidate and restore_binding(context,candidate))
-                if pipeline and candidate and not restored:
-                    raise hs.PendingError('已有队伍原身份绑定缺失，保留原场，不重新准备或开战')
+                pending_if(pipeline and candidate and not restored, '已有队伍原身份绑定缺失，保留原场，不重新准备或开战')
                 if pipeline and restored:
                     # This flag records the original three-frame preparation;
                     # it does not assert that the resumed battle is now home.
@@ -623,8 +615,7 @@ class RuntimeController:
             if not (check.get('status') == 'ready' and check.get('healthy') is True
                     and check.get('content_clicks') == 0):
                 raise hs.PendingError('游戏窗口检查未通过：'+str(check.get('reason', check.get('status'))))
-            if request.escort_remaining and check.get('main_ready') is not True:
-                raise hs.PendingError('剩余押镖开始前未确认主界面，未发送任务操作')
+            pending_if(request.escort_remaining and check.get('main_ready') is not True, '剩余押镖开始前未确认主界面，未发送任务操作')
             self._not_cancelled(check_pause=True)
             self.runner = make_runner(request, self.sink, self.root, run_context=context)
             if pipeline:
@@ -639,8 +630,7 @@ class RuntimeController:
             finish = read_record(bond_path) if bond_path else {}
             original = validated_bond_finish(finish) if bond_path else None
             if original and (finish.get('status') == 'pending' or not request.new_bond_round):
-                if original.get('owner') and original['owner'] != finish.get('owner'):
-                    raise hs.PendingError('羁绊原轮次与收尾身份冲突，保留原断点')
+                pending_if(original.get('owner') and original['owner'] != finish.get('owner'), '羁绊原轮次与收尾身份冲突，保留原断点')
                 self.runner.request = dict(original)
                 self.runner._unified_owner = finish.get('owner', '')
                 code = 0
@@ -651,8 +641,7 @@ class RuntimeController:
                 code = self.runner.run()
                 if request.mode == 'bond' and code == 0 and not getattr(self.runner, 'keep_ready', False):
                     owner = getattr(self.runner, '_unified_owner', '')
-                    if not owner or self.runner.request.get('owner') != owner:
-                        raise hs.PendingError('羁绊开战身份与原轮次未关联；战斗结果保留，不能收尾')
+                    pending_if(not owner or self.runner.request.get('owner') != owner, '羁绊开战身份与原轮次未关联；战斗结果保留，不能收尾')
                     self.runner._unified_owner = owner
                     finish = {'status': 'pending', 'request': dict(self.runner.request), 'owner': owner,
                               'at': hs.now_iso(), 'entry_root': str(self.root)}

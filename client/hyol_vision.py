@@ -97,11 +97,7 @@ def edge_f1(reference: Image.Image, candidate: Image.Image, threshold: int = 70)
     """Compare UI glyph edges while ignoring map/background colour changes."""
     ref = edge_binary(reference, threshold)
     got = edge_binary(candidate, threshold)
-    if ref.shape != got.shape:
-        return 0.0
-    intersection = int((ref & got).sum())
-    denominator = int(ref.sum()) + int(got.sum())
-    return (2.0 * intersection / denominator) if denominator else 0.0
+    return mask_f1(ref, got)
 
 
 def identity_text_mask(image: Image.Image, threshold: int = IDENTITY_TEXT_THRESHOLD) -> np.ndarray:
@@ -112,11 +108,9 @@ def identity_text_mask(image: Image.Image, threshold: int = IDENTITY_TEXT_THRESH
     keeps the server prefix and character name while discarding most of the
     background.
     """
-    rgb = np.asarray(image.convert("RGB"), dtype=np.int16)
-    mask = (
-        (rgb.min(axis=2) >= threshold)
-        & ((rgb.max(axis=2) - rgb.min(axis=2)) <= IDENTITY_TEXT_SATURATION)
-    ).astype(np.uint8)
+    rgb = np.asarray(image if image.mode == "RGB" else image.convert("RGB"))
+    low = rgb.min(axis=2)
+    mask = ((low >= threshold) & (rgb.max(axis=2) - low <= IDENTITY_TEXT_SATURATION)).astype(np.uint8)
     # The enrolled strip is 32 px high and the glyphs start below the
     # animated map edge.  The first eight rows contain only background on the
     # current client; retaining them makes a repaint alter the identity score
@@ -332,13 +326,16 @@ def prepare_matches(store, frame, probes, threshold=None):
         except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
             continue  # Defer errors until this asset is actually requested.
         image = store._crop(frame, roi)
+        peaks = store._region_peaks(roi, image)
+        if key in peaks:
+            store._frame_matches[key] = peaks[key]
+            continue
         try:
-            work[key] = _CORRELATIONS.submit(ncc, image, target, backend=store.backend, cutoff=cutoff)
+            work[key] = peaks, _CORRELATIONS.submit(ncc, image, target, backend=store.backend, cutoff=cutoff)
         except RuntimeError:  # Thread creation unavailable. Let match() compute the rest.
             break
-    if work:
-        store._trim_frame_cache()
-    for key, job in work.items():
+    store._trim_frame_cache()
+    for key, (peaks, job) in work.items():
         try:
             score, x, y = job.result()
         except Exception:
@@ -349,7 +346,7 @@ def prepare_matches(store, frame, probes, threshold=None):
             return
         _, _, _, roi, cutoff, _ = key
         result = (score >= cutoff, score, roi[0] + x, roi[1] + y)
-        store._frame_matches[key] = result, None, "template"
+        store._frame_matches[key] = peaks[key] = result, None, "template"
 
 
 class TemplateStore:
@@ -371,6 +368,9 @@ class TemplateStore:
         self._frame_crops = {}
         self._frame_correlation = {}
         self._frame_edges = {}
+        self._frame_peak_sets = {}
+        self._regions = OrderedDict()
+        self._region_bytes = 0
         self._edge_templates = OrderedDict()
         self._template_spectra = TemplateSpectra()
 
@@ -409,6 +409,38 @@ class TemplateStore:
         self._frame_crops.clear()
         self._frame_correlation.clear()
         self._frame_edges.clear()
+        self._frame_peak_sets.clear()
+        if frame is None:
+            self._regions.clear()
+            self._region_bytes = 0
+
+    def _region_peaks(self, roi, image):
+        """Reuse pure correlation peaks only on byte-identical registered crops.
+
+        The outer key owns immutable grayscale bytes. Dict equality compares
+        the entire crop even on hash collision. Each inner key includes ROI,
+        template version, scale and cutoff. No account or page state is stored.
+        """
+        limit = min(16 * 1024 * 1024, self.max_frame_bytes // 2)
+        if not 4096 <= image.nbytes <= limit or image.dtype != np.uint8:
+            return {}
+        if roi in self._frame_peak_sets:
+            peaks = self._frame_peak_sets[roi]
+            return peaks if len(peaks) < 64 else {}
+        pixels = image.base
+        if type(pixels) is not bytes or len(pixels) != image.nbytes or not image.flags.c_contiguous:
+            pixels = image.tobytes()
+        peaks = self._regions.pop(pixels, None)
+        if peaks is None:
+            while self._regions and (len(self._regions) >= 192 or self._region_bytes + len(pixels) > limit):
+                previous, _ = self._regions.popitem(last=False)
+                self._region_bytes -= len(previous)
+            self._region_bytes += len(pixels)
+            peaks = {}
+        elif len(peaks) >= 64:
+            peaks.clear()
+        self._regions[pixels] = self._frame_peak_sets[roi] = peaks
+        return peaks
 
     def _crop(self, frame, roi):
         dtype = np.uint8 if self.backend == 'opencv' else np.float64
@@ -425,7 +457,7 @@ class TemplateStore:
             stat = os.fstat(stream.fileno())
         # Hash the same bytes that will be decoded. Windows timestamps can
         # miss a same-size rewrite, and an atomic replacement can race a read.
-        return (stat.st_mtime_ns, stat.st_size, hashlib.blake2b(content, digest_size=16).digest()), content
+        return (stat.st_mtime_ns, stat.st_size, hashlib.sha256(content).digest()), content
 
     def _load_asset(self, path, snapshot):
         version, data = snapshot
@@ -458,13 +490,21 @@ class TemplateStore:
         versions = tuple((variant, data[0] if data else None) for variant, data in variants.items())
         key = (path, primary[0], versions, roi, cutoff, self.resize_scale)
         cacheable = frame is self._frame
+        peaks = {}
+        if (cacheable and key not in self._frame_matches and not variants
+                and self.backend == 'opencv' and self.resize_scale == (1., 1.)
+                and not getattr(frame, '_hyol_chrome_only', False)):
+            peaks = self._region_peaks(roi, self._crop(frame, roi))
+            if key in peaks:
+                self._frame_matches[key] = peaks[key]
+                self._trim_frame_cache()
         if cacheable and key in self._frame_matches:
             result, self.last_match_size, self.last_match_source = self._frame_matches[key]
             return result
         result = self._match(frame, path, roi, cutoff, primary, variants)
         self._trim_frame_cache()
         if cacheable:
-            self._frame_matches[key] = result, self.last_match_size, self.last_match_source
+            self._frame_matches[key] = peaks[key] = result, self.last_match_size, self.last_match_source
         return result
 
     def _match(self, frame, path, roi, cutoff, primary, variants):
@@ -513,8 +553,8 @@ class TemplateStore:
         if not path.exists():
             return []
         x1, y1, x2, y2 = roi
-        dtype = np.uint8 if self.backend == 'opencv' else np.float64
-        image = np.asarray(frame.crop(roi).convert("L"), dtype=dtype)
+        image = self._crop(frame, roi)
+        self._trim_frame_cache()
         template = self.load(path)
         th, tw = template.shape
         cutoff = self.threshold if threshold is None else threshold

@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from hyol_errors import pending_if, require_verified
+
 
 def validate_scope(value=None):
     if value is None:
@@ -53,7 +55,6 @@ def failure_reason(check):
 
 def expose_identity(s, account, frame):
     """Close known shells through the persistent, guarded overlay journal."""
-    import hyol_scheduler as hs
     from hyol_accounts import _final_result, dismiss_current_final_result
     from hyol_navigation import preparation_blocked
     from hyol_identity_overlays import dismiss_identity_overlays, inspect
@@ -66,8 +67,7 @@ def expose_identity(s, account, frame):
             frame=dismiss_identity_overlays(s,account,frame,only_kind=kind)
     if _final_result(s,frame) is not None:
         frame = dismiss_current_final_result(s,account,frame,allow_reward_confirmation=False)
-    if preparation_blocked(s,frame):
-        raise hs.PendingError('战斗、加载或未决结算仍在进行，保留原页面与凭据')
+    pending_if(preparation_blocked(s,frame), '战斗、加载或未决结算仍在进行，保留原页面与凭据')
     return dismiss_identity_overlays(s, account, frame,
                                     frame_predicate=lambda current: not preparation_blocked(s, current))
 
@@ -92,13 +92,11 @@ def bind_observed(s,centers,observations):
 
 
 def hide_first_world(s,account,frame,row):
-    import hyol_scheduler as hs
     from hyol_navigation import organization_world_visible,preparation_blocked
     from hyol_player_display import ensure_hidden,observe
     if s.config.get('HideOtherPlayers','1')!='1':return
     if not (s.main_ready(frame) or organization_world_visible(s,frame)):return
-    if preparation_blocked(s,frame):
-        raise hs.PendingError('首次关闭其他忍者前仍有加载、战斗或结果遮挡')
+    pending_if(preparation_blocked(s,frame), '首次关闭其他忍者前仍有加载、战斗或结果遮挡')
     current=observe(s,frame)
     if row.get('player_display_first') and current and current[0]=='closed':return
     result=ensure_hidden(s,account,require_leaf=False,timeout=10)
@@ -111,21 +109,17 @@ def hide_first_world(s,account,frame,row):
 
 def prepare_home_startup(s,account,frame,row):
     """A bound home/spring role must stop managed movement before leaving."""
-    import hyol_scheduler as hs
     from hyol_managed import exit_visible_status,active_observation
     from hyol_navigation import hot_spring_visible,home_visible,leave_hot_spring,return_to_leaf
     if not (hot_spring_visible(s,frame) or home_visible(s,frame)):return frame
     if active_observation(s,frame)['active']:
-        if not exit_visible_status(s,account,frame):
-            raise hs.PendingError('家园/温泉仍在托管，但退出托管控件未确认，未先关闭温泉')
+        require_verified(exit_visible_status(s,account,frame), '家园/温泉仍在托管，但退出托管控件未确认，未先关闭温泉')
         row['managed_stopped_before_home_exit']=True
         frame=s.capture()
     if hot_spring_visible(s,frame):
-        if leave_hot_spring(s,account) is not True:
-            raise hs.PendingError('启动时温泉退出尚未核实')
+        pending_if(leave_hot_spring(s,account) is not True, '启动时温泉退出尚未核实')
     elif home_visible(s,frame):
-        if return_to_leaf(s,account,allow_pending_navigation=True) is not True:
-            raise hs.PendingError('启动时家园离开尚未核实')
+        pending_if(return_to_leaf(s,account,allow_pending_navigation=True) is not True, '启动时家园离开尚未核实')
     frame=s.capture()
     row['home_startup_exit']=dict(evidence=str(s.save_raw_evidence(
         frame,account,'prepare_home_startup_exit','verified')),
@@ -163,8 +157,7 @@ def prepare_accounts(s, scope):
     frame = _capture_observed_account(s)
     markers = tab_close_positions(frame)
     s.wait_interruptible(.2)
-    if markers != tab_close_positions(_capture_observed_account(s)):
-        raise hs.PendingError('检查期间标签布局变化，未操作账号内容')
+    pending_if(markers != tab_close_positions(_capture_observed_account(s)), '检查期间标签布局变化，未操作账号内容')
     centers = active_tab_centers(markers)
     s.config['TabXs'] = ','.join(map(str,centers))
     if scope['scope'] == 'current':
@@ -202,8 +195,7 @@ def prepare_accounts(s, scope):
                 from hyol_browser_recovery import recover_white_browser
                 if recover_white_browser(s,a):
                     frame = _capture_observed_account(s)
-            if getattr(frame,'_hyol_chrome_only',False):
-                raise hs.PendingError('当前标签没有可确认的游戏内容')
+            pending_if(getattr(frame,'_hyol_chrome_only',False), '当前标签没有可确认的游戏内容')
             if s.offline_dialog_visible(frame):
                 raise hs.AccountOffline(a,'当前标签已确认掉线')
             s.by_name[a.name] = a
@@ -246,8 +238,7 @@ def prepare_accounts(s, scope):
                 from hyol_navigation import restart_return_after_offline
                 restart_return_after_offline(s,observed,relogin_proof)
             s.event('preparation_return_started',observed,detail='先确认返回木叶村，再进行其他检查')
-            if return_to_leaf(s,observed,allow_pending_navigation=True) is not True:
-                raise hs.PendingError('回村尚未核实')
+            pending_if(return_to_leaf(s,observed,allow_pending_navigation=True) is not True, '回村尚未核实')
             proof=s.state.accounts[observed.name]['navigation']['return_leaf']
             row.update(status='ready',leaf_verified=True,evidence=proof['evidence'],
                        samples=list(proof.get('samples',())))
@@ -328,8 +319,7 @@ def prepare_accounts(s, scope):
                     restart_return_after_offline(s,a,relogin_proof)
                 if (s.main_ready(fresh) and not preparation_blocked(s, fresh)):
                     s.clear_transient_notifications(a, fresh)
-                if return_to_leaf(s,a,allow_pending_navigation=True) is not True:
-                    raise hs.PendingError('回村尚未核实')
+                pending_if(return_to_leaf(s,a,allow_pending_navigation=True) is not True, '回村尚未核实')
                 proof = s.state.accounts[a.name]['navigation']['return_leaf']
                 row.update(status='ready',account=a.name,leaf_verified=True,evidence=proof['evidence'],
                            samples=list(proof.get('samples',())))
@@ -447,8 +437,7 @@ def run(root, scope=None, *, stop_event=None, event_sink=None, on_scheduler=None
     try:
         s.check_stop()
         owned = lease.acquire()
-        if not owned:
-            raise hs.PendingError('已有脚本占用游戏窗口，准备检查不争用控制权')
+        require_verified(owned, '已有脚本占用游戏窗口，准备检查不争用控制权')
         # Only an explicit new check/start reaches this operation.
         clear_manual_pause(Path(root),'用户主动检查并回村')
         s.check_stop()

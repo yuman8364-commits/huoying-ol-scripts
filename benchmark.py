@@ -12,6 +12,8 @@ from time import perf_counter_ns
 def run(client, repeats):
     sys.path.insert(0, str(client))
     import hyol_scheduler as hs
+    import hyol_accounts as accounts
+    from hyol_errors import PendingError
     from hyol_geometry import GameGeometry
     from hyol_navigation import preparation_panel
     import numpy as np
@@ -74,6 +76,48 @@ def run(client, repeats):
                 raise AssertionError('Unstable output for ' + label)
             else:
                 samples.append(elapsed)
+        report['median_ms'][label] = round(median(samples), 4)
+    # No cached frame is carried between cold rounds. The existing four
+    # timings measure repeated images as in the earlier public benchmark.
+    def cold_checks():
+        engine.templates = hs.TemplateStore(.9)
+        return [(observe(frame, engine.offline_dialog_visible), engine.main_ready(frame)) for frame in images]
+
+    masks = {slot: rng.integers(0, 2, (32, 145), dtype=np.uint8) for slot in range(1, 7)}
+    observed = {slot: [mask.copy() for _ in range(3)] for slot, mask in masks.items()}
+    ids = iter(['role' + str(i) for i in range(1, 7)])
+    expected, refs = accounts.resolve_observations(observed, {}, id_factory=lambda: next(ids))
+
+    def bind():
+        mapping, _ = accounts.resolve_observations(observed, refs)
+        if mapping != expected:
+            raise AssertionError('Identity changed')
+        return mapping
+
+    def duplicate():
+        mapping, _, rejected = accounts.resolve_available_observations({**observed, 4: observed[1]}, refs)
+        if set(rejected) != {1, 4} or set(mapping) != {2, 3, 5, 6}:
+            raise AssertionError('Ambiguous identity was accepted')
+        return mapping
+
+    def identical():
+        try:
+            accounts.resolve_available_observations(dict.fromkeys(observed, observed[1]), refs)
+        except PendingError as exc:
+            return str(exc)
+        raise AssertionError('Duplicate accounts were accepted')
+
+    for label, run_case in (('cold_screen_checks', cold_checks), ('resolve_six', bind),
+                            ('one_duplicate', duplicate), ('all_identical', identical)):
+        reference = run_case()
+        samples = []
+        for _ in range(repeats):
+            start = perf_counter_ns()
+            result = run_case()
+            samples.append((perf_counter_ns() - start) / 1e6)
+            if result != reference:
+                raise AssertionError('Unstable output for ' + label)
+        report['results'][label] = reference
         report['median_ms'][label] = round(median(samples), 4)
     return report
 

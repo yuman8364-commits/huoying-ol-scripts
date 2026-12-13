@@ -7,6 +7,7 @@ import json
 from datetime import datetime,timedelta,timezone
 from functools import lru_cache
 import numpy as np
+from hyol_errors import pending_if, require_verified
 import hyol_scheduler as hs
 
 TASK='arena_3v3'
@@ -196,8 +197,7 @@ def progress_count(frame,index):
 
 def observe_rewards(s,frame):
     """All counters are independent visual observations; unknown never means 0."""
-    if not match(s.templates,frame,'tasks_title',(1100,280,1190,365)):
-        raise hs.PendingError('3v3任务奖励页未确认')
+    require_verified(match(s.templates,frame,'tasks_title',(1100,280,1190,365)), '3v3任务奖励页未确认')
     offset=page_offset(frame,s.templates);frame=canonical_frame(frame,s.templates)
     from hyol_ocr import recognize
     # Only the reward status column needs OCR. Small white counters use exact
@@ -332,8 +332,7 @@ class Arena3v3Driver:
         for name in tuple(members):
             canonical=self.s.state.aliases.get(name,name)
             if canonical!=name:
-                if canonical in members and members[canonical]!=members[name]:
-                    raise hs.PendingError('3v3成员原凭据存在身份冲突，保留原记录')
+                pending_if(canonical in members and members[canonical]!=members[name], '3v3成员原凭据存在身份冲突，保留原记录')
                 members[canonical]=members.pop(name)
         self.intent_path=self.s.identity_directory/'arena3v3'/self.s.state.day/'rewards.json'
         from hyol_checkpoints import read_checkpoint
@@ -441,8 +440,7 @@ class Arena3v3Driver:
 
     def open_tasks(self,a):
         s=self.s;frame=self.observe_account(a)
-        if not (page_visible(frame,s.templates) or rewards_page_visible(frame,s.templates)):
-            raise hs.PendingError('3v3任务页打开前准备页未确认')
+        require_verified(page_visible(frame,s.templates) or rewards_page_visible(frame,s.templates), '3v3任务页打开前准备页未确认')
         s.active=a
         if not match(s.templates,frame,'tasks_title',(1100,280,1190,365)):
             key='tasks_tab' if match(s.templates,frame,'tasks_tab') else 'tasks_tab_member'
@@ -589,8 +587,7 @@ class Arena3v3Driver:
         if not matching_open():self.wait_for_open();return
         self.rec['party_evidence']=self.verify_party()
         leader=self.account;frame=self.observe_account(leader);s.active=leader
-        if not match(s.templates,frame,'match'):
-            raise hs.PendingError('3v3匹配按钮未确认，保留当前任务')
+        require_verified(match(s.templates,frame,'match'), '3v3匹配按钮未确认，保留当前任务')
         actions=s.state.accounts[leader.name].get('actions',{})
         sequence=max([self.rec.get('match_sequence',0),self.rec.get('completed',0),
             *[int(key.rsplit('_',1)[1]) for key in actions if key.startswith('arena3v3_match_') and key.rsplit('_',1)[1].isdigit()]])+1

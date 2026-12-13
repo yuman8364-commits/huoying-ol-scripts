@@ -1,6 +1,7 @@
 """Hide other players only from a verified village and a known toggle state."""
 import time
 
+from hyol_errors import pending_if
 import hyol_scheduler as hs
 
 
@@ -30,8 +31,7 @@ def _guard(s, account, frame, *, allow_leaf_occlusion=False,require_leaf=True):
         raise hs.PendingError('关闭玩家显示前，当前标签、账号或木叶主界面未确认')
     leaf = s.template('leaf_village_name_current.bmp', LEAF_NAME_ROI,
                       frame, threshold=.92)[0]
-    if require_leaf and not leaf and not allow_leaf_occlusion:
-        raise hs.PendingError('关闭玩家显示前，当前标签、账号或木叶主界面未确认')
+    pending_if(require_leaf and not leaf and not allow_leaf_occlusion, '关闭玩家显示前，当前标签、账号或木叶主界面未确认')
     return leaf or not require_leaf
 
 
@@ -71,8 +71,7 @@ def ensure_hidden(s, account, *, timeout=4,require_leaf=True):
             frame = s.capture()
             _guard(s, account, frame,require_leaf=require_leaf)
             current = observe(s, frame)
-            if current is None or (original is not None and current != original):
-                raise hs.PendingError('玩家显示开关缺失、冲突或三帧不一致，未点击')
+            pending_if(current is None or (original is not None and current != original), '玩家显示开关缺失、冲突或三帧不一致，未点击')
             original = current
             if current[0] == 'closed':
                 samples.append(str(s.save_raw_evidence(
@@ -115,8 +114,7 @@ def ensure_hidden(s, account, *, timeout=4,require_leaf=True):
                     break
             else:
                 samples.clear()
-            if time.monotonic() >= deadline:
-                raise hs.PendingError('玩家显示关闭后未连续确认三帧，保留原点击且不重试')
+            pending_if(time.monotonic() >= deadline, '玩家显示关闭后未连续确认三帧，保留原点击且不重试')
             s.wait_interruptible(.2)
         clicks = s.content_click_count - clicks_before
         row.update(status='done', phase='hidden_verified', hidden=True,

@@ -9,7 +9,7 @@ import uuid
 
 import hyol_scheduler as hs
 import hyol_training_record as training
-from hyol_checkpoints import complete
+from hyol_checkpoints import complete, save_fields
 from hyol_training_policy import arena_policy, local_day, selected_arena_policy
 
 
@@ -58,9 +58,8 @@ class Driver:
     def finish(self, reason='目标缺口已补足', *, exhausted=False):
         status = ('exhausted' if exhausted else 'operation_complete'
                   if self.request.get('quantity_state') == 'requires_goal_rescan' else 'satisfied')
-        self.request.update(status=status, stop_reason=reason,
-                            finished_at=hs.now_iso(), home_returned=True)
-        self.r.save()
+        save_fields(self.r, self.request, status=status, stop_reason=reason, finished_at=hs.now_iso(),
+                    home_returned=True)
         return True
 
 
@@ -547,9 +546,8 @@ class AccountPlan:
         request = self.rec.get('active_job')
         if request:
             request.update(status='pending', stop_reason=str(error))
-        self.rec.update(status='pending', task_completed=False, last_error=str(error), phase='pending',
-                        home_returned=False)
-        self.r.save()
+        save_fields(self.r, self.rec, status='pending', task_completed=False, last_error=str(error),
+                    phase='pending', home_returned=False)
         self.done = True
         self.r.event('training_account_pending', task=self.rec.get('current_task'), detail=str(error))
 
@@ -562,8 +560,7 @@ def run_plans(runners, *, owner=None, driver_factory=None):
         try:plans.append(AccountPlan(runner, driver_factory=driver_factory))
         except hs.PendingError as exc:
             rec = runner.record('training_record')
-            rec.update(status='pending', task_completed=False, last_error=str(exc))
-            runner.save()
+            save_fields(runner, rec, status='pending', task_completed=False, last_error=str(exc))
             runner.event('training_account_pending', detail=str(exc))
     sequence = 0
     waiting_turns = 0

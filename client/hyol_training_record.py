@@ -9,7 +9,7 @@ import uuid
 from copy import deepcopy
 
 import hyol_scheduler as hs
-from hyol_checkpoints import complete
+from hyol_checkpoints import complete, save_fields
 from hyol_ocr import recognize
 
 
@@ -164,11 +164,20 @@ def same_row_mask(first,second):
     if first is None or second is None or first.shape!=second.shape:return False
     import numpy as np
     height,width=first.shape
-    for dy in range(-2,3):
-        for dx in range(-2,3):
-            a=first[max(0,dy):min(height,height+dy),max(0,dx):min(width,width+dx)]
-            b=second[max(0,-dy):min(height,height-dy),max(0,-dx):min(width,width-dx)]
-            if int(a.sum())>=20 and np.array_equal(a,b):return True
+    # Every permitted translation contains the middle row without its
+    # outer two columns. A missing byte sequence proves inequality. A hit
+    # still needs the complete overlap and the original twenty-pixel floor.
+    if height >= 5 and width >= 5 and first.dtype == second.dtype and first.dtype in (np.bool_, np.uint8):
+        for mid in (height // 2, max(2, height // 4), min(height - 3, 3 * height // 4)):
+            if first[mid, 2:-2].tobytes() not in second[mid-2:mid+3].tobytes():
+                return False
+    shifts = (0, -1, 1, -2, 2)
+    for dy in shifts:
+        for dx in shifts:
+            a = first[max(0,dy):min(height,height+dy),max(0,dx):min(width,width+dx)]
+            b = second[max(0,-dy):min(height,height-dy),max(0,-dx):min(width,width-dx)]
+            if np.array_equal(a, b) and int(a.sum()) >= 20:
+                return True
     return False
 
 
@@ -863,12 +872,10 @@ def refresh_goal_steps(r,label,*,scanner=scan_steps):
     Unknown receipts retain their original two-attempt budget in scan().
     """
     rec=r.record('training_record')
-    rec.update(rewards_complete=False,phase='collecting_rewards')
-    r.save()
+    save_fields(r, rec, rewards_complete=False, phase='collecting_rewards')
     for sweep in range(1,MAX_REWARD_SWEEPS+1):
         collection=dict(label=label,sweep=sweep,status='collecting')
-        rec['reward_collection']=collection
-        r.save()
+        save_fields(r, rec, reward_collection=collection)
         options=({'keep_open_after_claims':True} if scanner in (scan_steps,_legacy_scan_steps) else {})
         collected=yield from scanner(r,f'{label}_claim_{sweep}',collect_rewards=True,**options)
         if collected.get('scan_complete') is not True:
@@ -895,14 +902,12 @@ def refresh_goal_steps(r,label,*,scanner=scan_steps):
                 if not any(row.get('key')==key for row in rec['remaining']):
                     rec['remaining'].append(dict(key=key,description=rec['claims'][key]['description'],
                         task=None,completed=False,reason='原领奖结果仍未核实，暂停重新排日常'))
-            rec.update(status='pending',phase='claim_pending',task_completed=False)
-            r.save()
+            save_fields(r, rec, status='pending', phase='claim_pending', task_completed=False)
             raise TrainingPending('修行录原领奖结果仍未核实，保留凭据并暂停重新排日常')
         if claimable:
             if any(not row.get('progress_known') or row.get('current')!=row.get('target') for row in claimable):
                 collection['status']='pending'
-                rec.update(status='pending',phase='claim_pending',task_completed=False)
-                r.save()
+                save_fields(r, rec, status='pending', phase='claim_pending', task_completed=False)
                 raise TrainingPending('修行录仍有可领取目标，但领奖前计数未核实，暂停重新排日常')
             collection['status']='more_rewards';r.save()
             # Newly unlocked tiers are collected before any new task starts.
@@ -1043,9 +1048,8 @@ def scan_task_steps(r, task, label, snapshot):
     combined.setdefault('task_scans', {})[task] = dict(at=combined['at'], claims_sent=claims_sent,
                                                       pages=len(pages), evidence=pages[-1]['evidence'])
     parent = r.record('training_record')
-    parent.update(latest=combined, rewards_complete=True,
-                  remaining=[row for row in combined['rows'] if not goal_complete(row)])
-    r.save()
+    save_fields(r, parent, latest=combined, rewards_complete=True,
+                remaining=[row for row in combined['rows'] if not goal_complete(row)])
     r.event('training_series_boundary_verified', task=task, claims_sent=claims_sent,
             detail='仅复核当前任务的新档位或最终灰态，其他任务沿用原完整扫描')
     return combined
@@ -1114,8 +1118,7 @@ def execute_supported(r,task):
                 rec.setdefault('daily_completion_before_training',{key:rec[key] for key in (
                     'status','task_completed','home_returned','finished_at','completed','evidence') if key in rec})
             rec.update(status='pending',task_completed=False,home_returned=False)
-            rec['training_goal_request']=extra
-            r.save()
+            save_fields(r, rec, training_goal_request=extra)
             r.event('training_arena_additional_goal',wins=extra['wins'],
                     detail='前一请求已完成；仅按领奖后新解锁档位的可靠缺口追加胜场，原请求与战斗凭据保留')
     if complete(rec):
@@ -1130,8 +1133,7 @@ def execute_supported(r,task):
             original_arena=r.arena_wins,r.arena_target_mode
             r.arena_wins,r.arena_target_mode=request['wins'],request['mode']
     r.selected_tasks=(task,);r.current=task
-    rec.update(status='running')
-    r.save()
+    save_fields(r, rec, status='running')
     observation=r.scheduler.begin_task_observation(r.account,task)
     try:
         finished=rec.get('task_completed') is True
@@ -1206,8 +1208,7 @@ def run_legacy(r):
     for task in pending:
         if task not in original:
             raise TrainingPending(f'原{task}仍有未决任务，未打开修行录或执行其他目标')
-        rec.update(status='pending',phase='resuming_supported',current_task=task)
-        r.save()
+        save_fields(r, rec, status='pending', phase='resuming_supported', current_task=task)
         try:
             execute_supported(r,task)
             attempted.add(task)
@@ -1216,9 +1217,8 @@ def run_legacy(r):
             rec.setdefault('errors',{})[task]=str(exc)
             r.save()
             raise TrainingPending(f'先恢复修行录原{task}：{exc}') from exc
-    rec.update(status='running',phase='collecting_rewards',task_completed=False,all_goals_complete=False,
-               rewards_complete=False,daily_plan=dict(rewards_complete=False,tasks=[]))
-    r.save()
+    save_fields(r, rec, status='running', phase='collecting_rewards', task_completed=False,
+                all_goals_complete=False, rewards_complete=False, daily_plan=dict(rewards_complete=False,tasks=[]))
     before=refresh_goals(r,'before')
     order=load_order(hs.ROOT)['order']['solo']
     day=getattr(getattr(getattr(r,'scheduler',None),'state',None),'day',None)
@@ -1231,11 +1231,10 @@ def run_legacy(r):
     for _ in range(len(TASK_ORDER)+hs.ARENA_MAX_ATTEMPTS):
         plan,calendar=daily_plan(r,snapshot,order,day,attempted,errors)
         next_tasks=[item['task'] for item in plan['tasks'] if item['status']=='ready']
-        rec.update(daily_plan=plan,latest=snapshot,next_tasks=next_tasks,
-                   not_open_tasks=list(calendar['calendar_skipped']),
-                   planned_tasks=list(dict.fromkeys((*rec['planned_tasks'],*calendar['effective_tasks']))),
-                   phase='executing' if next_tasks else 'rechecked',errors=errors)
-        r.save()
+        save_fields(r, rec, daily_plan=plan, latest=snapshot, next_tasks=next_tasks,
+                    not_open_tasks=list(calendar['calendar_skipped']),
+                    planned_tasks=list(dict.fromkeys((*rec['planned_tasks'],*calendar['effective_tasks']))),
+                    phase='executing' if next_tasks else 'rechecked', errors=errors)
         r.event('training_plan_detected',tasks=next_tasks,summary=goal_summary(snapshot['rows']),plan=plan,
                 detail='已领完奖励；按该账号最新目标缺口安排日常，每完成一项重新领取并计算')
         if not next_tasks:break
@@ -1270,13 +1269,11 @@ def run_legacy(r):
         if claim.get('status')!='done' and not any(row['key']==key for row in remaining):
             remaining.append(dict(key=key,description=claim['description'],task=None,completed=False,
                                   reason='原领奖结果仍未核实；最多两次且重试前重新进入'))
-    rec.update(after=after,after_summary=goal_summary(after['rows']),remaining=remaining,errors=errors,
-               phase='pending' if remaining or errors else 'verified',
-               supported_tasks_complete=not errors,all_goals_complete=not remaining and not errors)
-    r.save()
+    save_fields(r, rec, after=after, after_summary=goal_summary(after['rows']), remaining=remaining, errors=errors,
+                phase='pending' if remaining or errors else 'verified', supported_tasks_complete=not errors,
+                all_goals_complete=not remaining and not errors)
     r.event('training_goals_rechecked',completed=sum(row.get('completed') is True for row in after['rows']),remaining=len(remaining),
             detail='；'.join(row['description'] for row in remaining[:6]))
     if remaining or errors:
-        rec.update(status='pending',task_completed=False)
-        r.save()
+        save_fields(r, rec, status='pending', task_completed=False)
         raise TrainingPending(f'修行录已复查：{len(remaining)}项目标待完成或领奖；支持任务已优先处理，详见逐号记录')

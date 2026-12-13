@@ -1,6 +1,8 @@
 """Current-window execution uses the selected browser tab, without role OCR."""
 import hashlib
 
+from hyol_errors import pending_if, require_verified
+
 
 def enabled(context):
     return getattr(context, 'current_tab_only', False) is True
@@ -9,8 +11,7 @@ def enabled(context):
 def install(s, context):
     import hyol_scheduler as hs
     row = context.binding
-    if not row or row.get('selection_mode') != 'current_tab' or len(row['mapping']) != 1:
-        raise hs.PendingError('当前标签的运行记录不完整')
+    pending_if(not row or row.get('selection_mode') != 'current_tab' or len(row['mapping']) != 1, '当前标签的运行记录不完整')
     context.check_window(s)
     slot, owner = next(iter(row['mapping'].items()))
     account = hs.Account(slot, owner, row['centers'][slot - 1])
@@ -57,8 +58,7 @@ def select(s, account):
     import hyol_scheduler as hs
     s.check_stop()
     frame = s.capture()
-    if not verify(s, account, frame)[0]:
-        raise hs.PendingError('当前游戏窗口或选中标签已变化，未切换其他标签')
+    require_verified(verify(s, account, frame)[0], '当前游戏窗口或选中标签已变化，未切换其他标签')
     if s.offline_dialog_visible(frame):
         raise hs.AccountOffline(account, '当前标签已掉线')
     s.active = account
@@ -114,13 +114,11 @@ def prepare(s, scope):
     s._preparation_rows = {slot: row}
     before = s.content_click_count
     try:
-        if not s.healthy(frame):
-            raise hs.PendingError('当前标签游戏画面尚未加载')
+        require_verified(s.healthy(frame), '当前标签游戏画面尚未加载')
         if s.offline_dialog_visible(frame):
             raise hs.AccountOffline(account, '当前标签已掉线')
         frame = prepare_home_startup(s, account, frame, row)
-        if return_to_leaf(s, account, allow_pending_navigation=True) is not True:
-            raise hs.PendingError('当前标签回木叶村尚未确认')
+        pending_if(return_to_leaf(s, account, allow_pending_navigation=True) is not True, '当前标签回木叶村尚未确认')
         proof = s.state.accounts[owner]['navigation']['return_leaf']
         row.update(status='ready', leaf_verified=True, evidence=proof['evidence'],
                    samples=list(proof.get('samples', ())))

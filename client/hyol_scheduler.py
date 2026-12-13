@@ -27,7 +27,7 @@ from hyol_recognition import Detection, OnnxDetector, fuse
 from hyol_geometry import GameGeometry
 from hyol_survival_counts import GRADES as SURVIVAL_GRADES, grade_candidates, choose_grade
 from hyol_combat_watchdog import BattleWatchdog
-from hyol_errors import SafetyError, PendingError, LeaseBlocked
+from hyol_errors import SafetyError, PendingError, LeaseBlocked, pending_if, require_verified
 from hyol_platform import Win32, VK_F12
 from hyol_storage import JsonlLogger, StateStore
 from hyol_vision import (
@@ -454,91 +454,34 @@ class TeamActivitySpec:
     require_reward_confirmation: bool = False
 
 
-# The leader is the only account whose catalogue, reward count, and result are
-# used for activity completion. Repeated cooperative battles additionally
-# switch every member tab solely to verify the visible ``取消`` auto state.
-# New generic assets are intentionally named
-# here without fabricating BMPs; until they are captured from the live client,
-# the preflight gate keeps the activity in pending and makes no content click.
+def _team_activity(key, label, *, limited=False, **policy):
+    """Generic activity templates share a naming scheme and leader-only entry."""
+    return TeamActivitySpec(
+        key, label, "generic", prefix=key, entry_templates=(key + "_entry.bmp",),
+        page_anchor=key + "_anchor.bmp", highest_unlocked=key + "_highest_unlocked.bmp",
+        free_template="team_activity_free.bmp", start_template="team_activity_start.bmp",
+        result_confirm="team_result_confirm.bmp", return_anchor="team_return_anchor.bmp",
+        close_template="limited_activity_close.bmp" if limited else "team_activity_close.bmp",
+        leader_start_template="team_leader_final_start.bmp", closed_template=key + "_closed.bmp",
+        entry_navigation="daily_limited" if limited else None, **policy)
+
+
+# Only the leader's catalogue, reward count and result may complete an
+# activity. Repeated battles also require each member's visible auto state.
 TEAM_ACTIVITY_SPECS = (
-    TeamActivitySpec(
-        "wanted",
-        "组队通缉",
-        "wanted",
-        entry_templates=("daily_practice_toolbar.bmp", "daily_wanted_row.bmp", "daily_participate.bmp"),
-        page_anchor="wanted_team_anchor.bmp",
-    ),
-    TeamActivitySpec(
-        "group_instance",
-        "组队副本",
-        "group_instance",
-        entry_templates=("team_instance_left_entry.bmp", "team_instance_participate.bmp", "team_instance_close.bmp", "team_instance_hard_card.bmp"),
-        page_anchor="team_instance_close.bmp",
-        reward_counter_prefix="group_instance_reward_digit_",
-        reward_counter_roi=GROUP_INSTANCE_DAILY_REWARD_ROI,
-        reward_counter_max=GROUP_INSTANCE_DAILY_REWARD_MAX,
-        require_all_member_auto=True,
-    ),
-    TeamActivitySpec(
-        "strong_approach",
-        "强者挑战",
-        "generic",
-        prefix="strong_approach",
-        entry_templates=("strong_approach_entry.bmp",),
-        page_anchor="strong_approach_anchor.bmp",
-        highest_unlocked="strong_approach_highest_unlocked.bmp",
-        free_template="team_activity_free.bmp",
-        start_template="team_activity_start.bmp",
-        result_confirm="team_result_confirm.bmp",
-        return_anchor="team_return_anchor.bmp",
-        close_template="team_activity_close.bmp",
-        leader_start_template="team_leader_final_start.bmp",
-        closed_template="strong_approach_closed.bmp",
-        direct_start=True,
-        reward_counter_prefix="strong_approach_reward_digit_",
-        reward_counter_roi=STRONG_APPROACH_WEEKLY_REWARD_ROI,
-        reward_counter_max=STRONG_APPROACH_WEEKLY_REWARD_MAX,
-        require_all_member_auto=True,
-    ),
-    TeamActivitySpec(
-        "rescue_jinchuriki",
-        "营救人柱力",
-        "generic",
-        prefix="rescue_jinchuriki",
-        entry_templates=("rescue_jinchuriki_entry.bmp",),
-        page_anchor="rescue_jinchuriki_anchor.bmp",
-        highest_unlocked="rescue_jinchuriki_highest_unlocked.bmp",
-        free_template="team_activity_free.bmp",
-        start_template="team_activity_start.bmp",
-        result_confirm="team_result_confirm.bmp",
-        return_anchor="team_return_anchor.bmp",
-        close_template="limited_activity_close.bmp",
-        leader_start_template="team_leader_final_start.bmp",
-        closed_template="rescue_jinchuriki_closed.bmp",
-        entry_navigation="daily_limited",
-        participate_template="daily_participate.bmp",
-    ),
-    TeamActivitySpec(
-        "team_pvp",
-        "组队竞技",
-        "generic",
-        prefix="team_pvp",
-        entry_templates=("team_pvp_entry.bmp",),
-        page_anchor="team_pvp_anchor.bmp",
-        highest_unlocked="team_pvp_highest_unlocked.bmp",
-        free_template="team_activity_free.bmp",
-        start_template="team_activity_start.bmp",
-        reward_pending="team_pvp_reward_pending.bmp",
-        result_confirm="team_result_confirm.bmp",
-        return_anchor="team_return_anchor.bmp",
-        close_template="limited_activity_close.bmp",
-        leader_start_template="team_leader_final_start.bmp",
-        closed_template="team_pvp_closed.bmp",
-        no_reward_template="daily_participate.bmp",
-        entry_navigation="daily_limited",
-        required_member_count=2,
-        reward_only=True,
-    ),
+    TeamActivitySpec("wanted", "组队通缉", "wanted", page_anchor="wanted_team_anchor.bmp",
+                     entry_templates=("daily_practice_toolbar.bmp", "daily_wanted_row.bmp", "daily_participate.bmp")),
+    TeamActivitySpec("group_instance", "组队副本", "group_instance", page_anchor="team_instance_close.bmp",
+                     entry_templates=("team_instance_left_entry.bmp", "team_instance_participate.bmp",
+                                      "team_instance_close.bmp", "team_instance_hard_card.bmp"),
+                     reward_counter_prefix="group_instance_reward_digit_", require_all_member_auto=True,
+                     reward_counter_roi=GROUP_INSTANCE_DAILY_REWARD_ROI, reward_counter_max=GROUP_INSTANCE_DAILY_REWARD_MAX),
+    _team_activity("strong_approach", "强者挑战", direct_start=True, require_all_member_auto=True,
+                   reward_counter_prefix="strong_approach_reward_digit_", reward_counter_roi=STRONG_APPROACH_WEEKLY_REWARD_ROI,
+                   reward_counter_max=STRONG_APPROACH_WEEKLY_REWARD_MAX),
+    _team_activity("rescue_jinchuriki", "营救人柱力", limited=True, participate_template="daily_participate.bmp"),
+    _team_activity("team_pvp", "组队竞技", limited=True, reward_pending="team_pvp_reward_pending.bmp",
+                   no_reward_template="daily_participate.bmp", required_member_count=2, reward_only=True),
 )
 TEAM_ACTIVITY_BY_KEY = {spec.key: spec for spec in TEAM_ACTIVITY_SPECS}
 
@@ -616,6 +559,14 @@ GUARD_ANCHOR_ROIS = {
     'survival_anchor.bmp': (201,69,601,419),
     'team_room_close.bmp': (1150,200,1450,350),
 }
+
+
+def _activity_event(scheduler, team, spec, name, account, **fields):
+    scheduler.event(name, account, team=team.index, activity=spec.key, **fields)
+
+
+def _daily_team_event(scheduler, team, leader, name, **fields):
+    scheduler.event(name, team=team.index, leader=leader.name, member_count=team.member_count, **fields)
 
 
 class Scheduler:
@@ -1650,8 +1601,7 @@ class Scheduler:
                         ok, scores = self.verify_identity(account, frame)
                 if not ok:
                     raise PendingError(f"identity mismatch scores={scores}")
-            if not self.tab_is_visually_active(account, frame):
-                raise PendingError("active-tab visual gate failed")
+            require_verified(self.tab_is_visually_active(account, frame), "active-tab visual gate failed")
         self.active = account
         self._record_tab_binding(account)
         self.event("account_bound", account, frame_hash=image_hash(frame))
@@ -1680,19 +1630,16 @@ class Scheduler:
         # by the enrolled invitation. A generic blue "No" is insufficient.
         no_roi = (qx + 143, qy + 28, qx + 259, qy + 76)
         no_found, _, nx, ny = self.template(button, no_roi, frame, threshold=.95)
-        if not no_found or abs(nx - (qx + 149)) > 6 or abs(ny - (qy + 34)) > 6:
-            raise PendingError("邀请弹窗已识别，但否按钮位置不符；未点击")
+        pending_if(not no_found or abs(nx - (qx + 149)) > 6 or abs(ny - (qy + 34)) > 6, "邀请弹窗已识别，但否按钮位置不符；未点击")
         identity_ok = (self.generic_current_tab_x is not None
                        or self.verify_identity(account, frame)[0])
         if (self.active != account or not self.tab_is_visually_active(account, frame)
                 or not identity_ok):
             raise PendingError("邀请弹窗账号身份未确认；未点击")
-        if not self.click_template(account, button, no_roi, 50, 17,
-                                   "unsolicited_team_invite_decline", [question],
-                                   threshold=.95, anchor_threshold=.95):
-            raise PendingError("邀请弹窗否按钮消失；未点击")
-        if not self.wait_absent(question, question_roi, 3, threshold=.95):
-            raise PendingError("邀请弹窗点击否后仍在；未重复点击")
+        require_verified(self.click_template(account, button, no_roi, 50, 17, "unsolicited_team_invite_decline",
+                             [question], threshold=.95, anchor_threshold=.95),
+                         "邀请弹窗否按钮消失；未点击")
+        require_verified(self.wait_absent(question, question_roi, 3, threshold=.95), "邀请弹窗点击否后仍在；未重复点击")
         self.event("unsolicited_team_invite_declined", account)
         return True
 
@@ -1713,8 +1660,7 @@ class Scheduler:
         if self.config.get("AutoRefreshWhiteTab", "0") != "1":
             raise PendingError("white tab confirmed; automatic refresh disabled to preserve the saved login session")
         ok, score, x, y = self.templates.match(frame, ASSETS / "refresh_button.bmp", (1250, 0, 1410, 69))
-        if not ok:
-            raise PendingError("white tab confirmed but trusted refresh button is missing")
+        require_verified(ok, "white tab confirmed but trusted refresh button is missing")
         self.event("template_match", account, template="refresh_button.bmp", score=score, x=x, y=y)
         self.chrome_click(x + 33, y + 14, f"refresh_white_tab:{account.name}", account)
         for _ in range(20):
@@ -1756,32 +1702,20 @@ class Scheduler:
                                     (750,190,1170,290), 5, threshold=.98):
                 return False
             return self.wait_until_main(8)
+        def close_and_wait(name, roi, label, anchors, *, seconds=6, offset=(20, 20), **options):
+            if not self.click_template(account, name, roi, *offset, label, anchors, **options):
+                return False
+            return self.wait_until_main(seconds)
+
         from hyol_navigation import home_visible
         if home_visible(self, frame):
-            if self.click_template(
-                account,
-                "home_leave.bmp",
-                (1800, 930, 1920, 1032),
-                15,
-                17,
-                "recover_close_home",
-                ["home_leave.bmp"],
-            ):
-                return self.wait_until_main(8)
-            return False
-        if self.template("market_dialog_close_current.bmp", (1100, 350, 1250, 500), frame, threshold=0.88)[0]:
-            if self.click_template(
-                account,
-                "market_dialog_close_current.bmp",
-                (1100, 350, 1250, 500),
-                25,
-                25,
-                "recover_close_market_dialog",
-                ["market_dialog_close_current.bmp"],
-                threshold=0.88,
-            ):
-                return self.wait_until_main(6)
-            return False
+            return close_and_wait("home_leave.bmp", (1800, 930, 1920, 1032), "recover_close_home",
+                                  ["home_leave.bmp"], seconds=8, offset=(15, 17))
+        market_x = "market_dialog_close_current.bmp"
+        market_roi = (1100, 350, 1250, 500)
+        if self.template(market_x, market_roi, frame, threshold=.88)[0]:
+            return close_and_wait(market_x, market_roi, "recover_close_market_dialog", [market_x],
+                                  offset=(25, 25), threshold=.88)
         if (self.template("arena_matching_anchor.bmp", (601, 349, 1201, 751), frame)[0]
                 or self._arena_waiting_battle_visible(frame)):
             # A matching modal can leave the arena page visible underneath;
@@ -1835,65 +1769,37 @@ class Scheduler:
                 self.event("team_member_reduced_notice_closed", account)
                 return self.wait_until_main(5)
             return False
+        # The wanted catalogue uses its own task-card anchor and close ROI.
         if self.template("wanted_claim_task.bmp", (600, 650, 1350, 780), frame)[0]:
-            # The wanted auto-chain can leave its task catalogue open even
-            # after the task list becomes empty.  This variant hides the
-            # normal daily-page anchor, so use the catalogue's own task-card
-            # proof and the narrowly bounded close-X ROI.  The live render is
-            # 0.878 against the enrolled X, hence the local 0.86 cutoff; no
-            # fixed-coordinate close is allowed without both proofs.
-            if self.click_template(
-                account,
-                "daily_practice_close.bmp",
-                (1300, 280, 1400, 390),
-                20,
-                20,
-                "recover_close_wanted_task_catalogue",
-                ["wanted_claim_task.bmp", "daily_practice_close.bmp"],
-                threshold=0.86,
-            ):
-                return self.wait_until_main(8)
-            return False
-        if self.template("daily_practice_anchor.bmp", (951, 119, 1501, 369), frame)[0]:
-            if self.click_template(
-                account,
-                "daily_practice_close.bmp",
-                (1360, 190, 1470, 290),
-                20,
-                20,
-                "recover_close_daily_practice",
-                ["daily_practice_anchor.bmp", "daily_practice_close.bmp"],
-            ):
-                return self.wait_until_main(6)
-            return False
-        if self.template("arena_ready_anchor.bmp", (851, 199, 1451, 449), frame)[0]:
-            if not self.click_template(
-                account, "survival_close.bmp", (1550, 60, 1700, 200), 20, 20,
-                "recover_close_arena", ["arena_ready_anchor.bmp", "survival_close.bmp"], threshold=0.84, anchor_threshold=0.84,
-            ):
-                return False
-            return self.wait_until_main(6)
-        for template, roi, close_template, close_roi, label in (
-            ("welfare_close.bmp", (1301, 219, 1451, 369), "welfare_close.bmp", (1301, 219, 1451, 369), "recover_close_welfare"),
-            ("welfare_online_anchor.bmp", (451, 319, 751, 469), "welfare_close.bmp", (1301, 219, 1451, 369), "recover_close_welfare"),
+            return close_and_wait("daily_practice_close.bmp", (1300, 280, 1400, 390),
+                                  "recover_close_wanted_task_catalogue",
+                                  ["wanted_claim_task.bmp", "daily_practice_close.bmp"], seconds=8, threshold=0.86)
+        daily_x, welfare_x = "daily_practice_close.bmp", "welfare_close.bmp"
+        welfare_roi = (1301, 219, 1451, 369)
+        for anchor, roi, control, target, label, seconds, options in (
+            ("daily_practice_anchor.bmp", (951, 119, 1501, 369), daily_x, (1360, 190, 1470, 290),
+             "daily_practice", 6, {}),
+            ("arena_ready_anchor.bmp", (851, 199, 1451, 449), "survival_close.bmp", (1550, 60, 1700, 200),
+             "arena", 6, dict(threshold=.84, anchor_threshold=.84)),
+            (welfare_x, welfare_roi, welfare_x, welfare_roi, "welfare", 6, {}),
+            ("welfare_online_anchor.bmp", (451, 319, 751, 469), welfare_x, welfare_roi, "welfare", 6, {}),
         ):
-            if self.template(template, roi, frame)[0]:
-                if not self.click_template(account, close_template, close_roi, 20, 20, label, [template, close_template]):
-                    return False
-                return self.wait_until_main(6)
-        if self.template("mail_warehouse_anchor.bmp", (801, 199, 1101, 389), frame)[0]:
-            if not self.click_template(account, "mail_warehouse_close.bmp", (1174, 259, 1275, 359), 20, 20, "recover_close_mail_warehouse", ["mail_warehouse_anchor.bmp", "mail_warehouse_close.bmp"]):
+            if self.template(anchor, roi, frame)[0]:
+                return close_and_wait(control, target, "recover_close_" + label, [anchor, control],
+                                      seconds=seconds, **options)
+        warehouse = ("mail_warehouse_anchor.bmp", (801, 199, 1101, 389))
+        mail = ("mail_ready_anchor.bmp", (801, 199, 1101, 369))
+        in_warehouse = self.template(*warehouse, frame)[0]
+        if in_warehouse:
+            if not self.click_template(account, "mail_warehouse_close.bmp", (1174, 259, 1275, 359), 20, 20,
+                                       "recover_close_mail_warehouse", [warehouse[0], "mail_warehouse_close.bmp"]):
                 return False
             time.sleep(1)
-            next_frame = self.capture()
-            if not self.template("mail_ready_anchor.bmp", (801, 199, 1101, 369), next_frame)[0]:
-                return False
-            if self.click_template(account, "mail_close.bmp", (1301, 249, 1401, 349), 20, 20, "recover_close_mail", ["mail_ready_anchor.bmp", "mail_close.bmp"]):
-                return self.wait_until_main(6)
-            return False
-        if self.template("mail_ready_anchor.bmp", (801, 199, 1101, 369), frame)[0]:
-            if self.click_template(account, "mail_close.bmp", (1301, 249, 1401, 349), 20, 20, "recover_close_mail", ["mail_ready_anchor.bmp", "mail_close.bmp"]):
-                return self.wait_until_main(6)
+            frame = self.capture()
+        if self.template(*mail, frame)[0]:
+            return close_and_wait("mail_close.bmp", (1301, 249, 1401, 349), "recover_close_mail",
+                                  [mail[0], "mail_close.bmp"])
+        if in_warehouse:
             return False
         if self.template("market_anchor.bmp", (651, 69, 1251, 319), frame)[0]:
             from hyol_navigation import close_black_market
@@ -1910,36 +1816,16 @@ class Scheduler:
             ("world_map_training_field.bmp", (751, 719, 1051, 1031), "recover_close_world_map"),
         ):
             if self.template(map_anchor, map_roi, frame)[0]:
-                if self.click_template(
-                    account,
-                    "world_map_button.bmp",
-                    (1769, 69, 1839, 169),
-                    7,
-                    7,
-                    label,
-                    [map_anchor],
-                ):
-                    return self.wait_until_main(8)
-                return False
+                return close_and_wait("world_map_button.bmp", (1769, 69, 1839, 169), label, [map_anchor],
+                                      seconds=8, offset=(7, 7))
         if self.template("survival_anchor.bmp", (201, 69, 601, 419), frame)[0]:
-            if self.click_template(account, "survival_close.bmp", (1585, 77, 1685, 177), 20, 20, "recover_close_survival", ["survival_anchor.bmp", "survival_close.bmp"]):
-                return self.wait_until_main(6)
-            return False
-        if self.template("friends_panel_close.bmp", (1870, 260, 1920, 350), frame)[0]:
-            if not self.click_template(
-                account,
-                "friends_panel_close.bmp",
-                (1870, 260, 1920, 350),
-                20,
-                20,
-                "recover_close_friends_panel",
-                ["friends_panel_close.bmp"],
-            ):
-                return False
-            if not self.wait_absent("friends_panel_close.bmp", (1870, 260, 1920, 350), 5):
-                return False
-            return self.wait_until_main(6)
-        return False
+            return close_and_wait("survival_close.bmp", (1585, 77, 1685, 177), "recover_close_survival",
+                                  ["survival_anchor.bmp", "survival_close.bmp"])
+        friends = "friends_panel_close.bmp"
+        bounds = (1870, 260, 1920, 350)
+        return (self.template(friends, bounds, frame)[0]
+                and self.click_template(account, friends, bounds, 20, 20, "recover_close_friends_panel", [friends])
+                and self.wait_absent("friends_panel_close.bmp", bounds, 5) and self.wait_until_main(6))
 
     def enroll_identities(self) -> list[Image.Image]:
         ASSETS.joinpath("accounts").mkdir(parents=True, exist_ok=True)
@@ -1984,12 +1870,10 @@ class Scheduler:
         if getattr(self, 'automatic_accounts', False):
             # Dynamic constructor coordinates are placeholders, never input
             # targets. Discover actual tab titles before any rebinding probe.
-            if scope_accounts is not None:
-                raise PendingError('动态账号须先核实本轮队伍成员，再执行指定队伍任务')
+            pending_if(scope_accounts is not None, '动态账号须先核实本轮队伍成员，再执行指定队伍任务')
             from hyol_accounts import discover_accounts
             discover_accounts(self)
-            if not self.accounts:
-                raise PendingError('当前没有身份已确认的可用游戏账号')
+            require_verified(self.accounts, '当前没有身份已确认的可用游戏账号')
             return
         all_positions = sorted(account.tab_x for account in self.accounts)
         previous_by_x = {account.tab_x: account for account in self.accounts}
@@ -2023,8 +1907,7 @@ class Scheduler:
         if scope_names is not None:
             if not scope_names or not scope_names.issubset({account.name for account in previous_by_x.values()}):
                 raise PendingError("scoped identity rebind requires known configured accounts")
-            if not saved_map_valid:
-                raise PendingError("scoped identity rebind requires a complete previously verified tab map")
+            require_verified(saved_map_valid, "scoped identity rebind requires a complete previously verified tab map")
             positions = sorted(tab_x for tab_x, account in previous_by_x.items() if account.name in scope_names)
         else:
             positions = all_positions
@@ -2122,35 +2005,20 @@ class Scheduler:
             # quarantining a healthy tab solely because its identity is
             # occluded.  ``--no-content-clicks`` explicitly disables this
             # recovery path.
-            if (
-                saved_map_valid
-                and self.template("survival_reset_confirm_yes.bmp", (701, 469, 1151, 719), frame, threshold=0.92)[0]
-            ):
-                expected = previous_by_x[tab_x]
-                occluded_positions[tab_x] = "survival_reset_confirm"
-                frames.append((tab_x, frame))
-                self.event(
-                    "identity_rebind_occluded_page",
-                    expected,
-                    tab_index=actual_index,
-                    tab_x=tab_x,
-                    mode="survival_reset_confirm",
-                    mapping_source="last_verified_tab_map",
-                )
-                continue
-            if saved_map_valid and self.template("team_room_close.bmp", (1200, 260, 1280, 340), frame)[0]:
-                expected = previous_by_x[tab_x]
-                occluded_positions[tab_x] = "team_room"
-                frames.append((tab_x, frame))
-                self.event(
-                    "identity_rebind_occluded_page",
-                    expected,
-                    tab_index=actual_index,
-                    tab_x=tab_x,
-                    mode="team_room",
-                    mapping_source="last_verified_tab_map",
-                )
-                continue
+            if saved_map_valid:
+                if self.template("survival_reset_confirm_yes.bmp", (701, 469, 1151, 719), frame, threshold=.92)[0]:
+                    occluded_positions[tab_x] = "survival_reset_confirm"
+                    notice = dict(mode="survival_reset_confirm")
+                elif self.template("team_room_close.bmp", (1200, 260, 1280, 340), frame)[0]:
+                    occluded_positions[tab_x] = "team_room"
+                    notice = dict(mode="team_room")
+                else:
+                    notice = None
+                if notice:
+                    frames.append((tab_x, frame))
+                    self.event("identity_rebind_occluded_page", previous_by_x[tab_x], tab_index=actual_index,
+                               tab_x=tab_x, mapping_source="last_verified_tab_map", **notice)
+                    continue
             prior_active = self.active
             if not self.no_content_clicks and max(self.identity_scores(frame).values(), default=-1.0) < 0.20:
                 expected = previous_by_x[tab_x]
@@ -2294,8 +2162,7 @@ class Scheduler:
         second_total = ranked_assignments[1][0] if len(ranked_assignments) > 1 else -1e9
         best_assignment = (tuple(available_accounts[index] for index in ranked_assignments[0][1])
                            if ranked_assignments else None)
-        if best_assignment is None and visible_frames:
-            raise PendingError("identity rebind produced no assignment")
+        pending_if(best_assignment is None and visible_frames, "identity rebind produced no assignment")
         if best_assignment is None:
             best_assignment = ()
         unaffected_positions = set(all_positions) - set(positions)
@@ -2357,8 +2224,7 @@ class Scheduler:
         assignment_gap = 1.0 if len(visible_frames) < 2 else best_total - second_total
         if assignment_gap < self.identity_assignment_margin:
             raise PendingError(f"identity rebind global assignment gap too small: gap={assignment_gap:.6f}")
-        if online_only and not rebound:
-            raise PendingError("no positively identified online account")
+        pending_if(online_only and not rebound, "no positively identified online account")
         self.accounts = sorted(rebound, key=lambda account: account.index)
         self.by_name = {account.name: account for account in self.accounts}
         self.joint_identity_bound = {account.name for account in self.accounts if account.tab_x not in unavailable_positions}
@@ -2387,8 +2253,7 @@ class Scheduler:
         if self.account_mode == 'dynamic':
             from hyol_accounts import discover_accounts
             discover_accounts(self)
-            if not self.accounts:
-                raise PendingError('未发现身份可核实的在线账号')
+            require_verified(self.accounts, '未发现身份可核实的在线账号')
             self.state.global_state['stage'] = 'independent'
             self.state.global_state['recognize_completed_at'] = now_iso()
             self.state.save_global()
@@ -2401,8 +2266,7 @@ class Scheduler:
         skipped = [account.name for account in self.accounts if account.name not in {item.name for item in eligible_accounts}]
         if skipped:
             self.event("recognize_unavailable_accounts_skipped", accounts=skipped, eligible=[item.name for item in eligible_accounts])
-        if not eligible_accounts:
-            raise PendingError("identity recognition found no online, positively identified account")
+        require_verified(eligible_accounts, "identity recognition found no online, positively identified account")
         failures: list[str] = []
         for pass_no in (1, 2):
             for account in eligible_accounts:
@@ -2609,8 +2473,7 @@ class Scheduler:
     ) -> None:
         if getattr(self, 'run_context', None):
             account = self.run_context.resolve(self, account)
-        if self.no_content_clicks:
-            raise PendingError("content clicks disabled by invocation")
+        pending_if(self.no_content_clicks, "content clicks disabled by invocation")
         if not (0 <= x < EXPECTED_WINDOW[2] and VIEW[1] <= y < EXPECTED_WINDOW[3]):
             raise SafetyError(f"content click outside trusted client: {x},{y}")
         self.check_input_pause()
@@ -2891,8 +2754,7 @@ class Scheduler:
         if getattr(self, 'config', {}).get('PreserveActivityNotices', '0') == '1':
             return frame
         from hyol_navigation import content_loading_visible
-        if content_loading_visible(self, frame):
-            raise PendingError('资源加载遮罩仍在进行，未点击下层活动通知')
+        pending_if(content_loading_visible(self, frame), '资源加载遮罩仍在进行，未点击下层活动通知')
         notice_roi = (1680, 730, 1919, 930)
         # Same widened close window as _activity_notice_close_match (20261105).
         close_roi = (1845, 700, 1919, 780)
@@ -2905,8 +2767,7 @@ class Scheduler:
         # (seven cards were observed live). Keep a finite ceiling, but allow
         # the verified card, X, and changed-frame loop to drain that queue.
         for _ in range(12):
-            if content_loading_visible(self, frame):
-                raise PendingError('活动通知清理途中出现资源加载遮罩，保留页面')
+            pending_if(content_loading_visible(self, frame), '活动通知清理途中出现资源加载遮罩，保留页面')
             notice_anchor = self._activity_notice_anchor(frame)
             notice = notice_anchor is not None
             close_match = self._activity_notice_close_match(frame)
@@ -3013,41 +2874,38 @@ class Scheduler:
                 from hyol_identity_overlays import dismiss_identity_overlays
                 dismiss_identity_overlays(self,account,frame,only_kind='recharge_activity')
                 continue
-            if (self.template('daruma_weekend_page.bmp', (850,230,1180,360), frame, threshold=.98)[0]
-                    and self.template('daruma_weekend_close.bmp', (1290,260,1420,370), frame, threshold=.98)[0]):
-                if not self.click_template(account, 'daruma_weekend_close.bmp', (1290,260,1420,370),
-                                           16,16, 'weekend_shell_close_recover', ['daruma_weekend_page.bmp'],
+            # These shells share a strict title anchor. Managed settings may
+            # repaint the X, so it is rechecked at click time without a preprobe.
+            for title, title_roi, close, close_roi, offset, action, changed, pending in (
+                ('daruma_weekend_page.bmp', (850,230,1180,360), 'daruma_weekend_close.bmp', (1290,260,1420,370),
+                 16, 'weekend_shell_close_recover', '周末活动页面关闭前变化，保留原任务', '周末活动页面关闭尚未确认'),
+                ('welfare_title_current.bmp', (1120,230,1320,380), 'welfare_close_current.bmp', (1320,250,1450,350),
+                 18, 'welfare_shell_close_recover', '福利页面关闭前变化，未点击购买', '福利页面关闭尚未确认'),
+                ('managed_settings_title_current.bmp', (750,190,1170,290), 'managed_settings_close_current.bmp',
+                 (1320,230,1450,330), 18, 'managed_settings_close_recover', '托管设置页关闭前变化，保留原任务',
+                 '托管设置页关闭尚未确认'),
+            ):
+                if not self.template(title, title_roi, frame, threshold=.98)[0]:
+                    continue
+                if close != 'managed_settings_close_current.bmp' and not self.template(close, close_roi, frame, threshold=.98)[0]:
+                    continue
+                if not self.click_template(account, close, close_roi, offset, offset, action, [title],
                                            threshold=.98, anchor_threshold=.98):
-                    raise PendingError('周末活动页面关闭前变化，保留原任务')
-                if not self.wait_absent('daruma_weekend_page.bmp', (850,230,1180,360), 5, threshold=.98):
-                    raise PendingError('周末活动页面关闭尚未确认')
-                continue
-            if (self.template('welfare_title_current.bmp', (1120,230,1320,380), frame, threshold=.98)[0]
-                    and self.template('welfare_close_current.bmp', (1320,250,1450,350), frame, threshold=.98)[0]):
-                if not self.click_template(account, 'welfare_close_current.bmp', (1320,250,1450,350),
-                                           18,18, 'welfare_shell_close_recover', ['welfare_title_current.bmp'],
-                                           threshold=.98, anchor_threshold=.98):
-                    raise PendingError('福利页面关闭前变化，未点击购买')
-                if not self.wait_absent('welfare_title_current.bmp', (1120,230,1320,380), 5, threshold=.98):
-                    raise PendingError('福利页面关闭尚未确认')
-                continue
-            if self.template('managed_settings_title_current.bmp', (750,190,1170,290), frame, threshold=.98)[0]:
-                if not self.click_template(account, 'managed_settings_close_current.bmp',
-                                           (1320,230,1450,330), 18,18,
-                                           'managed_settings_close_recover',
-                                           ['managed_settings_title_current.bmp'], threshold=.98, anchor_threshold=.98):
-                    raise PendingError('托管设置页关闭前变化，保留原任务')
-                if not self.wait_absent('managed_settings_title_current.bmp', (750,190,1170,290), 5, threshold=.98):
-                    raise PendingError('托管设置页关闭尚未确认')
+                    raise PendingError(changed)
+                if not self.wait_absent(title, title_roi, 5, threshold=.98):
+                    raise PendingError(pending)
+                break
+            else:
+                close = None
+            if close:
                 continue
             if Scheduler.dismiss_unsolicited_team_invite(self, account, frame):
                 continue
             if self._target_card_visible(frame):
-                if not self.click_template(
-                    account, "target_card_close.bmp", TARGET_CARD_CLOSE_ROI, 15, 16,
-                    "target_card_close_recover", ["target_card_actions.bmp"], threshold=.96,
-                ):
-                    raise PendingError("角色信息浮层关闭按钮消失，未点击其他位置")
+                require_verified(self.click_template(account, "target_card_close.bmp", TARGET_CARD_CLOSE_ROI,
+                                     15, 16, "target_card_close_recover", ["target_card_actions.bmp"],
+                                     threshold=.96),
+                                 "角色信息浮层关闭按钮消失，未点击其他位置")
                 if not self.wait_absent("target_card_close.bmp", TARGET_CARD_CLOSE_ROI, 5, threshold=.96):
                     raise PendingError("角色信息浮层关闭未确认，未重复点击")
                 self.event("target_card_closed", account, detail="已关闭遮挡日常秘炼的角色信息浮层")
@@ -3060,99 +2918,52 @@ class Scheduler:
                 return
             from hyol_navigation import home_visible
             if home_visible(self, frame):
-                if not self.click_template(
-                    account,
-                    "home_leave.bmp",
-                    (1800, 930, 1920, 1032),
-                    15,
-                    17,
-                    "home_leave_recover",
-                    ["home_leave.bmp"],
-                ):
+                if not self.click_template(account, "home_leave.bmp", (1800, 930, 1920, 1032), 15, 17,
+                                           "home_leave_recover", ["home_leave.bmp"]):
                     raise PendingError("home-map leave control disappeared")
                 if not self.wait_absent("home_leave.bmp", (1800, 930, 1920, 1032), 6):
                     raise PendingError("home-map leave control remained after click")
                 continue
-            if self.template("market_dialog_close_current.bmp", (1100, 350, 1250, 500), frame, threshold=0.88)[0]:
-                if not self.click_template(
-                    account,
-                    "market_dialog_close_current.bmp",
-                    (1100, 350, 1250, 500),
-                    25,
-                    25,
-                    "market_dialog_close_recover",
-                    ["market_dialog_close_current.bmp"],
-                    threshold=0.88,
-                ):
+            market, area = "market_dialog_close_current.bmp", (1100, 350, 1250, 500)
+            if self.template(market, area, frame, threshold=.88)[0]:
+                if not self.click_template(account, market, area, 25, 25, "market_dialog_close_recover",
+                                           [market], threshold=.88):
                     raise PendingError("market NPC dialog close disappeared")
-                if not self.wait_absent("market_dialog_close_current.bmp", (1100, 350, 1250, 500), 5, threshold=0.88):
+                if not self.wait_absent(market, area, 5, threshold=.88):
                     raise PendingError("market NPC dialog remained after recovery X")
                 continue
             if self.template("friends_panel_close.bmp", (1870, 260, 1920, 350), frame)[0]:
-                # A failed friend-row probe must leave the account on the
-                # verified main page before the next retry or tab switch.
-                if not self.click_template(
-                    account,
-                    "friends_panel_close.bmp",
-                    (1870, 260, 1920, 350),
-                    20,
-                    20,
-                    "friends_panel_close_recover",
-                    ["friends_panel_close.bmp"],
-                ):
+                if not self.click_template(account, "friends_panel_close.bmp", (1870, 260, 1920, 350), 20, 20,
+                                           "friends_panel_close_recover", ["friends_panel_close.bmp"]):
                     raise PendingError("friends panel recovery X disappeared")
                 if not self.wait_absent("friends_panel_close.bmp", (1870, 260, 1920, 350), 5):
                     raise PendingError("friends panel remained after recovery X")
                 continue
             if self.template("team_room_close.bmp", (1200, 260, 1280, 340), frame)[0]:
-                # A previously verified Team1/Team2 room may still be open
-                # when a later per-account module starts.  Closing the room
-                # through its matched X is a reversible view cleanup; it does
-                # not dissolve the team or repeat any invitation.
-                if not self.click_template(
-                    account,
-                    "team_room_close.bmp",
-                    (1200, 260, 1280, 340),
-                    20,
-                    20,
-                    "team_room_close_recover",
-                    ["team_room_close.bmp"],
-                ):
+                if not self.click_template(account, "team_room_close.bmp", (1200, 260, 1280, 340), 20, 20,
+                                           "team_room_close_recover", ["team_room_close.bmp"]):
                     raise PendingError("team-room recovery X disappeared")
                 if not self.wait_absent("team_room_close.bmp", (1200, 260, 1280, 340), 5):
                     raise PendingError("team room remained after recovery X")
                 continue
-            if self.template("limited_activity_close.bmp", (1300, 180, 1500, 330), frame)[0]:
-                # The daily/limited activity catalogue is a reversible
-                # navigation shell. Close it only through its matched X so a
-                # later module can safely return to the verified main page.
-                if not self.click_template(
-                    account,
-                    "limited_activity_close.bmp",
-                    (1300, 180, 1500, 330),
-                    20,
-                    20,
-                    "limited_activity_close_recover",
-                    [
-                        "daily_practice_anchor.bmp",
-                        "rescue_jinchuriki_anchor.bmp",
-                        "team_pvp_anchor.bmp",
-                        "limited_activity_close.bmp",
-                    ],
-                ):
+            limited, area = "limited_activity_close.bmp", (1300, 180, 1500, 330)
+            if self.template(limited, area, frame)[0]:
+                anchors = ["daily_practice_anchor.bmp", "rescue_jinchuriki_anchor.bmp", "team_pvp_anchor.bmp", limited]
+                if not self.click_template(account, limited, area, 20, 20, "limited_activity_close_recover", anchors):
                     raise PendingError("限时活动目录关闭按钮消失")
-                if not self.wait_absent("limited_activity_close.bmp", (1300, 180, 1500, 330), 5):
-                    raise PendingError("限时活动目录关闭按钮仍存在")
+                require_verified(self.wait_absent(limited, area, 5), "限时活动目录关闭按钮仍存在")
                 continue
-            if self.template("startup_popup_close.bmp", (1101, 219, 1501, 489), frame)[0]:
-                self.click_template(account, "startup_popup_close.bmp", (1101, 219, 1501, 489), 8, 8, "startup_popup_close", ["startup_popup_close.bmp"])
-                continue
-            if self.template("startup_weekly_ok.bmp", (701, 719, 1201, 1031), frame)[0]:
-                self.click_template(account, "startup_weekly_ok.bmp", (701, 719, 1201, 1031), 62, 21, "startup_weekly_ok", ["startup_weekly_ok.bmp"])
-                continue
-            raise PendingError("main anchors missing and no known popup is present")
-        if not self.main_ready():
-            raise PendingError("main page did not stabilize")
+            for control, roi, dx, dy in (
+                ("startup_popup_close", (1101, 219, 1501, 489), 8, 8),
+                ("startup_weekly_ok", (701, 719, 1201, 1031), 62, 21),
+            ):
+                asset = control + ".bmp"
+                if self.template(asset, roi, frame)[0]:
+                    self.click_template(account, asset, roi, dx, dy, control, [asset])
+                    break
+            else:
+                raise PendingError("main anchors missing and no known popup is present")
+        require_verified(self.main_ready(), "main page did not stabilize")
 
     def run_module(self, account: Account, name: str, fn: Callable[[Account], None]) -> None:
         module_done = self.state.module_status(account.name, name) == "done"
@@ -3384,8 +3195,7 @@ class Scheduler:
             return
         if not self.click_template(account, "mail_toolbar_icon.bmp", (1729, 69, 1839, 149), 11, 9, "mail", ["anchor_top_menu.bmp"]):
             raise SafetyError("mail toolbar template does not match this account layout")
-        if not self.wait_template("mail_ready_anchor.bmp", (801, 199, 1101, 369), 6):
-            raise PendingError("mail page timeout")
+        require_verified(self.wait_template("mail_ready_anchor.bmp", (801, 199, 1101, 369), 6), "mail page timeout")
         if self._mail_empty_verified(account):
             if recovery.active:
                 recovery.settle_claim('mail_capacity_claim_'+recovery.record['ticket'], sent=False)
@@ -3481,75 +3291,55 @@ class Scheduler:
             # inactive Online Gift tab.  Keep a dedicated exact template for
             # that state and retain the older text-only bitmap as a backwards
             # compatible fallback; do not weaken the global match threshold.
-            clicked_online = self.click_template(
-                account,
-                "welfare_online_tab_inactive.bmp",
-                (501, 319, 721, 449),
-                58,
-                27,
-                "welfare_online_tab",
-                ["welfare_close.bmp"],
-            )
-            if not clicked_online:
-                clicked_online = self.click_template(
-                    account,
-                    "welfare_online_tab.bmp",
-                    (501, 319, 721, 449),
-                    58,
-                    27,
-                    "welfare_online_tab_legacy",
-                    ["welfare_close.bmp"],
-                )
-            if not clicked_online:
-                raise PendingError("welfare online-gift tab missing; paid page left untouched")
+            clicked_online = any(self.click_template(account, asset, (501, 319, 721, 449),
+                                                     58, 27, label, ["welfare_close.bmp"])
+                                 for asset, label in (("welfare_online_tab_inactive.bmp", "welfare_online_tab"),
+                                                      ("welfare_online_tab.bmp", "welfare_online_tab_legacy")))
+            require_verified(clicked_online, "welfare online-gift tab missing; paid page left untouched")
             if not self.wait_template("welfare_online_anchor.bmp", (451, 319, 751, 469), 8):
                 raise PendingError("welfare online-gift page timeout")
         request = getattr(self, 'training_request', None)
         request = request if isinstance(request, dict) and request.get('task') == 'welfare' else None
-        before_claims = {i for i in range(1,4) if self.state.action_status(account.name, f'welfare_claim_{i}') == 'done'}
+        def settled_claims():
+            return {i for i in range(1, 4) if self.state.action_status(account.name, f'welfare_claim_{i}') == 'done'}
+
+        before_claims = settled_claims()
         if request is not None:
             before_claims = set(request.setdefault('base_claims', sorted(before_claims)))
             frame = self.capture()
             request.update(available=sum(i not in before_claims and self.welfare_claim_enabled(i, frame)
                                          for i in range(1,4)), quantity_state='verified')
             if request.get('scheduled') is None:
-                prior_settled=sum(i not in before_claims and self.state.action_status(account.name, f'welfare_claim_{i}') == 'done'
-                                  for i in range(1,4))
-                request['scheduled']=min(request['required'],request['available']+prior_settled)
-            if getattr(self, 'navigator', None) is not None:self.navigator.save()
+                request['scheduled'] = min(request['required'], request['available'] + len(settled_claims() - before_claims))
+            if getattr(self, 'navigator', None) is not None:
+                self.navigator.save()
         not_ready = []
         for index, claim_roi in enumerate(WELFARE_CLAIM_ROIS, 1):
             if request is not None:
-                settled = sum(i not in before_claims and self.state.action_status(account.name, f'welfare_claim_{i}') == 'done'
-                              for i in range(1,4))
+                settled = len(settled_claims() - before_claims)
                 request['settled'] = settled
                 if settled >= request['required']:break
             if not self._claim_online_welfare_card(account, index, claim_roi):
                 not_ready.append(index)
-        if request is not None:
-            if not self.click_template(account, 'welfare_close.bmp', (1301,219,1451,369),20,20,
-                                       'welfare_training_close',['welfare_online_anchor.bmp']):
-                raise PendingError('修行录在线福利收尾关闭按钮未确认')
+        def close(label, missing, pending):
+            if not self.click_template(account, "welfare_close.bmp", (1301, 219, 1451, 369), 20, 20,
+                                       label, ["welfare_online_anchor.bmp"]):
+                raise PendingError(missing)
             if not self.wait_until_main(5):
-                raise PendingError('修行录在线福利收尾尚未回村')
-            request['settled'] = sum(i not in before_claims and self.state.action_status(account.name, f'welfare_claim_{i}') == 'done'
-                                     for i in range(1,4))
+                raise PendingError(pending)
+
+        if request is not None:
+            close("welfare_training_close", "修行录在线福利收尾关闭按钮未确认", "修行录在线福利收尾尚未回村")
+            request['settled'] = len(settled_claims() - before_claims)
             return
         if not_ready:
             self.event("welfare_not_ready", account, cards=not_ready)
-            if not self.click_template(account, "welfare_close.bmp", (1301, 219, 1451, 369), 20, 20,
-                                       "welfare_close_not_ready", ["welfare_online_anchor.bmp"]):
-                raise PendingError("在线福利页面关闭按钮未识别")
-            if not self.wait_until_main(5):
-                raise PendingError("在线福利页面关闭后未确认主界面")
+            close("welfare_close_not_ready", "在线福利页面关闭按钮未识别", "在线福利页面关闭后未确认主界面")
             raise WelfareNotReady(f"在线福利未到领取时间：奖励卡{not_ready}，本轮稍后再查")
         if not self.welfare_claims_complete(account):
             raise PendingError("daily online welfare did not positively verify all three claims")
         self.event("welfare_all_claims_verified", account, claims=3)
-        if not self.click_template(account, "welfare_close.bmp", (1301, 219, 1451, 369), 20, 20, "welfare_close", ["welfare_online_anchor.bmp"]):
-            raise PendingError("welfare X missing after rewards")
-        if not self.wait_until_main(5):
-            raise PendingError("welfare page did not close")
+        close("welfare_close", "welfare X missing after rewards", "welfare page did not close")
 
     def _claim_online_welfare_card(self, account: Account, index: int, claim_roi) -> bool:
         claim_action = f"welfare_claim_{index}"
@@ -3598,16 +3388,14 @@ class Scheduler:
                 or carried < 0 or not isinstance(origin_run, str)):
             raise PendingError('竞技场本轮尝试上限无效，未发起战斗')
         caps = self.state.global_state.setdefault('arena_attempt_caps', {})
-        if not isinstance(caps, dict):
-            raise PendingError('竞技场本轮尝试上限记录无效，未发起战斗')
+        require_verified(isinstance(caps, dict), '竞技场本轮尝试上限记录无效，未发起战斗')
         previous = caps.get(account.name)
         if account.name in caps:
             if (not isinstance(previous, dict) or type(previous.get('maximum')) is not int
                     or previous['maximum'] < 1 or type(previous.get('carried')) is not int
                     or previous['carried'] < 0 or not isinstance(previous.get('origin_run'), str)):
                 raise PendingError('竞技场原尝试上限记录无效，未发起战斗')
-            if previous['origin_run'] != origin_run:
-                raise PendingError('竞技场尝试上限来源不一致，未发起战斗')
+            pending_if(previous['origin_run'] != origin_run, '竞技场尝试上限来源不一致，未发起战斗')
             maximum = min(maximum, previous['maximum'])
             carried = max(carried, previous['carried'])
         caps[account.name] = dict(maximum=maximum, carried=carried, origin_run=origin_run)
@@ -3634,8 +3422,7 @@ class Scheduler:
                     and previous.get('execution_day') == policy['execution_day']
                     and previous.get('mode') == policy['mode']
                     and previous.get('fixed_battle_cap') is None)
-                if not compatible_legacy:
-                    raise PendingError('竞技场原执行日期策略变化，先恢复原动作再开始当天计划')
+                require_verified(compatible_legacy, '竞技场原执行日期策略变化，先恢复原动作再开始当天计划')
                 # New display/selection metadata must not replace an existing
                 # run's battle budget or block its unchanged original mode.
                 self.event('arena_original_policy_preserved',account,
@@ -3645,12 +3432,10 @@ class Scheduler:
                 self.state.save_global()
             return
         caps = self.state.global_state.get('arena_attempt_caps', {})
-        if not isinstance(caps, dict):
-            raise PendingError('竞技场本轮尝试上限记录无效，未发起战斗')
+        require_verified(isinstance(caps, dict), '竞技场本轮尝试上限记录无效，未发起战斗')
         previous = caps.get(account.name)
         if account.name in caps:
-            if not isinstance(previous, dict):
-                raise PendingError('竞技场原尝试上限记录无效，未发起战斗')
+            require_verified(isinstance(previous, dict), '竞技场原尝试上限记录无效，未发起战斗')
             origin = previous.get('origin_run')
             carried = previous.get('carried')
         else:
@@ -3687,8 +3472,7 @@ class Scheduler:
             if type(requested_limit) is int and requested_limit >= 1:
                 limit = requested_limit
             caps = global_state.get('arena_attempt_caps', {})
-            if not isinstance(caps, dict):
-                raise PendingError('竞技场本轮尝试上限记录无效，未发起战斗')
+            require_verified(isinstance(caps, dict), '竞技场本轮尝试上限记录无效，未发起战斗')
             cap = caps.get(account.name)
             if account.name in caps:
                 if (not isinstance(cap, dict) or type(cap.get('maximum')) is not int
@@ -3821,8 +3605,7 @@ class Scheduler:
             status = self.state.action_status(account.name, action)
             if status == "done":
                 continue
-            if status == "pending":
-                raise PendingError("arena difficulty reduction outcome unknown; refusing duplicate")
+            pending_if(status == "pending", "arena difficulty reduction outcome unknown; refusing duplicate")
             hover_y = 520 if index == 1 else 650
             Win32.move(*self.screen_point(100, 500))
             self.event("arena_hover_overlay_cleared", account, index=index, x=100, y=500)
@@ -3884,18 +3667,10 @@ class Scheduler:
             free_asset = f"arena_free_remaining_{actual_free}.bmp"
             if actual_free < expected_free:
                 self.event("arena_free_count_reconciled", account, expected=expected_free, actual=actual_free, source="live_dialog")
-            if not self.click_template(
-                account,
-                "arena_lower_confirm.bmp",
-                (750, 520, 1000, 650),
-                52,
-                17,
-                action,
-                ["arena_lower_confirm.bmp", free_asset],
-                irreversible=True,
-                threshold=0.90,
-            ):
-                raise PendingError("arena free difficulty confirmation disappeared")
+            require_verified(self.click_template(account, "arena_lower_confirm.bmp", (750, 520, 1000, 650), 52,
+                                 17, action, ["arena_lower_confirm.bmp", free_asset], irreversible=True,
+                                 threshold=0.90),
+                             "arena free difficulty confirmation disappeared")
             if not self.wait_absent("arena_lower_confirm.bmp", (750, 520, 1000, 650), 5, threshold=0.90):
                 raise PendingError("arena difficulty confirmation remained; refusing duplicate")
             self.commit_action(account, action, f"第{index}项每日任务已确认使用免费降低难度；弹窗实测剩余{actual_free}")
@@ -3911,8 +3686,7 @@ class Scheduler:
                 self.event("arena_free_difficulty_exhausted", account, index=index, expected=expected_free, after_confirm=True)
                 return
             self.wait_interruptible(0.8)
-        if not self._arena_difficulties_lowered_complete(account):
-            raise PendingError("竞技场每日两项任务未全部降低难度")
+        require_verified(self._arena_difficulties_lowered_complete(account), "竞技场每日两项任务未全部降低难度")
         if self.state.action_status(account.name, "arena_daily_difficulties_lowered") != "done":
             self.state.set_action(account.name, "arena_daily_difficulties_lowered", "done", "two free difficulty reductions verified")
         self.event("arena_daily_difficulties_lowered", account, count=ARENA_DAILY_REWARD_CLAIMS)
@@ -4462,16 +4236,14 @@ class Scheduler:
         if not self.click_template(account,'arena_toolbar_core.bmp',(1201,69,1501,169),22,22,
                                    'arena_reward_recheck_entry',['anchor_top_menu.bmp']):
             raise PendingError('竞技场领奖复查入口未确认')
-        if not self._wait_arena_entry(account):
-            raise PendingError('竞技场领奖复查页面未确认')
+        require_verified(self._wait_arena_entry(account), '竞技场领奖复查页面未确认')
         self._wait_arena_ready_content(account)
         self._claim_arena_tasks(account)
         if not self.click_template(account,'survival_close.bmp',(1550,60,1700,200),20,20,
                                    'arena_reward_recheck_close',['arena_ready_anchor.bmp','survival_close.bmp'],
                                    threshold=.84,anchor_threshold=.84):
             raise PendingError('竞技场领奖复查关闭控件未确认')
-        if not self.wait_until_main(12):
-            raise PendingError('竞技场领奖复查后未确认主界面')
+        require_verified(self.wait_until_main(12), '竞技场领奖复查后未确认主界面')
         self.event('arena_completed_run_rewards_rechecked',account)
 
     def _dismiss_arena_entry_notices(self, account: Account, frame: Image.Image) -> Image.Image:
@@ -4526,11 +4298,9 @@ class Scheduler:
         """Require repeated positive ready-page observations of a zero ticket count."""
         for sample in range(samples):
             frame = self.capture()
-            if not self._combat_ready_visible('arena', frame):
-                raise PendingError('竞技场页面未确认，不能判断战令是否归零')
+            require_verified(self._combat_ready_visible('arena', frame), '竞技场页面未确认，不能判断战令是否归零')
             tokens = self._arena_token_count(frame)
-            if tokens is None:
-                raise PendingError('战令剩余次数无法唯一识别，禁止误入休闲战斗')
+            pending_if(tokens is None, '战令剩余次数无法唯一识别，禁止误入休闲战斗')
             if tokens > 0:
                 return False
             if sample + 1 < samples:
@@ -4557,8 +4327,7 @@ class Scheduler:
                 self.ensure_activity_toolbar(account, "arena_toolbar_core.bmp", (1201,69,1501,169))
                 if not self.click_template(account, "arena_toolbar_core.bmp", (1201, 69, 1501, 169), 22, 22, "arena_toolbar_resume", ["anchor_top_menu.bmp"]):
                     raise PendingError("arena toolbar missing while resuming rewards")
-                if not self._wait_arena_entry(account):
-                    raise PendingError("arena reward-resume page timeout")
+                require_verified(self._wait_arena_entry(account), "arena reward-resume page timeout")
                 self.wait_interruptible(3)
             self._finish_arena_slot(slot)
             return
@@ -4636,8 +4405,7 @@ class Scheduler:
         self.ensure_activity_toolbar(account, "arena_toolbar_core.bmp", (1201,69,1501,169))
         if not self.click_template(account, "arena_toolbar_core.bmp", (1201, 69, 1501, 169), 22, 22, "arena_toolbar", ["anchor_top_menu.bmp"]):
             raise PendingError("arena toolbar missing")
-        if not self._wait_arena_entry(account):
-            raise PendingError("arena page timeout")
+        require_verified(self._wait_arena_entry(account), "arena page timeout")
         self._wait_arena_ready_content(account)
         self._claim_arena_tasks(account)
         self._lower_arena_daily_tasks(account)
@@ -4902,6 +4670,19 @@ class Scheduler:
                        auto_action=auto, battle_operation_id=operation)
         return self._combat_active_visible('arena', frame)
 
+    def _confirm_arena_result(self, account, label):
+        asset, roi = "arena_result_confirm.bmp", (651, 449, 1151, 829)
+        if not self.click_template(account, asset, roi, 64, 19, label, [asset], irreversible=True):
+            raise PendingError("arena result confirmation disappeared")
+        require_verified(self.wait_absent(asset, roi, 3), "arena result confirmation remained; refusing duplicate")
+        self.commit_action(account, label, "arena result confirmation disappeared")
+
+    def _confirm_arena_defeat(self, account, label):
+        asset, roi = "arena_defeat_confirm.bmp", (801, 580, 1101, 760)
+        if not self.click_template(account, asset, roi, 70, 28, label, [asset]):
+            raise PendingError("arena defeat confirmation disappeared")
+        require_verified(self.wait_absent(asset, roi, 5), "arena defeat confirmation remained after click")
+
     def _poll_arena_slot(self, slot: CombatSlot) -> None:
         account = slot.account
         frame, slot.observation_frame = slot.observation_frame, None
@@ -4951,21 +4732,14 @@ class Scheduler:
             slot.poll_phase = 'settlement'
             slot.result_index = self._next_arena_result_index(account, slot.next_index, slot.result_index)
             label = f"arena_result_confirm_{slot.next_index}_{slot.result_index}"
-            if not self.click_template(account, "arena_result_confirm.bmp", (651, 449, 1151, 829), 64, 19, label, ["arena_result_confirm.bmp"], irreversible=True):
-                raise PendingError("arena result confirmation disappeared")
-            if not self.wait_absent("arena_result_confirm.bmp", (651, 449, 1151, 829), 3):
-                raise PendingError("arena result confirmation remained; refusing duplicate")
-            self.commit_action(account, label, "arena result confirmation disappeared")
+            self._confirm_arena_result(account, label)
             return
         if self.template("arena_defeat_confirm.bmp", (801, 580, 1101, 760), frame)[0]:
             slot.poll_phase = 'settlement'
             defeat_action = f"arena_defeat_confirm_{slot.next_index}"
             if self.state.action_status(account.name, defeat_action) == "pending":
                 raise PendingError("arena defeat confirmation outcome unknown; refusing duplicate")
-            if not self.click_template(account, "arena_defeat_confirm.bmp", (801, 580, 1101, 760), 70, 28, defeat_action, ["arena_defeat_confirm.bmp"]):
-                raise PendingError("arena defeat confirmation disappeared")
-            if not self.wait_absent("arena_defeat_confirm.bmp", (801, 580, 1101, 760), 5):
-                raise PendingError("arena defeat confirmation remained after click")
+            self._confirm_arena_defeat(account, defeat_action)
             self.state.set_action(account.name, defeat_action, "done", "defeat dialog disappeared; no victory recorded")
             slot.defeat_confirmed = True
             self.event("arena_defeat_confirmed", account, index=slot.next_index, target=defeat_action)
@@ -5108,12 +4882,10 @@ class Scheduler:
         if not self.template("arena_ready_anchor.bmp", (851, 199, 1451, 449))[0]:
             raise PendingError("arena completion page is not positively visible")
         if target_mode == 'tickets':
-            if not self._arena_tickets_exhausted_on_page(account):
-                raise PendingError('竞技场战令次数尚未归零，不能判定完成')
+            require_verified(self._arena_tickets_exhausted_on_page(account), '竞技场战令次数尚未归零，不能判定完成')
         else:
             slot.victory_confirmed = slot.victory_confirmed or self._arena_victory_confirmed(account)
-            if not slot.victory_confirmed:
-                raise PendingError("竞技场尚未确认胜利，保持待处理")
+            require_verified(slot.victory_confirmed, "竞技场尚未确认胜利，保持待处理")
         # Always inspect the current rows, even when older claims #1/#2 are done.
         self._claim_arena_tasks(account)
         if target_mode == 'tickets' and not self._arena_daily_rewards_complete(account):
@@ -5141,13 +4913,11 @@ class Scheduler:
                 self._defer_arena_slot_at_limit(slot)
                 return
             raise PendingError("竞技场左侧每日两项奖励尚未全部确认领取")
-        if not self.click_template(
-            account, "survival_close.bmp", (1550, 60, 1700, 200), 20, 20,
-            "arena_close", ["arena_ready_anchor.bmp", "survival_close.bmp"], threshold=0.84, anchor_threshold=0.84,
-        ):
-            raise PendingError("竞技场关闭控件视觉匹配失败")
-        if not self.wait_until_main(12):
-            raise PendingError("arena page did not close through a verified X")
+        require_verified(self.click_template(account, "survival_close.bmp", (1550, 60, 1700, 200), 20, 20,
+                             "arena_close", ["arena_ready_anchor.bmp", "survival_close.bmp"], threshold=0.84,
+                             anchor_threshold=0.84),
+                         "竞技场关闭控件视觉匹配失败")
+        require_verified(self.wait_until_main(12), "arena page did not close through a verified X")
         slot.complete = True
         requests = self.state.global_state.setdefault('arena_requests', {})
         request = requests.get(account.name)
@@ -5181,18 +4951,15 @@ class Scheduler:
         if tickets_exhausted and any(key.startswith('arena_') and isinstance(value,dict)
                                     and value.get('status')=='pending' for key,value in actions.items()):
             raise PendingError('竞技场仍有原操作未决，战令归零不能代替结果核实')
-        if not self.template('arena_ready_anchor.bmp', (851, 199, 1451, 449))[0]:
-            raise PendingError('竞技场限额收尾页面尚未核实')
+        require_verified(self.template('arena_ready_anchor.bmp', (851, 199, 1451, 449))[0], '竞技场限额收尾页面尚未核实')
         if not rewards_checked:
             self._claim_arena_tasks(account)
-        if not self.click_template(
-                account, 'survival_close.bmp', (1550, 60, 1700, 200), 20, 20,
-                'arena_tickets_exhausted_pending_close' if tickets_exhausted else 'arena_run_limit_close',
-                ['arena_ready_anchor.bmp', 'survival_close.bmp'],
-                threshold=0.84, anchor_threshold=0.84):
-            raise PendingError('竞技场限额收尾关闭控件未核实')
-        if not self.wait_until_main(12):
-            raise PendingError('竞技场限额收尾尚未核实回村')
+        require_verified(self.click_template(account, 'survival_close.bmp', (1550, 60, 1700, 200), 20, 20,
+                             'arena_tickets_exhausted_pending_close' if tickets_exhausted else 'arena_run_limit_close',
+                             ['arena_ready_anchor.bmp', 'survival_close.bmp'], threshold=0.84,
+                             anchor_threshold=0.84),
+                         '竞技场限额收尾关闭控件未核实')
+        require_verified(self.wait_until_main(12), '竞技场限额收尾尚未核实回村')
         home_evidence=str(self.save_raw_evidence(self.capture(),account,'arena_quota_home','verified'))
         detail = reason or '竞技场每账号每轮最多3场，未完成目标保留下次继续'
         request = self.state.global_state.get('arena_requests', {}).get(account.name)
@@ -5365,8 +5132,7 @@ class Scheduler:
         self.event("survival_score_observed", account,
                    score=0 if score_zero else 20 if score_twenty else 80 if score_eighty
                    else 140 if score_one_forty else 160 if score_one_sixty else 200 if score_two_hundred else None)
-        if not self.template("survival_anchor.bmp", (201, 69, 601, 419))[0]:
-            raise PendingError("生存页面未确认，禁止选择副本")
+        require_verified(self.template("survival_anchor.bmp", (201, 69, 601, 419))[0], "生存页面未确认，禁止选择副本")
         self.event("combat_slot_prepared", account, mode="survival", next_index=slot.next_index)
 
     def _survival_score_twenty_visible(self, frame: Image.Image | None = None) -> bool:
@@ -5408,17 +5174,10 @@ class Scheduler:
         return bool(actual.shape == reference.shape and np.mean(actual == reference) >= .98)
 
     def _cancel_premature_survival_reset(self, account: Account) -> None:
-        if not self.click_template(
-            account,
-            "survival_reset_confirm_no.bmp",
-            (701, 469, 1151, 719),
-            39,
-            13,
-            "survival_cancel_premature_reset",
-            ["survival_reset_confirm_no.bmp"],
-            threshold=0.92,
-        ):
-            raise PendingError("首轮未完成，无法取消生存演习重置")
+        require_verified(self.click_template(account, "survival_reset_confirm_no.bmp", (701, 469, 1151, 719),
+                             39, 13, "survival_cancel_premature_reset", ["survival_reset_confirm_no.bmp"],
+                             threshold=0.92),
+                         "首轮未完成，无法取消生存演习重置")
         if not self.wait_absent("survival_reset_confirm_no.bmp", (701, 469, 1151, 719), 8, threshold=0.92):
             raise PendingError("生存演习重置取消结果未知")
         self.state.set_action(account.name, "survival_reset", "new", "首轮未完成，已取消提前重置")
@@ -5512,12 +5271,10 @@ class Scheduler:
         from hyol_run_context import RunContext
         context = getattr(self, 'run_context', None)
         if isinstance(context, RunContext):
-            if Path(self.state.directory).resolve() != context.directory.resolve():
-                raise PendingError('生存账本不属于当前运行，禁止绑定操作凭据')
+            pending_if(Path(self.state.directory).resolve() != context.directory.resolve(), '生存账本不属于当前运行，禁止绑定操作凭据')
             record = self.state.accounts[account.name]
             scope = f'survival:{context.identifier}:{account.account_id}'
-            if record.get('survival_operation_scope', scope) != scope:
-                raise PendingError('生存操作编号属于其他运行或账号，保留原记录')
+            pending_if(record.get('survival_operation_scope', scope) != scope, '生存操作编号属于其他运行或账号，保留原记录')
             record['survival_operation_scope'] = scope
         run = 2 if self.state.action_status(account.name, "survival_second_run_started") == "done" else 1
         observations = self.state.accounts[account.name].setdefault("survival_attempt_observations", {})
@@ -5595,8 +5352,7 @@ class Scheduler:
         first = self._survival_reset_remaining(self.capture())
         self.wait_interruptible(.2)
         second = self._survival_reset_remaining(self.capture())
-        if first is None or first != second:
-            raise PendingError('生存免费重置剩余次数未连续确认，保留原进度，不重置或按零次完成')
+        pending_if(first is None or first != second, '生存免费重置剩余次数未连续确认，保留原进度，不重置或按零次完成')
         return second
 
     def _ensure_survival_reset(self, account: Account) -> None:
@@ -5612,18 +5368,10 @@ class Scheduler:
                 self.state.set_action(account.name, reset_action, "pending", "等待确认重置生存演习")
             if self.state.action_status(account.name, confirm_action) == "pending":
                 raise PendingError('生存重置确认已发送但结果仍未知，保留原确认，不重复点击')
-            if not self.click_template(
-                account,
-                "survival_reset_confirm_yes.bmp",
-                (701, 469, 1151, 719),
-                38,
-                13,
-                confirm_action,
-                ["survival_reset_confirm_yes.bmp"],
-                irreversible=True,
-                threshold=0.92,
-            ):
-                raise PendingError("生存演习重置确认按钮消失")
+            require_verified(self.click_template(account, "survival_reset_confirm_yes.bmp",
+                                 (701, 469, 1151, 719), 38, 13, confirm_action,
+                                 ["survival_reset_confirm_yes.bmp"], irreversible=True, threshold=0.92),
+                             "生存演习重置确认按钮消失")
             if not self.wait_absent("survival_reset_confirm_yes.bmp", (701, 469, 1151, 719), 8, threshold=0.92):
                 raise PendingError("生存演习重置确认结果未知")
             # A membership account may restart at 80/220, not 0/220.
@@ -5632,25 +5380,15 @@ class Scheduler:
             if self.reconcile_survival_partial_reset(account, self.capture()) is True:
                 return
         elif self.state.action_status(account.name, confirm_action) == "pending":
-            if not self.template("survival_score_0.bmp", (751, 769, 1151, 1031))[0]:
-                raise PendingError("生存演习重置确认结果未知")
+            require_verified(self.template("survival_score_0.bmp", (751, 769, 1151, 1031))[0], "生存演习重置确认结果未知")
 
         if self.state.action_status(account.name, reset_action) == "done":
             return
         if self.state.action_status(account.name, reset_action) == "new":
-            if self._stable_survival_reset_remaining() != 1:
-                raise PendingError('生存免费重置次数不是1，未发送重置')
-            if not self.click_template(
-                account,
-                "survival_reset.bmp",
-                (851, 769, 1251, 1031),
-                66,
-                18,
-                reset_action,
-                ["survival_anchor.bmp"],
-                irreversible=True,
-            ):
-                raise PendingError("生存演习重置状态不可用")
+            pending_if(self._stable_survival_reset_remaining() != 1, '生存免费重置次数不是1，未发送重置')
+            require_verified(self.click_template(account, "survival_reset.bmp", (851, 769, 1251, 1031), 66, 18,
+                                 reset_action, ["survival_anchor.bmp"], irreversible=True),
+                             "生存演习重置状态不可用")
             if self.wait_template("survival_reset_confirm_yes.bmp", (701, 469, 1151, 719), 8, threshold=0.92):
                 return self._ensure_survival_reset(account)
             # A fully completed run can reset immediately without showing the
@@ -5680,26 +5418,17 @@ class Scheduler:
         anchor is the current two-factor entry proof.
         """
         self.ensure_activity_toolbar(account, "survival_toolbar_current_core.bmp", (1120,69,1320,169))
-        if not self.click_template(
-            account,
-            "survival_toolbar_current_core.bmp",
-            (1120, 69, 1320, 169),
-            13,
-            22,
-            "survival_direct_entry",
-            ["anchor_top_menu.bmp"],
-            threshold=0.92,
-        ):
-            raise PendingError("生存演习顶部入口未识别")
-        if not self.wait_template("survival_anchor.bmp", (201, 69, 601, 419), 12):
-            raise PendingError("生存演习页面标题未确认")
+        require_verified(self.click_template(account, "survival_toolbar_current_core.bmp",
+                             (1120, 69, 1320, 169), 13, 22, "survival_direct_entry", ["anchor_top_menu.bmp"],
+                             threshold=0.92),
+                         "生存演习顶部入口未识别")
+        require_verified(self.wait_template("survival_anchor.bmp", (201, 69, 601, 419), 12), "生存演习页面标题未确认")
 
     def ensure_activity_toolbar(self, account: Account, target: str, roi: tuple[int, int, int, int]) -> None:
         frame = self.capture()
         if self.template(target, roi, frame, threshold=.92)[0]:
             return
-        if not self.main_ready(frame):
-            raise PendingError('活动入口未见且主界面未确认，禁止展开菜单')
+        require_verified(self.main_ready(frame), '活动入口未见且主界面未确认，禁止展开菜单')
         expand_roi = (1665,69,1710,135)
         if not self.template('toolbar_expand_current.bmp', expand_roi, frame, threshold=.95)[0]:
             evidence = self.save_raw_evidence(frame, account, 'activity_toolbar_unknown', 'pending')
@@ -5770,11 +5499,10 @@ class Scheduler:
         x, y = selected["x"], selected["y"]
         with Image.open(ASSETS / selected["template"]) as badge:
             width, height = badge.size
-        if not self.click_template(account, selected["template"],
-                                   (x - 2, y - 2, x + width + 2, y + height + 2),
-                                   width // 2, height // 2, f"survival_select_step_{index}",
-                                   ["survival_anchor.bmp"], threshold=.95):
-            raise PendingError("生存最高级副本点击前已变化")
+        require_verified(self.click_template(account, selected["template"],
+                             (x - 2, y - 2, x + width + 2, y + height + 2), width // 2, height // 2,
+                             f"survival_select_step_{index}", ["survival_anchor.bmp"], threshold=.95),
+                         "生存最高级副本点击前已变化")
         self.event("survival_highest_grade_selected", account, index=index, **selected)
         return selected
 
@@ -5845,22 +5573,12 @@ class Scheduler:
                 self.state.set_action(account.name, action, "new", "fight-start visible; legacy selection pending cleared")
                 self.event("survival_selection_reconciled_without_start", account, index=slot.next_index)
                 status = "new"
-        if status == "pending":
-            raise PendingError("survival fight-start outcome unknown; refusing duplicate start")
-        if status == "done":
-            raise PendingError("survival returned to fight-start after a recorded start; result is unknown")
-        if not self.click_template(
-            account,
-            "survival_fight_start_core.bmp",
-            (751, 169, 1151, 419),
-            60,
-            27,
-            action,
-            ["survival_fight_start_core.bmp"],
-            irreversible=True,
-            threshold=0.92,
-        ):
-            raise PendingError("survival fight-start button missing")
+        pending_if(status == "pending", "survival fight-start outcome unknown; refusing duplicate start")
+        pending_if(status == "done", "survival returned to fight-start after a recorded start; result is unknown")
+        require_verified(self.click_template(account, "survival_fight_start_core.bmp", (751, 169, 1151, 419),
+                             60, 27, action, ["survival_fight_start_core.bmp"], irreversible=True,
+                             threshold=0.92),
+                         "survival fight-start button missing")
         if not self.wait_absent("survival_fight_start_core.bmp", (751, 169, 1151, 419), 1.5, threshold=0.92):
             raise PendingError("survival fight-start click sent; transition still pending, refusing duplicate")
         self.state.set_action(account.name, label, "done", "fight-start control disappeared and battle transition began")
@@ -5949,10 +5667,8 @@ class Scheduler:
         if self.template("survival_result_confirm.bmp", (701, 519, 1151, 819), frame)[0]:
             label = f"survival_result_confirm_{slot.next_index}"
             result_status = self.state.action_status(account.name, label)
-            if result_status == "pending":
-                raise PendingError("survival result confirmation outcome unknown; refusing duplicate")
-            if result_status == "done":
-                raise PendingError("生存原场结算已核实但按钮再次出现；保留原完成记录，不重复点击")
+            pending_if(result_status == "pending", "survival result confirmation outcome unknown; refusing duplicate")
+            pending_if(result_status == "done", "生存原场结算已核实但按钮再次出现；保留原完成记录，不重复点击")
             action = self._combat_action_name("survival", slot.next_index)
             if self.state.action_status(account.name, action) != "pending":
                 raise PendingError(f"{action} has no pending battle start to commit")
@@ -6148,8 +5864,7 @@ class Scheduler:
             slot.start_requested_at = None
             self.event("survival_second_run_started", account)
             return
-        if self._stable_survival_reset_remaining() != 0:
-            raise PendingError('生存第二轮完成后免费重置次数与原记录不一致，保留待核实')
+        pending_if(self._stable_survival_reset_remaining() != 0, '生存第二轮完成后免费重置次数与原记录不一致，保留待核实')
         self.close_survival(account)
         slot.complete = True
         self.state.set_module(account.name, "survival", "done")
@@ -6342,8 +6057,7 @@ class Scheduler:
         self.ensure_activity_toolbar(account, "arena_toolbar_core.bmp", (1201,69,1501,169))
         if not self.click_template(account, "arena_toolbar_core.bmp", (1201, 69, 1501, 169), 22, 22, "arena_toolbar", ["anchor_top_menu.bmp"]):
             raise PendingError("arena toolbar missing")
-        if not self._wait_arena_entry(account):
-            raise PendingError("arena page timeout")
+        require_verified(self._wait_arena_entry(account), "arena page timeout")
         # The title anchor appears well before the opponent list and battle
         # controls.  Wait for actual task/button content; a single early frame
         # must never be interpreted as "no ranked action".
@@ -6405,8 +6119,7 @@ class Scheduler:
                         transitioned = True
                         break
                     self.wait_interruptible(0.2)
-            if not transitioned:
-                raise PendingError("arena did not enter matching or battle; start remains pending")
+            require_verified(transitioned, "arena did not enter matching or battle; start remains pending")
             result_index = 0
             watchdog = BattleWatchdog.from_config(getattr(self, 'config', {}), started_at=time.monotonic())
             battle_deadline = watchdog.started_at + watchdog.max_seconds
@@ -6433,34 +6146,10 @@ class Scheduler:
                     result_action = f"arena_result_confirm_{battle_index}_{result_index}"
                     if self.state.action_status(account.name, result_action) == "pending":
                         raise PendingError("arena result confirmation outcome unknown; refusing duplicate")
-                    if not self.click_template(
-                        account,
-                        "arena_result_confirm.bmp",
-                        (651, 449, 1151, 829),
-                        64,
-                        19,
-                        result_action,
-                        ["arena_result_confirm.bmp"],
-                        irreversible=True,
-                    ):
-                        raise PendingError("arena result confirmation disappeared")
-                    if not self.wait_absent("arena_result_confirm.bmp", (651, 449, 1151, 829), 3):
-                        raise PendingError("arena result confirmation remained; refusing duplicate")
-                    self.commit_action(account, result_action, "arena result confirmation disappeared")
+                    self._confirm_arena_result(account, result_action)
                     continue
                 if self.template("arena_defeat_confirm.bmp", (801, 580, 1101, 760))[0]:
-                    if not self.click_template(
-                        account,
-                        "arena_defeat_confirm.bmp",
-                        (801, 580, 1101, 760),
-                        70,
-                        28,
-                        f"arena_defeat_confirm_{battle_index}",
-                        ["arena_defeat_confirm.bmp"],
-                    ):
-                        raise PendingError("arena defeat confirmation disappeared")
-                    if not self.wait_absent("arena_defeat_confirm.bmp", (801, 580, 1101, 760), 5):
-                        raise PendingError("arena defeat confirmation remained after click")
+                    self._confirm_arena_defeat(account, f"arena_defeat_confirm_{battle_index}")
                 # A rank-up can enqueue more than one confirmation (new
                 # ninja reveal(s) followed by the rank promotion screen).  A
                 # single click followed by ``wait_absent`` used to quarantine
@@ -6479,16 +6168,10 @@ class Scheduler:
                         self._record_arena_victory(account, battle_index, "历史段位升级确认记录证明竞技场胜利")
                         self.wait_interruptible(0.35)
                         continue
-                    if not self.click_template(
-                        account,
-                        "arena_rankup_confirm.bmp",
-                        (801, 600, 1101, 760),
-                        70,
-                        28,
-                        rankup_action,
-                        ["arena_rankup_confirm.bmp"],
-                    ):
-                        raise PendingError("arena rank-up confirmation disappeared")
+                    require_verified(self.click_template(account, "arena_rankup_confirm.bmp",
+                                         (801, 600, 1101, 760), 70, 28, rankup_action,
+                                         ["arena_rankup_confirm.bmp"]),
+                                     "arena rank-up confirmation disappeared")
                     self.commit_action(account, rankup_action, "rank-up confirmation matched and acknowledged; victory verified")
                     self._record_arena_victory(account, battle_index, "段位升级确认框已出现并完成确认")
                     self.wait_interruptible(0.35)
@@ -6517,17 +6200,14 @@ class Scheduler:
             raise PendingError("arena configured one-win target was not positively completed")
 
         self._claim_arena_tasks(account)
-        if not self._arena_victory_confirmed(account):
-            raise PendingError("arena has no positively confirmed victory")
+        require_verified(self._arena_victory_confirmed(account), "arena has no positively confirmed victory")
         if not self._arena_daily_rewards_complete(account):
             raise PendingError("arena left-side daily rewards are not both positively claimed")
-        if not self.click_template(
-            account, "survival_close.bmp", (1550, 60, 1700, 200), 20, 20,
-            "arena_close", ["arena_ready_anchor.bmp", "survival_close.bmp"], threshold=0.84, anchor_threshold=0.84,
-        ):
-            raise PendingError("竞技场关闭控件视觉匹配失败")
-        if not self.wait_until_main(12):
-            raise PendingError("arena page did not close")
+        require_verified(self.click_template(account, "survival_close.bmp", (1550, 60, 1700, 200), 20, 20,
+                             "arena_close", ["arena_ready_anchor.bmp", "survival_close.bmp"], threshold=0.84,
+                             anchor_threshold=0.84),
+                         "竞技场关闭控件视觉匹配失败")
+        require_verified(self.wait_until_main(12), "arena page did not close")
 
     def module_survival(self, account: Account) -> None:
         original = self.accounts
@@ -6546,8 +6226,7 @@ class Scheduler:
             self.check_stop()
             self._poll_survival_slot(slot)
             self.wait_interruptible(.4)
-        if slot.running:
-            raise PendingError("survival battle timeout; battle action remains pending")
+        pending_if(slot.running, "survival battle timeout; battle action remains pending")
 
     def _record_survival_reward_observation(self, account, run_index, origin):
         rows = self.state.accounts[account.name].setdefault('survival_reward_observations', {})
@@ -6584,8 +6263,7 @@ class Scheduler:
         origin = ('reconciled' if self.state.action_status(account.name,action)=='pending'
                   else 'preexisting' if reward_result_visible else 'actual')
         if self.state.action_status(account.name, action) == "pending":
-            if not reward_result_visible:
-                raise PendingError("survival reward outcome unknown; refusing duplicate claim")
+            require_verified(reward_result_visible, "survival reward outcome unknown; refusing duplicate claim")
         elif not reward_result_visible:
             if not self.click_template(account, "survival_claim_all.bmp", (1251, 819, 1501, 1031), 43, 14, action, ["survival_complete_220.bmp"], irreversible=True, threshold=0.90, anchor_threshold=0.98):
                 raise PendingError("survival claim-all missing")
@@ -6607,8 +6285,7 @@ class Scheduler:
     def close_survival(self, account: Account) -> None:
         if not self.click_template(account, "survival_close.bmp", (1585, 77, 1685, 177), 20, 20, "survival_close", ["survival_anchor.bmp", "survival_close.bmp"]):
             raise PendingError("survival X missing")
-        if not self.wait_until_main(6):
-            raise PendingError("survival page did not close through its verified X")
+        require_verified(self.wait_until_main(6), "survival page did not close through its verified X")
 
     def wait_main_after_close(self, account: Account, page: str, roi, seconds: float = 12) -> bool:
         """Observe a closed panel and two stable main frames without another click."""
@@ -6730,16 +6407,14 @@ class Scheduler:
             self.run_combat_interleaved("arena")
         except LeaseBlocked as exc:
             raise PendingError("post-team combat quarantined; post-team stage stopped") from exc
-        if not self._accounts_module_complete("arena"):
-            raise PendingError("post-team combat unresolved: arena")
+        require_verified(self._accounts_module_complete("arena"), "post-team combat unresolved: arena")
         if self.check_pause_boundary():
             raise PendingError("post-team combat paused before survival")
         try:
             self.run_combat_interleaved("survival")
         except LeaseBlocked as exc:
             raise PendingError("post-team combat quarantined; post-team stage stopped") from exc
-        if not self._accounts_module_complete("survival"):
-            raise PendingError("post-team combat unresolved: survival")
+        require_verified(self._accounts_module_complete("survival"), "post-team combat unresolved: survival")
         self.state.resolve_pending("global", "post_team_combat")
 
     def dissolve_team_after_activities(self, leader: Account) -> None:
@@ -6753,8 +6428,7 @@ class Scheduler:
             raise PendingError("team activity task list is not positively empty; team retained")
         if not self.click_template(leader, "team_toolbar.bmp", (1685, 70, 1735, 120), 12, 11, "open_team_room_after_wanted", ["anchor_top_menu.bmp"]):
             raise PendingError("team toolbar immediately left of Friends is missing")
-        if not self.wait_template("team_room_close.bmp", (1200, 260, 1280, 340), 6):
-            raise PendingError("team room did not open")
+        require_verified(self.wait_template("team_room_close.bmp", (1200, 260, 1280, 340), 6), "team room did not open")
         if not self.click_template(leader, "team_dissolve_button.bmp", (1060, 315, 1160, 380), 25, 10, "dissolve_team_after_activities", ["team_room_close.bmp"], irreversible=True):
             raise PendingError("leader dissolve button missing; team retained")
         if self.wait_template("team_room_close.bmp", (1200, 260, 1280, 340), 3):
@@ -6776,8 +6450,7 @@ class Scheduler:
             for score, x, _y in self.templates.find_all(frame, template, POWER_ROI):
                 found.append((score, x, digit))
                 self.event("power_digit", account, digit=digit, x=x, score=score)
-        if not found:
-            raise PendingError("main power unreadable")
+        require_verified(found, "main power unreadable")
         try:
             digit_width = self.templates.load(ASSETS / names[0]).shape[1]
             min_gap = max(3, int(digit_width * 0.6))
@@ -6852,31 +6525,17 @@ class Scheduler:
         roi = (850, 480, 1120, 560)
         if self.template("team_create_group_type.bmp", roi, threshold=0.90)[0]:
             return
-        if not self.click_template(
-            leader,
-            "team_create_type_dropdown.bmp",
-            (850, 480, 1120, 560),
-            122,
-            17,
-            f"team{team.index}_open_type_dropdown",
-            ["team_create_confirm.bmp"],
-            threshold=0.90,
-        ):
-            raise PendingError("team-create type dropdown missing")
+        require_verified(self.click_template(leader, "team_create_type_dropdown.bmp", (850, 480, 1120, 560),
+                             122, 17, f"team{team.index}_open_type_dropdown", ["team_create_confirm.bmp"],
+                             threshold=0.90),
+                         "team-create type dropdown missing")
         option_roi = (850, 525, 1120, 620)
         if not self.wait_template("team_create_group_option.bmp", option_roi, 4, threshold=0.90):
             raise PendingError("team-create 组队副本 option missing")
-        if not self.click_template(
-            leader,
-            "team_create_group_option.bmp",
-            option_roi,
-            60,
-            12,
-            f"team{team.index}_select_group_instance",
-            ["team_create_confirm.bmp", "team_create_group_option.bmp"],
-            threshold=0.90,
-        ):
-            raise PendingError("team-create 组队副本 option disappeared")
+        require_verified(self.click_template(leader, "team_create_group_option.bmp", option_roi, 60, 12,
+                             f"team{team.index}_select_group_instance",
+                             ["team_create_confirm.bmp", "team_create_group_option.bmp"], threshold=0.90),
+                         "team-create 组队副本 option disappeared")
         if not self.wait_template("team_create_group_type.bmp", roi, 4, threshold=0.90):
             raise PendingError("team-create 组队副本 selection was not verified")
 
@@ -6904,45 +6563,24 @@ class Scheduler:
             raise PendingError("team room did not open for type reconciliation")
         roi = (1000, 740, 1250, 830)
         if not self.template("team_room_group_type.bmp", roi, threshold=0.90)[0]:
-            if not self.click_template(
-                leader,
-                "team_room_type_dropdown.bmp",
-                roi,
-                110,
-                15,
-                f"team{team.index}_open_room_type_dropdown",
-                ["team_room_close.bmp"],
-                threshold=0.90,
-            ):
-                raise PendingError("existing team type dropdown missing")
+            require_verified(self.click_template(leader, "team_room_type_dropdown.bmp", roi, 110, 15,
+                                 f"team{team.index}_open_room_type_dropdown", ["team_room_close.bmp"],
+                                 threshold=0.90),
+                             "existing team type dropdown missing")
             option_roi = (1000, 800, 1300, 950)
             if not self.wait_template("team_create_group_option.bmp", option_roi, 4, threshold=0.90):
                 raise PendingError("existing team 组队副本 option missing")
-            if not self.click_template(
-                leader,
-                "team_create_group_option.bmp",
-                option_roi,
-                60,
-                12,
-                f"team{team.index}_select_existing_group_instance",
-                ["team_room_close.bmp", "team_create_group_option.bmp"],
-                threshold=0.90,
-            ):
-                raise PendingError("existing team 组队副本 option disappeared")
+            require_verified(self.click_template(leader, "team_create_group_option.bmp", option_roi, 60, 12,
+                                 f"team{team.index}_select_existing_group_instance",
+                                 ["team_room_close.bmp", "team_create_group_option.bmp"], threshold=0.90),
+                             "existing team 组队副本 option disappeared")
             if not self.wait_template("team_room_group_type.bmp", roi, 4, threshold=0.90):
                 raise PendingError("existing team 组队副本 selection was not verified")
-        if not self.click_template(
-            leader,
-            "team_room_close.bmp",
-            (1200, 260, 1280, 340),
-            20,
-            20,
-            f"team{team.index}_close_type_reconcile",
-            ["team_room_close.bmp", "team_room_group_type.bmp"],
-        ):
-            raise PendingError("team-room X missing after type reconciliation")
-        if not self.wait_until_main(6):
-            raise PendingError("team room did not close after type reconciliation")
+        require_verified(self.click_template(leader, "team_room_close.bmp", (1200, 260, 1280, 340), 20, 20,
+                             f"team{team.index}_close_type_reconcile",
+                             ["team_room_close.bmp", "team_room_group_type.bmp"]),
+                         "team-room X missing after type reconciliation")
+        require_verified(self.wait_until_main(6), "team room did not close after type reconciliation")
 
     def _team_room_identity_assignment(
         self,
@@ -6967,38 +6605,27 @@ class Scheduler:
             return None
         base_x, base_y = TEAM_ROOM_MEMBER_ORIGIN
         row_heights = TEAM_ROOM_MEMBER_ROW_HEIGHTS[:member_count]
-        row_starts: list[int] = []
-        offset = 0
-        for height in row_heights:
-            row_starts.append(offset)
-            offset += height
-        row_ends = tuple(start + height for start, height in zip(row_starts, row_heights))
-        candidates: list[tuple[float, tuple[Account, ...], tuple[int, int]]] = []
-        # A bounded ±4px search absorbs Flash repaint drift without scanning
-        # unrelated UI regions where the same identity strip could occur.
-        for dx in range(-4, 5, 2):
-            for dy in range(-4, 5, 2):
-                origin = (base_x + dx, base_y + dy)
-                score_rows: list[list[float]] = []
-                for start, end in zip(row_starts, row_ends):
-                    roi = (origin[0], origin[1] + start, origin[0] + TEAM_ROOM_MEMBER_SIZE[0], origin[1] + end)
-                    row_scores: list[float] = []
-                    for account in expected:
-                        _ok, score, _x, _y = self.templates.match(frame, account.identity_path, roi, threshold=0.0)
-                        row_scores.append(score)
-                    score_rows.append(row_scores)
-                for permutation in itertools.permutations(range(member_count)):
-                    chosen = tuple(score_rows[row][permutation[row]] for row in range(member_count))
-                    if min(chosen) < 0.50:
-                        continue
-                    row_margins = []
-                    for row, account_index in enumerate(permutation):
-                        alternatives = [score for index, score in enumerate(score_rows[row]) if index != account_index]
-                        row_margins.append(chosen[row] - max(alternatives, default=-1.0))
-                    if min(row_margins) < 0.035:
-                        continue
-                    total = float(sum(chosen))
-                    candidates.append((total, tuple(expected[index] for index in permutation), origin))
+        row_ends = tuple(itertools.accumulate(row_heights))
+        candidates = []
+        valid_orders = set(itertools.permutations(range(member_count)))
+        # Check all original offsets. A positive row margin permits only the
+        # best identity, so any duplicate winner makes the assignment invalid.
+        for dx, dy in itertools.product(range(-4, 5, 2), repeat=2):
+            x, y = base_x + dx, base_y + dy
+            assigned, scores = [], []
+            for start, end in zip((0, *row_ends), row_ends):
+                roi = (x, y + start, x + TEAM_ROOM_MEMBER_SIZE[0], y + end)
+                row = [self.templates.match(frame, member.identity_path, roi, threshold=0.0)[1]
+                       for member in expected]
+                best, second = sorted(row, reverse=True)[:2]
+                winner = row.index(best)
+                if best < .50 or best - second < .035:
+                    break
+                assigned.append(winner)
+                scores.append(best)
+            else:
+                if tuple(assigned) in valid_orders:
+                    candidates.append((float(sum(scores)), tuple(expected[i] for i in assigned), (x, y)))
         if not candidates:
             return None
         total, assignment, origin = max(candidates, key=lambda row: (row[0], -abs(row[2][0] - base_x), -abs(row[2][1] - base_y)))
@@ -7044,18 +6671,10 @@ class Scheduler:
             # still locate the probe; the event carries the actual member
             # count for two-person bond teams.
             evidence = self.save_raw_evidence(frame, leader, f"team{team.index}_three_member_probe", "probe")
-            if not self.click_template(
-                leader,
-                "team_room_close.bmp",
-                (1200, 260, 1280, 340),
-                20,
-                20,
-                f"team{team.index}_close_template_enroll_empty",
-                ["team_room_close.bmp"],
-            ):
-                raise PendingError("team-room X missing after incomplete member-template probe")
-            if not self.wait_until_main(5):
-                raise PendingError("team room did not close after incomplete member-template probe")
+            require_verified(self.click_template(leader, "team_room_close.bmp", (1200, 260, 1280, 340), 20, 20,
+                                 f"team{team.index}_close_template_enroll_empty", ["team_room_close.bmp"]),
+                             "team-room X missing after incomplete member-template probe")
+            require_verified(self.wait_until_main(5), "team room did not close after incomplete member-template probe")
             self.event(
                 "team_three_member_template_pending",
                 team=team.index,
@@ -7086,18 +6705,10 @@ class Scheduler:
             evidence=str(evidence),
             origin=origin,
         )
-        if not self.click_template(
-            leader,
-            "team_room_close.bmp",
-            (1200, 260, 1280, 340),
-            20,
-            20,
-            f"team{team.index}_close_template_enroll",
-            ["team_room_close.bmp", template_name],
-        ):
-            raise PendingError("team-room X missing after member-template enrollment")
-        if not self.wait_until_main(5):
-            raise PendingError("team room did not close after member-template enrollment")
+        require_verified(self.click_template(leader, "team_room_close.bmp", (1200, 260, 1280, 340), 20, 20,
+                             f"team{team.index}_close_template_enroll", ["team_room_close.bmp", template_name]),
+                         "team-room X missing after member-template enrollment")
+        require_verified(self.wait_until_main(5), "team room did not close after member-template enrollment")
         return True
 
     def _team_activity_module(self, team: Team, spec: TeamActivitySpec) -> str:
@@ -7241,23 +6852,19 @@ class Scheduler:
         reward, result = base + '_reward_confirm', base + '_result_confirm'
         action = base + '_score_confirm'
         status = self.state.action_status(leader.name, action)
-        if status == 'pending':
-            raise PendingError('原强者评分确认已发送但结果未核实，不重复点击')
+        pending_if(status == 'pending', '原强者评分确认已发送但结果未核实，不重复点击')
         if not self._strong_score_result_visible(frame):
             return False
-        if self.state.action_status(leader.name, result) != 'done':
-            raise PendingError('评分页面缺少原胜利确认凭据，未点击')
+        pending_if(self.state.action_status(leader.name, result) != 'done', '评分页面缺少原胜利确认凭据，未点击')
         reward_status = self.state.action_status(leader.name, reward)
         if reward_status == 'pending':
             record = self.state.action_record(leader.name, reward)
-            if not Path(record.get('before_evidence', '')).is_file():
-                raise PendingError('原查看分数缺少发送前证据，不补记结果')
+            require_verified(Path(record.get('before_evidence', '')).is_file(), '原查看分数缺少发送前证据，不补记结果')
             evidence = self.save_raw_evidence(frame, leader, base + '_score_transition', 'verified')
             self.commit_action(leader, reward, '原查看分数已发送；其后独立评分标题与确定按钮已核实：' + str(evidence))
         elif reward_status != 'done':
             raise PendingError('评分页面缺少原查看分数凭据，未点击')
-        if status == 'done':
-            raise PendingError('评分确认已完成但原页面仍在，未重复点击')
+        pending_if(status == 'done', '评分确认已完成但原页面仍在，未重复点击')
         if not self.click_template(leader, 'strong_score_confirm_core_20261109.bmp',
                 (850,650,1060,730), 24,8, action,
                 ['strong_score_title_20261109.bmp','strong_score_confirm_core_20261109.bmp'],
@@ -7291,8 +6898,7 @@ class Scheduler:
             return False
         if not self.template('battle_speed_x1.png',roi,frame,threshold=.84)[0]:
             return False
-        if status in ('pending','done'):
-            raise PendingError('本场强者二倍速已有切换或完成凭据，但当前为x1；保留记录，不重复切换')
+        pending_if(status in ('pending','done'), '本场强者二倍速已有切换或完成凭据，但当前为x1；保留记录，不重复切换')
         if not self._battle_auto_on_visible(frame):
             return False
         if not self.click_template(leader,'battle_speed_x1.png',roi,14,14,action,
@@ -7302,13 +6908,11 @@ class Scheduler:
                     and self._battle_auto_on_visible(current)
                     and self.template('battle_speed_x1.png',roi,current,threshold=.84)[0])):
             raise PendingError('强者二倍速按钮点击前变化，未确认切换')
-        if not self.wait_template('battle_speed_x2.png',roi,3,threshold=.84):
-            raise PendingError('强者二倍速切换已发送，但x2结果未核实，禁止重复切换')
+        require_verified(self.wait_template('battle_speed_x2.png',roi,3,threshold=.84), '强者二倍速切换已发送，但x2结果未核实，禁止重复切换')
         observed = getattr(self,'_last_frame',None)
         if observed is None or not self.template('battle_speed_x2.png',roi,observed,threshold=.84)[0]:
             observed = self.capture()
-        if not self.template('battle_speed_x2.png',roi,observed,threshold=.84)[0]:
-            raise PendingError('强者二倍速确认帧已变化，保留原切换凭据')
+        require_verified(self.template('battle_speed_x2.png',roi,observed,threshold=.84)[0], '强者二倍速确认帧已变化，保留原切换凭据')
         proof = self.save_raw_evidence(observed,leader,action,'verified')
         self.commit_action(leader,action,'本场速度由x1切换并正向确认x2：'+str(proof))
         self.event('strong_battle_speed_x2_verified',leader,activity=spec.key,attempt=attempt_index,
@@ -7398,14 +7002,7 @@ class Scheduler:
         evidence = self.save_raw_evidence(frame, leader, f"team{team.index}_{spec.key}_reward_zero", "verified")
         self.state.set_action(leader.name, action, "done", "奖励次数已正向识别为0")
         self._set_team_activity_status(team, leader, spec, "done", "奖励次数已正向识别为0")
-        self.event(
-            "team_reward_zero_verified",
-            leader,
-            team=team.index,
-            activity=spec.key,
-            remaining=0,
-            evidence=str(evidence),
-        )
+        _activity_event(self, team, spec, 'team_reward_zero_verified', leader, remaining=0, evidence=str(evidence))
 
     def _ensure_team_members_auto(
         self,
@@ -7434,15 +7031,8 @@ class Scheduler:
                 if self._battle_auto_on_visible(frame):
                     self.state.set_action(member.name, action, "done", "战斗页面已显示取消，自动战斗开启")
                     evidence = self.save_raw_evidence(frame, member, f"team{team.index}_{spec.key}_attempt_{attempt_index}_auto_on", "verified")
-                    self.event(
-                        "team_member_auto_verified",
-                        member,
-                        team=team.index,
-                        activity=spec.key,
-                        attempt=attempt_index,
-                        display="取消",
-                        evidence=str(evidence),
-                    )
+                    _activity_event(self, team, spec, 'team_member_auto_verified', member, attempt=attempt_index,
+                                    display="取消", evidence=str(evidence))
                     verified.append(member.name)
                     break
                 if self.template("battle_auto_off.bmp", BATTLE_AUTO_ROI, frame)[0]:
@@ -7466,25 +7056,12 @@ class Scheduler:
                 self.wait_interruptible(0.2)
             if member.name not in verified:
                 evidence = self.save_raw_evidence(frame, member, f"team{team.index}_{spec.key}_attempt_{attempt_index}_auto_unverified", "pending")
-                self.event(
-                    "team_member_auto_pending",
-                    member,
-                    team=team.index,
-                    activity=spec.key,
-                    attempt=attempt_index,
-                    evidence=str(evidence),
-                )
+                _activity_event(self, team, spec, 'team_member_auto_pending', member, attempt=attempt_index,
+                                evidence=str(evidence))
                 raise PendingError(f"{spec.label}第{attempt_index}场未确认 {member.name} 显示取消")
         self.switch_account(leader)
-        self.event(
-            "team_all_members_auto_verified",
-            leader,
-            team=team.index,
-            activity=spec.key,
-            attempt=attempt_index,
-            members=verified,
-            member_count=len(verified),
-        )
+        _activity_event(self, team, spec, 'team_all_members_auto_verified', leader, attempt=attempt_index,
+                        members=verified, member_count=len(verified))
 
     def _team_members_auto_complete(self, team: Team, spec: TeamActivitySpec, attempt_index: int) -> bool:
         return all(
@@ -7506,11 +7083,11 @@ class Scheduler:
                 raise PendingError(f"{base} returned without all members showing 取消")
             self.state.set_action(leader.name, f"{base}_complete", "done", detail)
             self._set_team_activity_status(team, leader, spec, "running", f"第{attempt_index}场完成，等待奖励次数归零")
-            self.event("team_activity_attempt_completed", leader, team=team.index, activity=spec.key,
-                       attempt=attempt_index, member_count=team.member_count)
+            _activity_event(self, team, spec, 'team_activity_attempt_completed', leader, attempt=attempt_index,
+                            member_count=team.member_count)
         else:
             self._set_team_activity_status(team, leader, spec, "done", f"{spec.label} leader activity completed")
-            self.event("team_activity_done", leader, team=team.index, activity=spec.key, leader_only=True)
+            _activity_event(self, team, spec, 'team_activity_done', leader, leader_only=True)
 
     def _confirm_team_result(self, leader, base, action, template, roi, offset, *, after_click=False):
         status = self.state.action_status(leader.name, action)
@@ -7652,12 +7229,12 @@ class Scheduler:
                 if not self._wait_battle_auto_on(5):
                     raise PendingError(f"{base} auto-battle was not positively enabled")
                 self.state.set_action(leader.name, auto, "done", "leader auto-battle visibly enabled")
-                self.event("team_auto_enabled", leader, team=team.index, activity=spec.key, leader_only=True)
+                _activity_event(self, team, spec, 'team_auto_enabled', leader, leader_only=True)
                 continue
             if (not instance and self._battle_auto_on_visible(frame)
                     and self.state.action_status(leader.name, auto) != "done"):
                 self.state.set_action(leader.name, auto, "done", "leader auto-battle already visibly enabled")
-                self.event("team_auto_already_enabled", leader, team=team.index, activity=spec.key, leader_only=True)
+                _activity_event(self, team, spec, 'team_auto_already_enabled', leader, leader_only=True)
                 continue
             result = self._team_result_template(frame)
             if result:
@@ -7677,8 +7254,8 @@ class Scheduler:
                     raise PendingError(f"{base} returned without all members showing 取消")
                 self.state.set_action(leader.name, f"{base}_complete", "done", "本场结果已确认并返回副本选择页")
                 self._set_team_activity_status(team, leader, spec, "running", f"第{attempt}场完成，等待本日奖励次数归零")
-                self.event("team_activity_attempt_completed", leader, team=team.index, activity=spec.key,
-                           attempt=attempt, member_count=team.member_count)
+                _activity_event(self, team, spec, 'team_activity_attempt_completed', leader, attempt=attempt,
+                                member_count=team.member_count)
                 return
             else:
                 self.wait_interruptible(.4)
@@ -7744,8 +7321,7 @@ class Scheduler:
         """An unchanged page cannot prove an earlier start was not received."""
         base = f"team{team.index}_{spec.key}"
         evidence = self.save_raw_evidence(frame, leader, f"{base}_start_unresolved", "pending")
-        self.event("team_activity_start_pending", leader, team=team.index,
-                   activity=spec.key, evidence=str(evidence))
+        _activity_event(self, team, spec, 'team_activity_start_pending', leader, evidence=str(evidence))
         raise PendingError(f"{base} start outcome unknown; refusing duplicate; evidence={evidence}")
 
     def _poll_generic_team_activity(
@@ -7884,16 +7460,9 @@ class Scheduler:
             attempt_index = self._next_team_attempt_index(team, leader, spec)
             if selected_stop_attempt is not None and attempt_index >= selected_stop_attempt:
                 self._close_team_activity_page(leader, spec)
-                self.event(
-                    "team_selected_activity_target_complete",
-                    leader,
-                    team=team.index,
-                    activity=spec.key,
-                    target_count=target_count,
-                    completed_count=attempt_index - first_attempt,
-                    remaining_rewards=remaining,
-                    home_returned=True,
-                )
+                _activity_event(self, team, spec, "team_selected_activity_target_complete", leader,
+                                target_count=target_count, completed_count=attempt_index - first_attempt,
+                                remaining_rewards=remaining, home_returned=True)
                 return
             if attempt_index > spec.reward_counter_max:
                 evidence = self.save_raw_evidence(frame, leader, f"team{team.index}_{spec.key}_nonzero_after_limit", "pending")
@@ -7989,13 +7558,13 @@ class Scheduler:
             if not self.click_template(leader, entry, entry_roi, 35, 20, f"{base}_entry", entry_anchor):
                 if spec.reward_only and spec.closed_template and self.template(spec.closed_template, VIEW)[0]:
                     self._set_team_activity_status(team, leader, spec, "done_no_reward", f"{spec.label} has no available reward")
-                    self.event("team_activity_skip_no_reward", leader, team=team.index, activity=spec.key)
+                    _activity_event(self, team, spec, 'team_activity_skip_no_reward', leader)
                     return
                 raise PendingError(f"{spec.label} entry is unavailable")
             if not self.wait_template(spec.page_anchor, (250, 80, 1720, 950), 15):
                 raise PendingError(f"{spec.label} page timeout")
         else:
-            self.event("team_activity_resume_page", leader, team=team.index, activity=spec.key, leader_only=True)
+            _activity_event(self, team, spec, 'team_activity_resume_page', leader, leader_only=True)
 
         frame = self.capture()
         if spec.participate_template and self.active_template(spec.participate_template, (1050, 620, 1350, 740), frame)[0]:
@@ -8021,7 +7590,7 @@ class Scheduler:
             if not self.wait_absent(spec.participate_template, (1050, 620, 1350, 740), 12):
                 raise PendingError(f"{base} 参与后页面未切换，结果未知")
             self.commit_action(leader, participate_action, "已确认队长免费参与并离开活动目录")
-            self.event("team_activity_participated", leader, team=team.index, activity=spec.key, leader_only=True)
+            _activity_event(self, team, spec, 'team_activity_participated', leader, leader_only=True)
             self.wait_interruptible(0.5)
             frame = self.capture()
         if spec.reward_only:
@@ -8032,7 +7601,7 @@ class Scheduler:
             if spec.no_reward_template and self.active_template(spec.no_reward_template, (1050, 620, 1350, 740), frame)[0]:
                 self._close_team_activity_page(leader, spec)
                 self._set_team_activity_status(team, leader, spec, "done_no_reward", f"{spec.label} has no pending reward")
-                self.event("team_activity_skip_no_reward", leader, team=team.index, activity=spec.key)
+                _activity_event(self, team, spec, 'team_activity_skip_no_reward', leader)
                 return
             if not spec.reward_pending or not (ASSETS / spec.reward_pending).exists():
                 evidence = self.save_raw_evidence(frame, leader, f"{base}_reward_state_missing", "pending")
@@ -8040,22 +7609,16 @@ class Scheduler:
             if not self.template(spec.reward_pending, (250, 80, 1720, 950), frame)[0]:
                 self._close_team_activity_page(leader, spec)
                 self._set_team_activity_status(team, leader, spec, "done_no_reward", f"{spec.label} has no pending reward")
-                self.event("team_activity_skip_no_reward", leader, team=team.index, activity=spec.key)
+                _activity_event(self, team, spec, 'team_activity_skip_no_reward', leader)
                 return
             if spec.required_member_count is not None and team.member_count != spec.required_member_count:
                 detail = f"{spec.label}要求{spec.required_member_count}人队伍，当前为{team.member_count}人，未执行"
                 evidence = self.save_raw_evidence(frame, leader, f"{base}_wrong_member_count", "pending")
                 self._set_team_activity_status(team, leader, spec, "pending", detail)
                 self.state.add_pending(f"Team{team.index}", spec.key, detail)
-                self.event(
-                    "team_activity_team_size_pending",
-                    leader,
-                    team=team.index,
-                    activity=spec.key,
-                    member_count=team.member_count,
-                    required_member_count=spec.required_member_count,
-                    evidence=str(evidence),
-                )
+                _activity_event(self, team, spec, 'team_activity_team_size_pending', leader,
+                                member_count=team.member_count, required_member_count=spec.required_member_count,
+                                evidence=str(evidence))
                 raise PendingError(detail)
             # A claimable reward is a different path and may need the normal
             # free-entry/combat templates.  Validate them only after the
@@ -8075,7 +7638,7 @@ class Scheduler:
             # The live strong-approach page exposes a single free team
             # entrance. The user-confirmed flow is to press it directly; no
             # extra difficulty or reward selector click is needed here.
-            self.event("team_activity_direct_start", leader, team=team.index, activity=spec.key, leader_only=True)
+            _activity_event(self, team, spec, 'team_activity_direct_start', leader, leader_only=True)
         else:
             if not spec.highest_unlocked or not self.click_template(
                 leader,
@@ -8186,17 +7749,9 @@ class Scheduler:
             # one-pixel Flash anti-aliasing drift between accounts.  Keep its
             # ROI and the main-page anchor guard unchanged, but allow the
             # observed 0.898 render while still rejecting unrelated icons.
-            if not self.click_template(
-                leader,
-                "friends_toolbar.bmp",
-                (1715, 70, 1770, 120),
-                12,
-                11,
-                f"team{team.index}_open_friends",
-                ["anchor_top_menu.bmp"],
-                threshold=0.88,
-            ):
-                raise PendingError("Friends toolbar immediately left of Mail is missing")
+            require_verified(self.click_template(leader, "friends_toolbar.bmp", (1715, 70, 1770, 120), 12, 11,
+                                 f"team{team.index}_open_friends", ["anchor_top_menu.bmp"], threshold=0.88),
+                             "Friends toolbar immediately left of Mail is missing")
             if not self.wait_template("friends_panel_close.bmp", (1870, 260, 1920, 350), 5):
                 raise PendingError("Friends panel did not open")
             # The lower-right activity notice is a known cause of missed friend
@@ -8308,8 +7863,7 @@ class Scheduler:
             raise PendingError(f"Team{team.index} {team.member_label} template did not match; no activity start")
         if not self.click_template(leader, "team_room_close.bmp", (1200, 260, 1280, 340), 20, 20, f"team{team.index}_close_verified_room", ["team_room_close.bmp", three_member_template]):
             raise PendingError("team-room X missing after member verification")
-        if not self.wait_until_main(5):
-            raise PendingError("team room did not close after member verification")
+        require_verified(self.wait_until_main(5), "team room did not close after member verification")
 
     def reconcile_three_member_team(
         self,
@@ -8335,8 +7889,7 @@ class Scheduler:
         if not present:
             if not self.click_template(leader, "team_room_close.bmp", (1200, 260, 1280, 340), 20, 20, f"team{team.index}_close_reconcile_empty", ["team_room_close.bmp"]):
                 raise PendingError("team-room X missing after empty membership reconciliation")
-            if not self.wait_until_main(5):
-                raise PendingError("team room did not close after empty reconciliation")
+            require_verified(self.wait_until_main(5), "team room did not close after empty reconciliation")
             return False
         for member in invitees:
             invite_action = f"team{team.index}_invite_{slug(member.name)}"
@@ -8355,11 +7908,10 @@ class Scheduler:
                     else f"exact {team.member_label} room proves {member.name} accepted"
                 )
                 self.commit_action(member, accept_action, proof)
-        self.event("team_membership_reconciled", team=team.index, leader=leader.name, members=list(team.members), member_count=team.member_count)
+        _daily_team_event(self, team, leader, 'team_membership_reconciled', members=list(team.members))
         if not self.click_template(leader, "team_room_close.bmp", (1200, 260, 1280, 340), 20, 20, f"team{team.index}_close_reconcile", ["team_room_close.bmp", three_member_template]):
             raise PendingError("team-room X missing after positive membership reconciliation")
-        if not self.wait_until_main(5):
-            raise PendingError("team room did not close after positive reconciliation")
+        require_verified(self.wait_until_main(5), "team room did not close after positive reconciliation")
         return True
 
     def _rebuild_team_after_membership_loss(
@@ -8392,17 +7944,10 @@ class Scheduler:
                 # retryable.
                 self.state.set_action(leader.name, action, "new", "解散按钮仍可见，确认上次点击未生效，允许一次重试")
             if self.state.action_status(leader.name, action) != "done":
-                if not self.click_template(
-                    leader,
-                    "team_dissolve_button.bmp",
-                    (1060, 315, 1160, 380),
-                    25,
-                    10,
-                    action,
-                    ["team_room_close.bmp", "team_dissolve_button.bmp"],
-                    irreversible=True,
-                ):
-                    raise PendingError("stale team dissolve button disappeared")
+                require_verified(self.click_template(leader, "team_dissolve_button.bmp", (1060, 315, 1160, 380),
+                                     25, 10, action, ["team_room_close.bmp", "team_dissolve_button.bmp"],
+                                     irreversible=True),
+                                 "stale team dissolve button disappeared")
                 if not self.wait_absent("team_dissolve_button.bmp", (1060, 315, 1160, 380), 8):
                     raise PendingError("stale team dissolve button remained after click")
                 if not self.wait_absent("team_room_close.bmp", (1200, 260, 1280, 340), 8):
@@ -8417,8 +7962,7 @@ class Scheduler:
         if self.template("team_room_close.bmp", (1200, 260, 1280, 340))[0]:
             if not self.click_template(leader, "team_room_close.bmp", (1200, 260, 1280, 340), 20, 20, f"team{team.index}_close_rebuild_room", ["team_room_close.bmp"]):
                 raise PendingError("team-room X missing after stale-team rebuild")
-            if not self.wait_until_main(5):
-                raise PendingError("stale-team room did not close before rebuild")
+            require_verified(self.wait_until_main(5), "stale-team room did not close before rebuild")
         self.event("team_rebuild_after_membership_loss", leader, team=team.index, members=list(team.members), member_count=team.member_count)
 
     def run_verified_group_instance(self, team: Team, leader: Account, target_count: int | None = None) -> None:
@@ -8454,74 +7998,41 @@ class Scheduler:
             frame = self.capture()
             if not self.template("team_instance_close.bmp", (1370, 240, 1460, 330), frame)[0]:
                 self.prepare_main(leader)
-                if not self.click_template(
-                    leader,
-                    "team_instance_left_entry.bmp",
-                    (0, 220, 240, 340),
-                    93,
-                    14,
-                    f"team{team.index}_open_group_instance",
-                    ["anchor_top_menu.bmp"],
-                ):
-                    raise PendingError("左侧组队副本入口缺失")
+                require_verified(self.click_template(leader, "team_instance_left_entry.bmp", (0, 220, 240, 340),
+                                     93, 14, f"team{team.index}_open_group_instance",
+                                     ["anchor_top_menu.bmp"]),
+                                 "左侧组队副本入口缺失")
                 if not self.wait_template("team_instance_participate.bmp", (1051, 569, 1351, 819), 8):
                     raise PendingError("组队副本参与按钮缺失")
-                if not self.click_template(
-                    leader,
-                    "team_instance_participate.bmp",
-                    (1051, 569, 1351, 819),
-                    51,
-                    18,
-                    f"team{team.index}_instance_participate",
-                    ["team_instance_participate.bmp"],
-                ):
-                    raise PendingError("组队副本参与按钮消失")
+                require_verified(self.click_template(leader, "team_instance_participate.bmp",
+                                     (1051, 569, 1351, 819), 51, 18, f"team{team.index}_instance_participate",
+                                     ["team_instance_participate.bmp"]),
+                                 "组队副本参与按钮消失")
                 if not self.wait_template("team_instance_close.bmp", (1370, 240, 1460, 330), 15):
                     raise PendingError("组队副本选择页打开超时")
                 frame = self.capture()
 
             remaining = self._read_team_reward_remaining(leader, spec, frame)
             if remaining == 0:
-                if not self.click_template(
-                    leader,
-                    "team_instance_close.bmp",
-                    (1370, 240, 1460, 330),
-                    20,
-                    20,
-                    f"team{team.index}_close_group_instance_reward_zero",
-                    ["team_instance_close.bmp"],
-                ):
-                    raise PendingError("组队副本奖励次数为0，但关闭按钮缺失")
-                if not self.wait_until_main(8):
-                    raise PendingError("组队副本奖励次数为0，但未返回主界面")
+                require_verified(self.click_template(leader, "team_instance_close.bmp", (1370, 240, 1460, 330),
+                                     20, 20, f"team{team.index}_close_group_instance_reward_zero",
+                                     ["team_instance_close.bmp"]),
+                                 "组队副本奖励次数为0，但关闭按钮缺失")
+                require_verified(self.wait_until_main(8), "组队副本奖励次数为0，但未返回主界面")
                 self._finish_team_activity_at_zero(team, leader, spec, frame)
                 return
 
             attempt_index = self._next_team_attempt_index(team, leader, spec)
 
             if selected_stop_attempt is not None and attempt_index >= selected_stop_attempt:
-                if not self.click_template(
-                    leader,
-                    "team_instance_close.bmp",
-                    (1370, 240, 1460, 330),
-                    20,
-                    20,
-                    f"team{team.index}_close_group_instance_selected_target",
-                    ["team_instance_close.bmp"],
-                ):
-                    raise PendingError("组队副本已完成所选场数，但关闭按钮缺失")
-                if not self.wait_until_main(8):
-                    raise PendingError("组队副本已完成所选场数，但未返回主界面")
-                self.event(
-                    "team_selected_activity_target_complete",
-                    leader,
-                    team=team.index,
-                    activity=spec.key,
-                    target_count=target_count,
-                    completed_count=attempt_index - first_attempt,
-                    remaining_rewards=remaining,
-                    home_returned=True,
-                )
+                require_verified(self.click_template(leader, "team_instance_close.bmp", (1370, 240, 1460, 330),
+                                     20, 20, f"team{team.index}_close_group_instance_selected_target",
+                                     ["team_instance_close.bmp"]),
+                                 "组队副本已完成所选场数，但关闭按钮缺失")
+                require_verified(self.wait_until_main(8), "组队副本已完成所选场数，但未返回主界面")
+                _activity_event(self, team, spec, "team_selected_activity_target_complete", leader,
+                                target_count=target_count, completed_count=attempt_index - first_attempt,
+                                remaining_rewards=remaining, home_returned=True)
                 return
 
             if attempt_index > spec.reward_counter_max:
@@ -8530,17 +8041,10 @@ class Scheduler:
             action = f"{self._team_attempt_base(team, spec, attempt_index)}_start"
             if self.state.action_status(leader.name, action) == "pending":
                 raise PendingError(f"组队副本第{attempt_index}场结果未知，拒绝重复开始")
-            if not self.click_template(
-                leader,
-                "team_instance_hard_card.bmp",
-                (550, 300, 950, 650),
-                200,
-                130,
-                action,
-                ["team_instance_close.bmp", "team_instance_hard_card.bmp"],
-                irreversible=True,
-            ):
-                raise PendingError("已验证的困难组队副本卡片缺失")
+            require_verified(self.click_template(leader, "team_instance_hard_card.bmp", (550, 300, 950, 650),
+                                 200, 130, action, ["team_instance_close.bmp", "team_instance_hard_card.bmp"],
+                                 irreversible=True),
+                             "已验证的困难组队副本卡片缺失")
             if not self.wait_absent("team_instance_close.bmp", (1370, 240, 1460, 330), 30):
                 raise PendingError("组队副本未离开选择页，开始结果待处理")
             self.commit_action(leader, action, f"第{attempt_index}场已离开选择页并进入战斗")
@@ -8618,8 +8122,7 @@ class Scheduler:
             if self.main_ready(frame) and wanted_task_list_is_empty(frame) and self.verify_identity(leader,frame)[0]:
                 empty_stable += 1
                 if empty_stable >= 5:
-                    if team.member_count > 1 and not member_auto_verified:
-                        raise PendingError("通缉已结束，但未逐一确认队员自动战斗；保留断点")
+                    pending_if(team.member_count > 1 and not member_auto_verified, "通缉已结束，但未逐一确认队员自动战斗；保留断点")
                     self.commit_action(leader, action, "automatic wanted chain reached a stably empty task list")
                     self._set_team_activity_status(team, leader, spec, "done", "wanted task row disappeared on verified main page")
                     self.event("wanted_task_row_disappeared", leader, team=team.index, stable_frames=empty_stable)
@@ -8672,16 +8175,10 @@ class Scheduler:
             deferred_specs = self._deferred_team_activity_specs()
             if deferred_specs:
                 self._save_team_daily_status(team, leader, deferred_specs)
-                self.event(
-                    "team_verified_daily_deferred",
-                    team=team.index,
-                    leader=leader.name,
-                    member_count=team.member_count,
-                    deferred=[spec.key for spec in deferred_specs],
-                    team_preserved=True,
-                )
+                _daily_team_event(self, team, leader, 'team_verified_daily_deferred',
+                                  deferred=[spec.key for spec in deferred_specs], team_preserved=True)
             else:
-                self.event("team_verified_daily_skip_done", team=team.index, leader=leader.name, member_count=team.member_count)
+                _daily_team_event(self, team, leader, 'team_verified_daily_skip_done')
             return
         team_records = self.state.global_state.get("teams", {})
         previous_team = team_records.get(str(team.index), {}) if isinstance(team_records, dict) else {}
@@ -8704,14 +8201,7 @@ class Scheduler:
         except PendingError as exc:
             detail = f"Team{team.index} preflight failed before content clicks: {exc}"
             self.state.add_pending(f"Team{team.index}", "verified_daily", detail)
-            self.event(
-                "team_pending",
-                team=team.index,
-                leader=leader.name,
-                member_count=team.member_count,
-                detail=detail,
-                content_clicks=0,
-            )
+            _daily_team_event(self, team, leader, 'team_pending', detail=detail, content_clicks=0)
             return
         self.create_verified_team(team, leader)
         # A prior run can leave the leader in a positively identified team
@@ -8788,7 +8278,7 @@ class Scheduler:
                 detail = f"Team{team.index} {spec.label}模板预检失败，队伍保持不解散：{exc}"
                 self._set_team_activity_status(team, leader, spec, "pending", detail)
                 self.state.add_pending(f"Team{team.index}", spec.key, detail)
-                self.event("team_activity_pending_missing_assets", leader, team=team.index, activity=spec.key, detail=detail)
+                _activity_event(self, team, spec, "team_activity_pending_missing_assets", leader, detail=detail)
                 raise PendingError(detail) from exc
             if spec.runner == "group_instance":
                 self.run_verified_group_instance(team, leader, self.team_battle_targets.get(spec.key) if selected_mode else None)
@@ -8807,21 +8297,15 @@ class Scheduler:
         if deferred_specs:
             self._save_team_daily_status(team, leader, deferred_specs)
             self.resolve_team_pending(team.index)
-            self.event(
-                "team_verified_daily_deferred",
-                team=team.index,
-                leader=leader.name,
-                member_count=team.member_count,
-                deferred=[spec.key for spec in deferred_specs],
-                team_preserved=True,
-            )
+            _daily_team_event(self, team, leader, 'team_verified_daily_deferred',
+                              deferred=[spec.key for spec in deferred_specs], team_preserved=True)
             return
         self.dissolve_team_after_activities(leader)
         if self.state.action_status(leader.name, "dissolve_team_after_activities") != "done":
             raise PendingError(f"Team{team.index} dissolution was not positively verified")
         self._save_team_daily_status(team, leader)
         self.resolve_team_pending(team.index)
-        self.event("team_verified_daily_complete", team=team.index, leader=leader.name, member_count=team.member_count)
+        _daily_team_event(self, team, leader, 'team_verified_daily_complete')
 
     def run_team_selection(self, team_index: int) -> None:
         team = next((item for item in self.teams if item.index == team_index), None)
@@ -8882,8 +8366,7 @@ class Scheduler:
         # card-relative constant; the alternate ingot/coin price to the right
         # remains outside this bounded region.
         ok, _score, icon_x, icon_y = self.template("market_coupon_icon.bmp", slot, frame)
-        if not ok:
-            raise PendingError("coupon icon disappeared before price read")
+        require_verified(ok, "coupon icon disappeared before price read")
         roi = (icon_x + 25, icon_y - 2, min(x2, icon_x + 63), icon_y + 25)
         return read_template_digits(frame, self.templates, ASSETS, "market_price_digit_", roi, threshold=0.65, min_digits=1, max_digits=5)
 
@@ -8899,8 +8382,7 @@ class Scheduler:
                 *[f"market_balance_digit_{digit}.bmp" for digit in range(10)],
             ]
         )
-        if self.market_currency != "coupon_only":
-            raise PendingError("market purchase policy must remain coupon_only")
+        pending_if(self.market_currency != "coupon_only", "market purchase policy must remain coupon_only")
         if not self.allow_purchase or not self.market_direct_buy_verified:
             raise PendingError("market purchase is not enabled by a verified configuration")
 
@@ -9242,17 +8724,10 @@ class Scheduler:
             raise PendingError("coupon purchase confirmation did not appear; balance unchanged and bounded retries exhausted")
         receipt.update({"phase": "awaiting_settlement"})
         save_pending()
-        if not self.click_template(
-            account,
-            "market_purchase_confirm_coupon.bmp",
-            (551, 319, 1301, 869),
-            50,
-            16,
-            f"{action}_confirm",
-            ["market_purchase_confirm_coupon.bmp"],
-            threshold=confirm_threshold,
-        ):
-            raise PendingError("coupon purchase confirmation disappeared")
+        require_verified(self.click_template(account, "market_purchase_confirm_coupon.bmp",
+                             (551, 319, 1301, 869), 50, 16, f"{action}_confirm",
+                             ["market_purchase_confirm_coupon.bmp"], threshold=confirm_threshold),
+                         "coupon purchase confirmation disappeared")
         deadline = time.monotonic() + 15
         while time.monotonic() < deadline:
             self.check_stop()
@@ -9300,8 +8775,7 @@ class Scheduler:
         # the later current clock batch.
         cycle = cycle or self.current_market_cycle()
         module = f"market_{cycle}"
-        if cycle == "PRE08":
-            raise PendingError("no active market refresh batch before 08:00")
+        pending_if(cycle == "PRE08", "no active market refresh batch before 08:00")
         if self.state.module_status(account.name, module) == "done":
             # A read-only probe is useful evidence but must never suppress a
             # later verified purchase in the same refresh batch.  Only a
@@ -9347,8 +8821,7 @@ class Scheduler:
             if not npc_ok:
                 if not self.click_template(account, "leaf_map_south.bmp", (851, 519, 1101, 819), 14, 37, "market_leaf_village_south", ["leaf_map_south.bmp"]):
                     raise PendingError("leaf-village south entry missing")
-                if not self.wait_until_main(90):
-                    raise PendingError("south Konoha load timeout")
+                require_verified(self.wait_until_main(90), "south Konoha load timeout")
                 frame = self.capture()
                 entry_ok, _score, card_x, card_y = self.template("market_entry.bmp", VIEW, frame)
                 if entry_ok:
@@ -9391,8 +8864,7 @@ class Scheduler:
         if self.template("market_anchor.bmp", (651, 69, 1251, 319), frame)[0]:
             if not self.click_template(account, "market_close.bmp", (1301, 219, 1919, 369), 15, 15, "market_close_readonly", ["market_anchor.bmp"]):
                 raise PendingError("black-market close control missing")
-            if not self.wait_until_main(8):
-                raise PendingError("black-market page did not close")
+            require_verified(self.wait_until_main(8), "black-market page did not close")
         self.state.set_module(account.name, module, "done", "coupon-only offers settled" if purchase else "read-only initial screen")
         self.event("market_purchase_cycle_done" if purchase else "market_read_only", account, cycle=cycle, matches=matches, evidence=str(evidence), raw_evidence=str(raw_evidence), purchase_clicks=self.content_click_count if purchase else 0)
 
@@ -9577,8 +9049,7 @@ class Scheduler:
             if stopped == 3:
                 break
             self.wait_interruptible(.35)
-        if stopped != 3:
-            raise PendingError('退出托管尚未三帧确认，保留原退出动作')
+        pending_if(stopped != 3, '退出托管尚未三帧确认，保留原退出动作')
         record.update(phase='stopped_verified')
         self.state.save_account(account.name)
         frame = self.capture()
@@ -9589,8 +9060,7 @@ class Scheduler:
                 raise PendingError('停止托管后设置页X未确认')
             if not self.wait_absent('managed_settings_title_current.bmp', panel_roi, 5, threshold=.98):
                 raise PendingError('停止托管后设置页尚未关闭，不重复退出')
-        if not self.wait_until_main(12):
-            raise PendingError("managed mode did not close through verified exit")
+        require_verified(self.wait_until_main(12), "managed mode did not close through verified exit")
         record.update(status='done', phase='main_verified', finished_at=now_iso())
         self.state.save_account(account.name)
         self.event("managed_exited_for_market", account)
@@ -9625,20 +9095,17 @@ class Scheduler:
         if self.check_pause_boundary():
             raise PendingError("full flow paused before managed warm-up")
         self.run_managed_then_main()
-        if not self._accounts_module_complete("managed"):
-            raise PendingError("full flow halted after unresolved managed module")
+        require_verified(self._accounts_module_complete("managed"), "full flow halted after unresolved managed module")
 
         if self.check_pause_boundary():
             raise PendingError("full flow paused before mail")
         self.run_accounts_module("mail", self.module_mail)
-        if not self._accounts_module_complete("mail"):
-            raise PendingError("full flow halted after unresolved mail module")
+        require_verified(self._accounts_module_complete("mail"), "full flow halted after unresolved mail module")
 
         if self.check_pause_boundary():
             raise PendingError("full flow paused before welfare")
         self.run_accounts_module("welfare", self.module_welfare)
-        if not self._accounts_module_complete("welfare"):
-            raise PendingError("full flow halted after unresolved welfare module")
+        require_verified(self._accounts_module_complete("welfare"), "full flow halted after unresolved welfare module")
 
         for team_index in (1, 2):
             if self.check_pause_boundary():
@@ -9650,8 +9117,7 @@ class Scheduler:
         if self.check_pause_boundary():
             raise PendingError("full flow paused before arena")
         self.run_combat_interleaved("arena")
-        if not self._accounts_module_complete("arena"):
-            raise PendingError("full flow halted after unresolved arena module")
+        require_verified(self._accounts_module_complete("arena"), "full flow halted after unresolved arena module")
 
         if self.check_pause_boundary():
             raise PendingError("full flow paused before survival")
@@ -10017,14 +9483,12 @@ class Scheduler:
 
     def _generic_active_tab_x(self, frame: Image.Image) -> int:
         measurements = sorted(self._generic_tab_measurements(frame), reverse=True)
-        if not measurements:
-            raise PendingError("未找到可用的浏览器标签位置")
+        require_verified(measurements, "未找到可用的浏览器标签位置")
         best = measurements[0]
         second = measurements[1] if len(measurements) > 1 else (0.0, 0.0, -1)
         white_selected = best[0] >= 0.45 and best[0] - second[0] >= 0.25
         bright_selected = best[1] >= 235 and best[1] - second[1] >= 15
-        if not (white_selected or bright_selected):
-            raise PendingError("当前浏览器标签高亮无法唯一确认")
+        require_verified(white_selected or bright_selected, "当前浏览器标签高亮无法唯一确认")
         return best[2]
 
     def _generic_current_tab_is_active(self, frame: Image.Image) -> bool:
@@ -10045,8 +9509,7 @@ class Scheduler:
             from hyol_multi_solo import tab_close_positions, active_tab_centers
             markers = tab_close_positions(frame)
             self.wait_interruptible(.3)
-            if markers != tab_close_positions(self.capture()):
-                raise PendingError('当前窗口标签位置变化，未关联账号')
+            pending_if(markers != tab_close_positions(self.capture()), '当前窗口标签位置变化，未关联账号')
             self.config['TabXs'] = ','.join(map(str,active_tab_centers(markers)))
         if self.offline_dialog_visible(frame):
             tab_x = self._generic_active_tab_x(frame)
@@ -10071,8 +9534,7 @@ class Scheduler:
         # Keep resumable records inside this specific browser process lifetime.
         pid = Win32.pid(self.hwnd)
         handle = Win32.kernel32.OpenProcess(Win32.PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
-        if not handle:
-            raise PendingError('无法核实浏览器会话，不能载入匿名标签断点')
+        require_verified(handle, '无法核实浏览器会话，不能载入匿名标签断点')
         try:
             creation, end, kernel, user = (ctypes.c_ulonglong() for _ in range(4))
             if not Win32.kernel32.GetProcessTimes(handle, ctypes.byref(creation), ctypes.byref(end), ctypes.byref(kernel), ctypes.byref(user)):
@@ -10118,8 +9580,7 @@ class Scheduler:
         training = getattr(self, 'training_request', None)
         training_id = training.get('id') if isinstance(training, dict) and training.get('task') == 'arena' else None
         new_training_goal = bool(training_id and record.get('training_request_id') != training_id)
-        if pending_battle and new_training_goal:
-            raise PendingError('原竞技场战斗尚未结算，禁止覆盖原修行录数量请求')
+        pending_if(pending_battle and new_training_goal, '原竞技场战斗尚未结算，禁止覆盖原修行录数量请求')
         if record and (record.get('status') == 'done' or target_mode_changed or new_training_goal):
             from copy import deepcopy
             self.state.global_state.setdefault('arena_request_history', {}).setdefault(account.name, []).append(deepcopy(record))
@@ -10317,20 +9778,11 @@ class Scheduler:
                 if self.stage == "recognize":
                     self.state.resolve_pending("global", "recognize")
                     return 0
-            if self.stage in ("independent", "auto"):
-                self.run_independent()
-                if self.stage == "independent":
-                    return 0
-            if self.stage in ("team", "auto"):
-                self.run_team()
-                if self.stage == "team":
-                    return 0
-            if self.stage in ("full", "auto"):
-                self.run_full()
-                if self.stage == "full":
-                    return 0
-            if self.stage in ("all_day", "auto"):
-                self.run_all_day()
+            for stage in ("independent", "team", "full", "all_day"):
+                if self.stage in (stage, "auto"):
+                    getattr(self, "run_" + stage)()
+                    if self.stage == stage:
+                        break
             return 0
         except PendingError as exc:
             self.state.add_pending("global", self.stage, str(exc))

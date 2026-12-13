@@ -1,4 +1,5 @@
 """Start managed mode with the user's existing in-game settings unchanged."""
+from hyol_errors import require_verified
 TITLE = 'managed_settings_title_current.bmp'
 TITLE_ROI = (750,190,1170,290)
 TITLE_ORIGIN = (875,224)
@@ -85,8 +86,7 @@ def validate_card_intent(s, account):
     receipts = [(key,row) for key,row in actions.items()
                 if re.fullmatch(r'start_managed_network_\d+', key)
                 and isinstance(row, dict) and row.get('status') == 'pending']
-    if not receipts:
-        raise hs.PendingError('托管卡确认没有对应未决启动，未点击')
+    require_verified(receipts, '托管卡确认没有对应未决启动，未点击')
     for key,row in receipts:
         number = int(key.rsplit('_', 1)[1])
         if (not 1 <= number <= attempts or row.get('origin') or row.get('checkpoint_conflict')
@@ -101,7 +101,6 @@ def validate_card_intent(s, account):
 
 def confirm_first_card(s, account, frame):
     """Send one audited confirmation; disappearance alone never proves success."""
-    import hyol_scheduler as hs
     if not first_card_prompt_visible(s, frame):
         return False
     validate_card_intent(s, account)
@@ -112,11 +111,10 @@ def confirm_first_card(s, account, frame):
         validate_card_intent(s, account)
         return (s.state.action_status(account.name, CARD_ACTION) == 'new'
                 and first_card_prompt_visible(s, fresh))
-    if not s.click_template(account, CARD_CONFIRM, CARD_CONFIRM_ROI, 50,16,
-            CARD_ACTION, [TITLE, CARD_PROMPT, CARD_CONFIRM], irreversible=True,
-            threshold=.98, anchor_threshold=.98,
-            frame_predicate=still_current):
-        raise hs.PendingError('托管卡确认提示在点击前变化，未重复启动')
+    require_verified(s.click_template(account, CARD_CONFIRM, CARD_CONFIRM_ROI, 50, 16, CARD_ACTION,
+                         [TITLE, CARD_PROMPT, CARD_CONFIRM], irreversible=True, threshold=.98,
+                         anchor_threshold=.98, frame_predicate=still_current),
+                     '托管卡确认提示在点击前变化，未重复启动')
     s.event('managed_first_card_confirmation_sent', account,
             detail='本日原启动对应的1张已有托管卡确认已发送，等待托管中十帧核实')
     return True
@@ -137,10 +135,8 @@ def reconcile_card_confirmation(s, account):
 
 def option_rois(s, checkbox_roi, label_roi, frame):
     """Keep each label and checkbox attached to the positively identified panel."""
-    import hyol_scheduler as hs
     ok, _score, x, y = s.template(TITLE, TITLE_ROI, frame, threshold=.98)
-    if not ok:
-        raise hs.PendingError('托管设置正文或消费选项未确认')
+    require_verified(ok, '托管设置正文或消费选项未确认')
     dx, dy = x-TITLE_ORIGIN[0], y-TITLE_ORIGIN[1]
     def shifted(roi):
         return roi[0]+dx, roi[1]+dy, roi[2]+dx, roi[3]+dy
@@ -178,10 +174,8 @@ def option_state(s, key, checkbox_roi, label_roi, frame):
 
 def preserve_existing_options(s, account):
     """Observe the start panel; never inspect/toggle settings as an execution gate."""
-    import hyol_scheduler as hs
     frame = s.capture()
-    if not stopped_panel_visible(s, frame):
-        raise hs.PendingError('托管面板标题或开始按钮未确认；未更改任何设置')
+    require_verified(stopped_panel_visible(s, frame), '托管面板标题或开始按钮未确认；未更改任何设置')
     evidence = s.save_raw_evidence(frame, account, 'managed_settings_preserved', 'observed')
     s.event('managed_settings_preserved', account, evidence=str(evidence),
             detail='沿用游戏内现有设置，仅开始托管；设置修改点击0')

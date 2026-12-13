@@ -5,6 +5,7 @@ import time
 
 import numpy as np
 
+from hyol_errors import pending_if, require_verified
 import hyol_scheduler as hs
 from hyol_treasure_recognition import trap_layout
 
@@ -67,18 +68,15 @@ def settle_result(runner, action):
     if not found:return False
     anchor,roi,threshold=found
     status = runner.scheduler.state.action_status(runner.account.name, action)
-    if status == 'done':
-        raise hs.PendingError('已确认的挖宝奖励再次可见，需对账，不重复点击')
+    pending_if(status == 'done', '已确认的挖宝奖励再次可见，需对账，不重复点击')
     if status == "pending":
-        if not runner.scheduler.wait_absent(anchor,roi,3,threshold=.92):
-            raise hs.PendingError("挖宝奖励确认仍未核实，禁止重复点击")
+        require_verified(runner.scheduler.wait_absent(anchor,roi,3,threshold=.92), "挖宝奖励确认仍未核实，禁止重复点击")
     else:
         runner.click("treasure_result_confirm.bmp", (880,570,1040,650), 60,25,
                      action, [anchor, "treasure_result_confirm.bmp"],
                      irreversible=True, threshold=.96,
                      frame_predicate=lambda fresh:reward_layout(runner,fresh)==found)
-        if not runner.scheduler.wait_absent(anchor,roi,8,threshold=.92):
-            raise hs.PendingError("挖宝奖励结算框未消失")
+        require_verified(runner.scheduler.wait_absent(anchor,roi,8,threshold=.92), "挖宝奖励结算框未消失")
     runner.scheduler.commit_action(runner.account, action, "挖宝奖励结算框已确认并消失")
     return True
 
@@ -103,8 +101,7 @@ def open_page(runner):
 def close_page(runner):
     runner.click("treasure_close.bmp", CLOSE_ROI,27,27,"daily_treasure_close",
                  ["treasure_page_anchor.bmp", "treasure_close.bmp"], threshold=.96)
-    if not runner.scheduler.wait_absent("treasure_page_anchor.bmp", PAGE_ROI,8,threshold=.92):
-        raise hs.PendingError("藏宝页未确认关闭")
+    require_verified(runner.scheduler.wait_absent("treasure_page_anchor.bmp", PAGE_ROI,8,threshold=.92), "藏宝页未确认关闭")
 
 
 def battle_visible(runner, frame):
@@ -154,8 +151,7 @@ def switch_to(runner):
     if s.generic_current_tab_x is not None:
         return s.content_guard(account)
     mapping = s._saved_tab_mapping()
-    if not isinstance(mapping, dict) or mapping.get(account.name) != account.tab_x:
-        raise hs.PendingError("挖宝账号没有本轮核实的标签映射")
+    pending_if(not isinstance(mapping, dict) or mapping.get(account.name) != account.tab_x, "挖宝账号没有本轮核实的标签映射")
     s._validate_tab_binding(account)
     if s.active != account or not s.tab_is_visually_active(account, s.capture()):
         s.chrome_click(account.tab_x, 10, "treasure_switch:" + account.name, account)
@@ -202,8 +198,7 @@ class TreasureRun:
             # A deadline is evidence of a previous start intent, never a new budget.
             return
         old = s.state.action_status(r.account.name, self.start_action)
-        if old != "new":
-            raise hs.PendingError("旧挖宝动作缺少可核实的开始时间；先对账，不重新消耗地图")
+        pending_if(old != "new", "旧挖宝动作缺少可核实的开始时间；先对账，不重新消耗地图")
         open_page(r)
         frame = s.capture()
         if not r.visible("treasure_map_item.bmp", INVENTORY_ROI, frame, .96):
@@ -213,8 +208,7 @@ class TreasureRun:
         if isinstance(request, dict) and request.get('task') == 'treasure':
             # Presence proves one minimum operation, not the stack's total size.
             s.wait_interruptible(.2)
-            if not r.visible('treasure_map_item.bmp',INVENTORY_ROI,s.capture(),.96):
-                raise hs.PendingError('藏宝图可用状态未连续确认，未启动挖宝')
+            require_verified(r.visible('treasure_map_item.bmp',INVENTORY_ROI,s.capture(),.96), '藏宝图可用状态未连续确认，未启动挖宝')
             request.update(available=1,available_lower_bound=True,scheduled=1,quota_unit='maps',
                            quantity_state='verified')
         if not r.visible("treasure_auto_dig.bmp", AUTO_ROI, frame, .96):
@@ -227,8 +221,7 @@ class TreasureRun:
         r.click("treasure_auto_dig.bmp", AUTO_ROI,62,21,self.start_action,
                 ["treasure_page_anchor.bmp", "treasure_auto_dig.bmp", "treasure_map_item.bmp"],
                 irreversible=True, threshold=.96)
-        if not s.wait_absent("treasure_page_anchor.bmp", PAGE_ROI,10,threshold=.92):
-            raise hs.PendingError("自动挖宝启动结果不明，保留原截止时间")
+        require_verified(s.wait_absent("treasure_page_anchor.bmp", PAGE_ROI,10,threshold=.92), "自动挖宝启动结果不明，保留原截止时间")
         s.commit_action(r.account, self.start_action, "自动挖宝已启动；任务尚未完成")
         self.save("running")
         r.event("treasure_timer_started", started_at=started,
@@ -239,8 +232,7 @@ class TreasureRun:
         if not r.visible("treasure_battle_victory.bmp", BATTLE_RESULT_ROI, frame,.96):
             return False
         action = self.action_name("treasure_battle_result_" + str(rec.get("battle_results", 0)+1))
-        if s.state.action_status(r.account.name, action) != "new":
-            raise hs.PendingError("挖宝战斗确认已发送，等待原结果，不重复确认")
+        pending_if(s.state.action_status(r.account.name, action) != "new", "挖宝战斗确认已发送，等待原结果，不重复确认")
         self.save(awaiting={'action': action, 'kind': 'battle_results',
                            'index': rec.get('battle_results', 0)+1,
                            'anchor': 'treasure_battle_victory.bmp', 'roi': list(BATTLE_RESULT_ROI)})
@@ -261,8 +253,7 @@ class TreasureRun:
                         confirmation_inputs=0, result_count_incremented=False)
                 return True
             raise
-        if not s.wait_absent("treasure_battle_victory.bmp", BATTLE_RESULT_ROI,8,threshold=.92):
-            raise hs.PendingError("挖宝战斗结算尚未关闭")
+        require_verified(s.wait_absent("treasure_battle_victory.bmp", BATTLE_RESULT_ROI,8,threshold=.92), "挖宝战斗结算尚未关闭")
         s.commit_action(r.account, action, "挖宝胜利结果已关闭")
         self.save("running", battle_results=rec.get("battle_results",0)+1, awaiting=None)
         return True
@@ -271,8 +262,7 @@ class TreasureRun:
         r, s, rec = self.runner, self.scheduler, self.record
         if not world_visible(r, frame):
             return False
-        if not (hs.ASSETS/'treasure_auto_path_running.bmp').exists():
-            raise hs.PendingError('挖宝自动寻路识别素材缺失，不能发送暂停或证明停止')
+        require_verified((hs.ASSETS/'treasure_auto_path_running.bmp').exists(), '挖宝自动寻路识别素材缺失，不能发送暂停或证明停止')
         if not rec.get('stop_requested') and s.state.action_status(r.account.name, self.pause_action) == "new":
             # Ground points stay away from the HUD, map, task list, NPC cards and panels.
             candidates = [(x,y) for y in (550,650,740) for x in (820,1000,1180)]
@@ -360,8 +350,7 @@ class TreasureRun:
         advanced = battle_visible(r, frame) if waiting['kind'] == 'traps' else known_frame(r, frame)
         if waiting['kind'] == 'transformations':
             advanced = advanced and not central_modal_visible(r, frame) and not transformation_visible(r, frame)
-        if not advanced:
-            raise hs.PendingError('挖宝确认后页面未知，保留原结果')
+        require_verified(advanced, '挖宝确认后页面未知，保留原结果')
         s.commit_action(r.account, waiting['action'], '原确认框消失且后续页面已核实')
         self.save('battle' if waiting['kind']=='traps' else 'running',
                   **{waiting['kind']: waiting['index']}, awaiting=None)
@@ -385,8 +374,7 @@ class TreasureRun:
             if since is None:
                 since = self.clock()
             self.save('loading', transition_started_at=since)
-            if self.clock()-since >= 60:
-                raise hs.PendingError('挖宝地图加载60秒未推进，保留原截止时间，不暂停或重新启动')
+            pending_if(self.clock()-since >= 60, '挖宝地图加载60秒未推进，保留原截止时间，不暂停或重新启动')
             r.event('treasure_map_loading', remaining=max(0, int(rec['deadline_at']-self.clock())))
             return False
         if rec.get('transition_started_at') is not None:
@@ -417,8 +405,7 @@ class TreasureRun:
         if transformation_visible(r, frame):
             index = rec.get('transformations', 0)+1
             action = self.action_name('treasure_transformation_' + str(index))
-            if s.state.action_status(r.account.name, action) != 'new':
-                raise hs.PendingError('变身提示确认已发送，等待原结果，不重复确认')
+            pending_if(s.state.action_status(r.account.name, action) != 'new', '变身提示确认已发送，等待原结果，不重复确认')
             self.save(awaiting=dict(action=action, kind='transformations', index=index,
                                     anchor='treasure_transformation_seal_current.bmp', roi=list(CENTRAL_MODAL_ROI)))
             r.click('treasure_transformation_confirm_current.bmp', (880, 565, 1040, 625), 50, 16,
@@ -436,8 +423,7 @@ class TreasureRun:
         if trap is not None:
             index = rec.get("traps",0)+1
             action = self.action_name("treasure_trap_" + str(index))
-            if s.state.action_status(r.account.name,action) != "new":
-                raise hs.PendingError("埋伏确认未核实，禁止重复发送")
+            pending_if(s.state.action_status(r.account.name,action) != "new", "埋伏确认未核实，禁止重复发送")
             self.save(awaiting={'action': action, 'kind': 'traps', 'index': index,
                                'anchor': trap['anchor'], 'roi': list(trap['anchor_roi'])})
             try:
@@ -448,10 +434,8 @@ class TreasureRun:
                 if self._reconcile_awaiting(s.capture()):
                     return False
                 raise
-            if not s.wait_absent(trap['anchor'],trap['anchor_roi'],8,threshold=.98):
-                raise hs.PendingError("埋伏确认后页面未变化")
-            if not battle_visible(r,s.capture()):
-                raise hs.PendingError('埋伏确认后尚未看到原战斗，保留确认凭据与原截止时间')
+            require_verified(s.wait_absent(trap['anchor'],trap['anchor_roi'],8,threshold=.98), "埋伏确认后页面未变化")
+            require_verified(battle_visible(r,s.capture()), '埋伏确认后尚未看到原战斗，保留确认凭据与原截止时间')
             s.commit_action(r.account,action,"埋伏已进入原战斗")
             self.save("battle",traps=index,awaiting=None)
             return False
@@ -464,13 +448,11 @@ class TreasureRun:
                 r.click("battle_auto_off.bmp",hs.BATTLE_AUTO_ROI,29,29,
                         "treasure_battle_auto",["battle_auto_off.bmp"])
                 if not s.wait_template("battle_auto_on_current_core.bmp", hs.BATTLE_AUTO_ROI,5):
-                    if not s._battle_auto_on_visible():
-                        raise hs.PendingError("挖宝战斗自动状态未核实")
+                    require_verified(s._battle_auto_on_visible(), "挖宝战斗自动状态未核实")
             self.save("battle")
             return False
         if not known_frame(r,frame):
-            if expired:
-                raise hs.PendingError("挖宝当前画面未知，未暂停、未重启")
+            pending_if(expired, "挖宝当前画面未知，未暂停、未重启")
             since=rec.get('unknown_started_at')
             if since is None:
                 since=self.clock()
@@ -484,8 +466,7 @@ class TreasureRun:
             self.save(unknown_started_at=None)
         if world_visible(r, frame):
             self.battle_watchdog = None
-        if r.visible('treasure_page_anchor.bmp', PAGE_ROI, frame, .96):
-            raise hs.PendingError('挖宝启动或暂停状态未核实，保留原计时，不重新启动')
+        pending_if(r.visible('treasure_page_anchor.bmp', PAGE_ROI, frame, .96), '挖宝启动或暂停状态未核实，保留原计时，不重新启动')
         if not expired:
             r.event("treasure_timer",remaining=max(0,int(rec["deadline_at"]-self.clock())))
             return False
@@ -499,8 +480,7 @@ class TreasureRun:
             # remain pending; they are never used as evidence for this result.
             navigation_options = {'stopped_treasure_return': True}
             if pending:navigation_options['allow_pending_navigation']=True
-            if not return_to_leaf(s,r.account, **navigation_options):
-                raise hs.PendingError("挖宝已暂停，但安全回村未完成")
+            require_verified(return_to_leaf(s,r.account, **navigation_options), "挖宝已暂停，但安全回村未完成")
             self.save("returned", status="done",task_completed=True,home_returned=True,
                       finished_at=hs.now_iso(), last_error="")
             r.event("treasure_complete",rewards=rec.get("rewards",0),

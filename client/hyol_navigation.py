@@ -1,6 +1,8 @@
 """Explicit safe return action shared by clients. Never starts or settles combat."""
 import time
 
+from hyol_errors import pending_if, require_verified
+
 
 SPRING_CLOSE_ROI = (550, 70, 1650, 450)
 SPRING_TITLE_ROI = (780, 230, 1100, 430)
@@ -198,8 +200,7 @@ def close_black_market(s, account, *, frame=None, timeout=12):
                     or s._combat_active_visible('survival', frame)):
                 raise hs.PendingError('黑市身份、标题或关闭X未连续确认，未点击关闭')
             position = close[2:4]
-            if expected is not None and position != expected:
-                raise hs.PendingError('黑市关闭X位置变化，未点击关闭')
+            pending_if(expected is not None and position != expected, '黑市关闭X位置变化，未点击关闭')
             expected = position
             if sample < 2:
                 s.wait_interruptible(.35)
@@ -296,8 +297,7 @@ def leave_hot_spring(s, account, *, timeout=60):
         while time.monotonic() < deadline:
             s.check_stop()
             frame = s.capture()
-            if s._combat_active_visible('arena', frame):
-                raise hs.PendingError('温泉退出途中出现战斗，交回原任务核实')
+            pending_if(s._combat_active_visible('arena', frame), '温泉退出途中出现战斗，交回原任务核实')
             phase = record['phase']
             prompt_name=('home_leave_prompt_text.bmp' if phase in ('home_exit_requested','home_return_requested','home_confirm_requested')
                          else 'hot_spring_leave_prompt_text.bmp')
@@ -600,8 +600,7 @@ def _return_to_leaf(scheduler, account, allow_pending_navigation, timeout, audit
                     or s._combat_active_visible('arena', frame)
                     or s.template('arena_loading_anchor.bmp', hs.ARENA_LOADING_ROI, frame)[0]):
                 break
-            if not s.verify_identity(account, frame)[0]:
-                raise hs.PendingError('回村账号身份未确认，保留原导航和动作')
+            require_verified(s.verify_identity(account, frame)[0], '回村账号身份未确认，保留原导航和动作')
             leaf_samples.append(frame.copy())
             if sample == 2:
                 evidence = s.save_raw_evidence(frame, account, 'return_leaf', 'verified')
@@ -673,15 +672,13 @@ def _return_to_leaf(scheduler, account, allow_pending_navigation, timeout, audit
             continue
         main_ready = s.main_ready(frame)
         navigable_world = main_ready or organization_world_visible(s,frame)
-        if navigable_world and not s.verify_identity(account, frame)[0]:
-            raise hs.PendingError('回村账号身份未确认，保留原导航和动作')
+        pending_if(navigable_world and not s.verify_identity(account, frame)[0], '回村账号身份未确认，保留原导航和动作')
         if returned and content_loading_visible(s,frame):
             # A positively recognized resource/map load after our return is
             # an expected transition. Observe it without any further input.
             s.wait_interruptible(.35)
             continue
-        if preparation_blocked(s, frame):
-            raise hs.PendingError('战斗或加载仍在进行，安全回村不会强行退出')
+        pending_if(preparation_blocked(s, frame), '战斗或加载仍在进行，安全回村不会强行退出')
         # The organization title remains visible behind the escort panel.
         # Close that foreground panel before treating the map as navigable.
         panel=preparation_panel(s,frame)
@@ -759,8 +756,7 @@ def _return_to_leaf(scheduler, account, allow_pending_navigation, timeout, audit
                 s.wait_interruptible(.35)
                 continue
             if home_visible(s,frame):
-                if not s.verify_identity(account, frame)[0]:
-                    raise hs.PendingError('家园离开前账号身份未确认，零输入')
+                require_verified(s.verify_identity(account, frame)[0], '家园离开前账号身份未确认，零输入')
                 if record.get('phase') not in ('home_exit_requested','home_return_requested','home_confirm_requested'):
                     request_home_return(s,account,record,frame,label='safe_home_return_leaf')
                 s.wait_interruptible(.35)
@@ -784,8 +780,7 @@ def manual_return(root):
     s = hs.Scheduler(config, 'manual_return', False, False)
     lease = hs.ForegroundRuntimeLease()
     try:
-        if not lease.acquire():
-            raise hs.PendingError('已有脚本占用游戏窗口，请停止或等待结束后再回村')
+        require_verified(lease.acquire(), '已有脚本占用游戏窗口，请停止或等待结束后再回村')
         s.start_f12_monitor()
         s.bind_window(wait=True, timeout_seconds=15)
         account = s.bind_generic_current_window(require_game_context=False)

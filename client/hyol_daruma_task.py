@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 from datetime import datetime
 
+from hyol_errors import pending_if, require_verified
 import hyol_scheduler as hs
 from hyol_accounts import game_session_token
 from daruma_standalone import VERSION
@@ -22,8 +23,7 @@ def run(r):
     # Explicit selection follows the live free activity page. Its reward and
     # chance controls, rather than the computer weekday, authorize each start.
     s, account = r.scheduler, r.account
-    if s.state.day != datetime.now().date().isoformat():
-        raise hs.PendingError('达摩运行日期已改变，请结束本轮后重新开始')
+    pending_if(s.state.day != datetime.now().date().isoformat(), '达摩运行日期已改变，请结束本轮后重新开始')
     _open_weekend(r)
     frame = s.content_guard(account, ['daruma_weekend_page.bmp', 'daruma_game_page.bmp'], anchor_threshold=.93)
     token = game_session_token(s)
@@ -62,8 +62,7 @@ def run(r):
     s.check_stop()
     if result.get('status') == 'request_satisfied' and request and engine.journal is not None:
         data = engine.journal.data
-        if data.get('intent') or data.get('round_active'):
-            raise hs.PendingError('达摩原局或敲击尚未结算，保留数量请求')
+        pending_if(data.get('intent') or data.get('round_active'), '达摩原局或敲击尚未结算，保留数量请求')
         count_unit = request.get('unit') == 'count'
         request.update(quantity_state='verified' if count_unit else 'requires_goal_rescan', available=data.get('chance'),
                        settled=quantity['round_limit'] if count_unit else None, scheduled=quantity['round_limit'],
@@ -80,14 +79,12 @@ def run(r):
     if result.get('status') != 'done' or engine.journal is None:
         raise hs.PendingError(result.get('reason', '达摩结果仍未确认'))
     data = engine.journal.data
-    if data.get('status') != 'done' or data.get('intent'):
-        raise hs.PendingError('达摩存在未决动作，不能标记完成')
+    pending_if(data.get('status') != 'done' or data.get('intent'), '达摩存在未决动作，不能标记完成')
     rec.update(remaining=data.get('remaining'), zero_verified=data.get('zero_verified'),
                zero_evidence=data.get('zero_evidence'), completed=data.get('round', 0),
                chance=data.get('chance'), layers=data.get('layers'))
     r.save()
-    if not verified(rec):
-        raise hs.PendingError('达摩奖励归零证据不完整，不能标记完成')
+    require_verified(verified(rec), '达摩奖励归零证据不完整，不能标记完成')
     r.click('daruma_weekend_close.bmp', (1330,288,1385,345), 16,16,
             'daruma_close_verified_zero', ['daruma_weekend_page.bmp'], threshold=.93, anchor_threshold=.93)
     r.return_to_main()

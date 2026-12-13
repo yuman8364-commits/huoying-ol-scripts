@@ -7,6 +7,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 import threading
 
+from hyol_errors import pending_if, require_verified
 from hyol_diagnostics import run_id
 
 
@@ -70,8 +71,7 @@ class RunContext:
         import hyol_scheduler as hs
         from hyol_accounts import game_session_token
         token = game_session_token(scheduler)
-        if self.session_token and token != self.session_token:
-            raise hs.PendingError('游戏窗口会话已改变，本轮结束；请重新点击开始')
+        pending_if(self.session_token and token != self.session_token, '游戏窗口会话已改变，本轮结束；请重新点击开始')
         self.session_token, self.hwnd = token, scheduler.hwnd
         self.pid = hs.Win32.pid(scheduler.hwnd)
 
@@ -95,8 +95,7 @@ class RunContext:
             install(scheduler, self)
             return
         row = self.binding
-        if row is None:
-            raise hs.PendingError('本轮尚未完成账号识别')
+        pending_if(row is None, '本轮尚未完成账号识别')
         scheduler.accounts = [hs.Account(i,key,row['centers'][i-1]) for i,key in sorted(row['mapping'].items())]
         scheduler.by_name = {a.name:a for a in scheduler.accounts}
         scheduler.state = hs.StateStore(list(scheduler.by_name), directory=self.directory, restore_history=False,
@@ -127,8 +126,7 @@ class RunContext:
             raise hs.PendingError('当前账号的准备结果不完整，未启动任务')
         self.check_window(scheduler)
         slot, owner = next(iter(row['mapping'].items()))
-        if not self.layout_matches(frame):
-            raise hs.PendingError('准备后的浏览器标签布局已变化，未启动任务')
+        require_verified(self.layout_matches(frame), '准备后的浏览器标签布局已变化，未启动任务')
         # The new runner still has the INI's historical tab positions here.
         # Measure selection against this Start's freshly verified layout,
         # just as preparation did, before comparing exact tab coordinates.
@@ -145,12 +143,10 @@ class RunContext:
         account = scheduler.by_name[owner]
         if row.get('selection_mode') == 'current_tab':
             from hyol_current_tab import verify
-            if not verify(scheduler, account, frame)[0]:
-                raise hs.PendingError('准备后的当前窗口或标签已变化')
+            require_verified(verify(scheduler, account, frame)[0], '准备后的当前窗口或标签已变化')
             scheduler.event('current_tab_selected', account, detail='复用当前标签的准备结果，直接执行任务')
             return account
-        if not scheduler.verify_identity(account, frame)[0]:
-            raise hs.PendingError('准备后的账号身份已变化或不明确，未启动任务')
+        require_verified(scheduler.verify_identity(account, frame)[0], '准备后的账号身份已变化或不明确，未启动任务')
         scheduler.current_account_only = account.name
         scheduler.generic_current_tab_x = account.tab_x
         scheduler.active = account
@@ -187,10 +183,8 @@ class RunContext:
 
     def rebuild(self, scheduler):
         """One bounded rescan may relocate this run's identities without changing its work."""
-        import hyol_scheduler as hs
         from hyol_accounts import observe_accounts, register_observations
-        if self.rebind_count:
-            raise hs.PendingError('本轮标签再次变化，已停止重复扫描；请整理窗口后重新开始')
+        pending_if(self.rebind_count, '本轮标签再次变化，已停止重复扫描；请整理窗口后重新开始')
         self.rebind_count += 1
         self.probing = True
         previous = self.binding
@@ -326,10 +320,8 @@ class RunContext:
             account = self.resolve(scheduler,account)
             scheduler._capture_account = account
         available = getattr(scheduler, 'available_account_names', None)
-        if available is None:
-            raise hs.PendingError('本轮账号映射尚未初始化，请重新点击开始')
-        if account.name not in available:
-            raise hs.PendingError('本轮账号已不在可核实标签中')
+        pending_if(available is None, '本轮账号映射尚未初始化，请重新点击开始')
+        pending_if(account.name not in available, '本轮账号已不在可核实标签中')
         try:
             selected = scheduler._generic_active_tab_x(frame) == account.tab_x
         except hs.PendingError:

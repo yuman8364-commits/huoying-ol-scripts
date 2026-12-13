@@ -1,4 +1,5 @@
 """Daily sealed-ninja attempt budget. Unknown attempts consume a slot until reconciled."""
+from hyol_errors import pending_if, require_verified
 DAILY_LIMIT = 2
 
 
@@ -53,8 +54,7 @@ def run(runner):
         action = f'sealed_ninja_attempt_{index}'
         if pending is None:
             frame = s.capture()
-            if not runner.visible('sealed_leader_badge.bmp',(0,69,65,150),frame):
-                raise hs.PendingError('封印忍者仅队长执行；未确认队长标识，队员不重复开战')
+            require_verified(runner.visible('sealed_leader_badge.bmp',(0,69,65,150),frame), '封印忍者仅队长执行；未确认队长标识，队员不重复开战')
             npc_roi = (0,160,1690,730)
             npc_name = next((name for name in ('sealed_name_current.bmp', 'sealed_name.bmp')
                              if runner.visible(name,npc_roi,frame)), None)
@@ -70,16 +70,14 @@ def run(runner):
                                      if runner.visible(name,npc_roi,frame)), None)
                     if npc_name is None:
                         s.wait_interruptible(3)
-                if npc_name is None:
-                    raise hs.PendingError('公告寻路后60秒未确认封印忍者名称，未点击其他目标')
+                pending_if(npc_name is None, '公告寻路后60秒未确认封印忍者名称，未点击其他目标')
             # Match the NPC's exact red name, never a nearby generic ninja.
             runner.click(npc_name,npc_roi,40,75,action,[npc_name],True)
             runner.wait('sealed_warning.bmp',(760,480,1160,630),12)
         frame = s.capture()
         if runner.visible('sealed_warning.bmp',(760,480,1160,630),frame):
             confirm = f'sealed_confirm_{index}'
-            if s.state.action_status(account.name,confirm) == 'pending':
-                raise hs.PendingError('封印忍者确认结果未核实，禁止重复确认')
+            pending_if(s.state.action_status(account.name,confirm) == 'pending', '封印忍者确认结果未核实，禁止重复确认')
             runner.click('sealed_confirm.bmp',(780,550,960,630),49,16,confirm,
                          ['sealed_warning.bmp'],True)
         observed_at = time.monotonic()
@@ -95,19 +93,16 @@ def run(runner):
             if not (runner.visible('sealed_victory.bmp',(790,330,1160,630),frame) or s.main_ready(frame)):
                 hs.check_battle_watchdog(s, watchdog, account, frame, f'sealed_battle_{index}', mode='sealed')
             if runner.visible('sealed_victory.bmp',(790,330,1160,630),frame):
-                if getattr(runner, 'team', None) and not auto_verified:
-                    raise hs.PendingError('封印已出现结果，但全队自动尚未逐一核实，保留本场结果')
+                pending_if(getattr(runner, 'team', None) and not auto_verified, '封印已出现结果，但全队自动尚未逐一核实，保留本场结果')
                 evidence = s.save_raw_evidence(frame,account,f'sealed_victory_{index}','verified')
                 s.state.set_action(account.name,f'sealed_victory_{index}','done',str(evidence))
                 victory = True
                 result_action = f'sealed_result_{index}'
-                if s.state.action_status(account.name,result_action) != 'new':
-                    raise hs.PendingError('封印忍者结算确认已发送，等待结果，不重复点击')
+                pending_if(s.state.action_status(account.name,result_action) != 'new', '封印忍者结算确认已发送，等待结果，不重复点击')
                 runner.click('team_result_confirm.bmp',(800,580,1120,720),55,18,
                              result_action,['sealed_victory.bmp'],True)
             elif s.main_ready(frame):
-                if not victory:
-                    raise hs.PendingError('封印忍者已回地图但未确认胜利，保留次数，禁止重新开战')
+                require_verified(victory, '封印忍者已回地图但未确认胜利，保留次数，禁止重新开战')
                 for key in (action,f'sealed_confirm_{index}',f'sealed_result_{index}'):
                     s.state.set_action(account.name,key,'done','胜利证据及返回地图已核实')
                 runner.record('sealed')['completed'] = index

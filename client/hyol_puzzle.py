@@ -15,8 +15,9 @@ import uuid
 import numpy as np
 from PIL import Image
 
+from hyol_errors import pending_if, require_verified
 import hyol_scheduler as hs
-from hyol_checkpoints import read_checkpoint
+from hyol_checkpoints import read_checkpoint, save_fields
 from hyol_puzzle_backend import PuzzleScriptSession, verify_executable, backend_path, require_account_tab
 
 
@@ -179,8 +180,7 @@ def activity_ledger_path(scheduler, account, day):
     scores = identity_mask_scores(mask,registry)
     ranked = sorted(scores,key=scores.get,reverse=True)
     if ranked and scores[ranked[0]] >= .92:
-        if len(ranked)>1 and scores[ranked[0]]-scores[ranked[1]] < .08:
-            raise hs.PendingError('拼图活动身份记录存在歧义，不重开或领取')
+        pending_if(len(ranked)>1 and scores[ranked[0]]-scores[ranked[1]] < .08, '拼图活动身份记录存在歧义，不重开或领取')
         owner=ranked[0]
     else:
         for candidate,value in scores.items():
@@ -221,8 +221,7 @@ class PuzzleRun:
         if current and previous.get('game_day') == self.day and previous != current:
             # The canonical activity ledger is saved before its daily view.
             # Only a view explicitly linked to that ledger may lag behind it.
-            if previous.get('ledger_path') != str(self.path):
-                raise hs.PendingError('拼图存在不同来源的断点，先核实原结果')
+            pending_if(previous.get('ledger_path') != str(self.path), '拼图存在不同来源的断点，先核实原结果')
         self.record = current or (previous if previous.get('game_day') == self.day else {}) or dict(
             version=1, account=self.account.name, game_day=self.day, status='new', difficulties={})
         self.record['ledger_path'] = str(self.path)
@@ -235,8 +234,7 @@ class PuzzleRun:
     def save(self):
         self.record['updated_at'] = hs.now_iso()
         hs.atomic_json(self.path, self.record)
-        self.parent['puzzle'] = self.record
-        self.r.save()
+        save_fields(self.r, self.parent, puzzle=self.record)
 
     def evidence(self, frame, label, phase='pending'):
         return str(self.s.save_raw_evidence(frame, self.account, label, phase))
@@ -258,8 +256,7 @@ class PuzzleRun:
 
     def close_board(self, frame, label):
         layout = game_layout(self.r, frame)
-        if not layout:
-            raise hs.PendingError('拼图关闭前未确认当前游戏页')
+        require_verified(layout, '拼图关闭前未确认当前游戏页')
         self.click('puzzle_game_close.bmp', layout[1], 18, 18, label,
                      ['puzzle_game_anchor.bmp'], threshold=.95, anchor_threshold=.95)
         self.r.wait('puzzle_select_title.bmp', hs.VIEW, 10)
@@ -272,8 +269,7 @@ class PuzzleRun:
         if game_layout(self.r, frame):
             if any(row.get('phase') == 'solving' for row in self.record['difficulties'].values()):
                 raise hs.PendingError('原拼图仍在进行，不能切换难度')
-            if not _match(self.r, 'puzzle_game_start.bmp', frame)[0]:
-                raise hs.PendingError('拼图游戏已经开始但缺少当前难度断点，保留现场')
+            require_verified(_match(self.r, 'puzzle_game_start.bmp', frame)[0], '拼图游戏已经开始但缺少当前难度断点，保留现场')
             self.close_board(frame, 'puzzle_close_unstarted')
             frame = self.capture()
             layout = select_layout(self.r, frame)
@@ -305,38 +301,32 @@ class PuzzleRun:
         self.r.wait('puzzle_select_title.bmp', hs.VIEW, 10)
         frame = self.capture()
         layout = select_layout(self.r, frame)
-        if not layout:
-            raise hs.PendingError('忍者拼图三个难度的选择页未确认')
+        require_verified(layout, '忍者拼图三个难度的选择页未确认')
         return frame, layout
 
     def enter_board(self, diff, layout, row):
         start, _ = row_rois(layout, diff)
-        row.update(phase='prepared', entered_at=hs.now_iso())
-        self.save()
+        save_fields(self, row, phase='prepared', entered_at=hs.now_iso())
         self.click('puzzle_row_start.bmp', start, 40,19, self.action(diff,'enter'),
                      ['puzzle_select_title.bmp'], threshold=.94, anchor_threshold=.95)
         self.r.wait('puzzle_game_start.bmp', hs.VIEW, 30)
         frame = self.capture()
         layout = game_layout(self.r, frame)
-        if not layout or not _match(self.r, 'puzzle_game_start.bmp', frame)[0]:
-            raise hs.PendingError('未进入该难度的开始拼图页面，未启动解题')
-        row['reference_evidence'] = self.evidence(frame, 'puzzle_'+diff.key+'_prepared')
-        self.save()
+        pending_if(not layout or not _match(self.r, 'puzzle_game_start.bmp', frame)[0], '未进入该难度的开始拼图页面，未启动解题')
+        save_fields(self, row, reference_evidence=self.evidence(frame, 'puzzle_'+diff.key+'_prepared'))
         return frame, layout
 
     def prepared_board(self, diff, row):
         if row.get('phase')!='prepared' or not row.get('entered_at'):
             return None
-        if row.get('loading_recovery',{}).get('status')=='pending':
-            raise hs.PendingError('原加载页关闭请求未核实，不能启动拼图')
+        pending_if(row.get('loading_recovery',{}).get('status')=='pending', '原加载页关闭请求未核实，不能启动拼图')
         frame=self.capture();board=game_layout(self.r,frame)
         if not board or not _match(self.r,'puzzle_game_start.bmp',frame)[0]:
             return None
         # A slow resource load may finish after the bounded entry wait. The
         # saved difficulty entry still owns this unstarted preview; refresh its
         # reference before delegating, without another entry or Start click.
-        row['reference_evidence']=self.evidence(frame,'puzzle_'+diff.key+'_prepared_resumed')
-        self.save()
+        save_fields(self, row, reference_evidence=self.evidence(frame,'puzzle_'+diff.key+'_prepared_resumed'))
         return frame,board
 
     def observe_result_after_stop(self, session, diff, row):
@@ -365,10 +355,9 @@ class PuzzleRun:
             # immediately before the first delegated game input.
             self.s.state.set_action(self.account.name, self.action(diff,'start'), 'pending',
                                     '已核实开始页面；即将委托原程序自动识别解题')
-            row.update(phase='solving',solver='legacy',operation_id=uuid.uuid4().hex,
-                       script_started_at=hs.now_iso(),external_input_count=None,
-                       start_action=self.action(diff,'start'))
-            self.save()
+            save_fields(self, row, phase='solving', solver='legacy', operation_id=uuid.uuid4().hex,
+                        script_started_at=hs.now_iso(), external_input_count=None,
+                        start_action=self.action(diff,'start'))
             session.start()
             began=time.monotonic()
             deadline, dispersed, stable = began+MAX_SCRIPT_SECONDS, False, 0
@@ -419,19 +408,16 @@ class PuzzleRun:
                 if stable >= 3:
                     row['assembled_evidence'] = self.evidence(current, 'puzzle_'+diff.key+'_assembled', 'verified')
                     break
-                if dispersed and prepared:
-                    raise hs.PendingError('本局结束后重新出现开始按钮，结果未核实；不自动重开')
+                pending_if(dispersed and prepared, '本局结束后重新出现开始按钮，结果未核实；不自动重开')
                 self.s.wait_interruptible(.15)
             else:
                 raise hs.PendingError('拼图解题超时，保留原局；不重复开始')
-        row['phase'] = 'await_claim'
-        self.save()
+        save_fields(self, row, phase='await_claim')
 
     def reconcile(self, diff, row):
         frame = self.capture()
         if _match(self.r,'puzzle_success_text.bmp',frame,hs.VIEW,.97)[0]:
-            if row.get('phase') not in ('solving','await_claim'):
-                raise hs.PendingError('拼图成功弹窗缺少当前难度开始断点，保留现场')
+            pending_if(row.get('phase') not in ('solving','await_claim'), '拼图成功弹窗缺少当前难度开始断点，保留现场')
             row['success_evidence']=self.evidence(frame,'puzzle_'+diff.key+'_success','verified')
             row['phase']='await_claim';self.save()
             action=self.action(diff,'success_confirm')
@@ -442,8 +428,7 @@ class PuzzleRun:
             self.s.commit_action(self.account,action,'本难度成功弹窗已确认并消失')
             frame=self.capture()
         if _match(self.r,'puzzle_timeout_banner.bmp',frame,hs.VIEW,.97)[0]:
-            if not row.get('operation_id') or row.get('phase')!='solving':
-                raise hs.PendingError('时间到页面缺少本账号本难度开始票据，保留现场')
+            pending_if(not row.get('operation_id') or row.get('phase')!='solving', '时间到页面缺少本账号本难度开始票据，保留现场')
             failure=self.evidence(frame,'puzzle_'+diff.key+'_timeout','verified')
             action=row.get('start_action') or self.action(diff,'start')
             row.setdefault('attempt_history',[]).append(dict(operation_id=row.get('operation_id'),
@@ -460,10 +445,8 @@ class PuzzleRun:
                        self.action(diff,'close_failed'),['puzzle_timeout_banner.bmp'],threshold=.95)
             self.r.wait('puzzle_select_title.bmp',hs.VIEW,10)
             current=self.capture(); selection=select_layout(self.r,current)
-            if not selection or claim_state(self.r,current,selection,diff)!='gray':
-                raise hs.PendingError('失败后原难度与未领奖状态尚未核实，不重开')
-            row.update(attempt=row.get('attempt',1)+1,phase='ready',solved=False,claimed=False)
-            self.save()
+            pending_if(not selection or claim_state(self.r,current,selection,diff)!='gray', '失败后原难度与未领奖状态尚未核实，不重开')
+            save_fields(self, row, attempt=row.get('attempt',1)+1, phase='ready', solved=False, claimed=False)
             prepared,board=self.enter_board(diff,selection,row)
             self.solve(diff,row,prepared,board)
             return self.reconcile(diff,row)
@@ -499,11 +482,9 @@ class PuzzleRun:
                 prior_active = bool(prior_layout and claim_state(self.r, before, prior_layout, diff) == 'active')
         current = claim_state(self.r, frame, layout, diff)
         if state == 'pending' or row.get('phase') == 'claim_pending':
-            if not prior_active or current != 'claimed':
-                raise hs.PendingError('拼图原领奖结果未知，禁止重复点击领取')
+            pending_if(not prior_active or current != 'claimed', '拼图原领奖结果未知，禁止重复点击领取')
         else:
-            if current != 'active':
-                raise hs.PendingError('拼图未出现可领取奖励；灰色按钮不能证明完成或已领取')
+            pending_if(current != 'active', '拼图未出现可领取奖励；灰色按钮不能证明完成或已领取')
             row.update(solved=True, phase='claim_pending',
                        solved_evidence=self.evidence(frame, 'puzzle_'+diff.key+'_solved', 'verified'),
                        claim_before_evidence=self.evidence(frame, 'puzzle_'+diff.key+'_before_claim'))
@@ -526,9 +507,8 @@ class PuzzleRun:
         else:
             raise hs.PendingError('拼图领取后未连续确认已领取文字，保留原领奖票据')
         self.s.commit_action(self.account, label, '原可领取按钮已变为已领取，三帧难度页和开始按钮仍确认')
-        row.update(phase='done', solved=True, claimed=True, finished_at=hs.now_iso(),
-                   claim_evidence=self.evidence(last, 'puzzle_'+diff.key+'_claimed', 'verified'))
-        self.save()
+        save_fields(self, row, phase='done', solved=True, claimed=True, finished_at=hs.now_iso(),
+                    claim_evidence=self.evidence(last, 'puzzle_'+diff.key+'_claimed', 'verified'))
         self.r.event('puzzle_difficulty_complete', difficulty=diff.label, game_day=self.day,
                      evidence=row['claim_evidence'])
 
@@ -543,8 +523,7 @@ class PuzzleRun:
             return
         if self.session_factory is not None:
             verify_executable(backend_path())
-        self.record['status'] = 'running'
-        self.save()
+        save_fields(self, self.record, status='running')
         request = getattr(self.r, 'training_request', None)
         request = request if isinstance(request, dict) and request.get('task') == 'puzzle' else None
         claimed_before = {diff.key for diff in DIFFICULTIES
@@ -573,8 +552,7 @@ class PuzzleRun:
                 else:
                     frame, layout = self.open_selection()
                     state = claim_state(self.r, frame, layout, diff)
-                    if state == 'unknown':
-                        raise hs.PendingError('拼图领奖按钮状态无法核实；未开始挑战')
+                    pending_if(state == 'unknown', '拼图领奖按钮状态无法核实；未开始挑战')
                     if state == 'claimed':
                         for _ in range(2):
                             self.s.wait_interruptible(.2)
@@ -600,16 +578,14 @@ class PuzzleRun:
             self.save()
             frame = self.capture()
             layout = select_layout(self.r, frame)
-            if not layout:
-                raise hs.PendingError('三个难度奖励已核实，难度页退出仍待处理')
+            require_verified(layout, '三个难度奖励已核实，难度页退出仍待处理')
             x, y = layout
             self.click('puzzle_select_close.bmp', (x+275,y-5,x+330,y+65),18,18,
                          'puzzle_close_selection_complete', ['puzzle_select_title.bmp'], threshold=.95)
             self.r.event('puzzle_daily_complete', game_day=self.day, completed_difficulties=3,
                          external_input_count=getattr(self.s, 'external_input_count', 0))
         except BaseException as exc:
-            self.record.update(status='pending', last_error=str(exc))
-            self.save()
+            save_fields(self, self.record, status='pending', last_error=str(exc))
             raise
 
 

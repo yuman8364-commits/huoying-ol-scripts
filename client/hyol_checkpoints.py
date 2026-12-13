@@ -2,14 +2,23 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from functools import lru_cache
 import hashlib
 import json
 from pathlib import Path
 import re
 
+from hyol_errors import pending_if
+
 
 class CheckpointError(ValueError):
     pass
+
+
+def save_fields(owner, record, /, **fields):
+    """Save a transition immediately through its owning runner's existing writer."""
+    record.update(fields)
+    owner.save()
 
 
 def read_checkpoint(path):
@@ -602,28 +611,59 @@ def current_identity_mask(frame, templates=None):
     return mask
 
 
+def _glyphs(mask, width):
+    """Pack the server and name separately. Padding bits are always zero."""
+    import numpy as np
+    return tuple(int.from_bytes(np.packbits(part), 'little')
+                 for part in (mask[:, :width], mask[:, width:]))
+
+
+@lru_cache(maxsize=128)
+def _reference_glyphs(encoded, shape, width):
+    return _glyphs(decode_mask(encoded, shape), width)
+
+
+def _overlap(a, b):
+    total = a.bit_count() + b.bit_count()
+    return 2.0 * (a & b).bit_count() / total if total else 0.0
+
+
 def identity_mask_scores(mask, identities):
+    """The two original F1 terms, calculated using exact integer intersections."""
     import hyol_scheduler as hs
+    import numpy as np
+    width = hs.IDENTITY_SERVER_WIDTH
+    binary = mask.dtype == np.bool_ or (mask.dtype == np.uint8 and mask.max(initial=0) <= 1)
+    if binary:
+        server, role = _glyphs(mask, width)
     scores = {}
     for name, value in identities.items():
-        reference = decode_mask(value['mask'], tuple(value['shape']))
-        if reference.shape != mask.shape:
+        shape, encoded = tuple(value['shape']), value['mask']
+        if shape != mask.shape:
             raise CheckpointError('身份素材尺寸与当前归一化窗口不一致')
-        # Score the server and role glyphs separately. Including the server a
-        # second time in the whole-crop term can make another role on the same
-        # server qualify when that role's tab is absent.
-        scores[name] = (.6*hs.mask_f1(reference[:, :hs.IDENTITY_SERVER_WIDTH], mask[:, :hs.IDENTITY_SERVER_WIDTH])
-                        + .4*hs.mask_f1(reference[:, hs.IDENTITY_SERVER_WIDTH:], mask[:, hs.IDENTITY_SERVER_WIDTH:]))
+        if binary and isinstance(encoded, (str, bytes)):
+            prefix, suffix = _reference_glyphs(encoded, shape, width)
+            scores[name] = .6 * _overlap(prefix, server) + .4 * _overlap(suffix, role)
+        else:
+            reference = decode_mask(encoded, shape)
+            scores[name] = (.6 * hs.mask_f1(reference[:, :width], mask[:, :width])
+                            + .4 * hs.mask_f1(reference[:, width:], mask[:, width:]))
     return scores
 
 
 def joint_identity_assignment(masks, identities):
     """Require a unique one-to-one glyph assignment; never fill an unknown slot."""
-    from functools import lru_cache
     if not masks or len(masks) > len(identities) or any(int(mask.sum()) < 50 for mask in masks.values()):
         return {}, {}, 0.
-    slots, names = tuple(masks), tuple(identities)
-    matrix = {slot: identity_mask_scores(masks[slot], identities) for slot in slots}
+    return assign_identity_scores({slot: identity_mask_scores(mask, identities) for slot, mask in masks.items()},
+                                  tuple(identities))
+
+
+def assign_identity_scores(matrix, names):
+    """Rank the best two complete assignments for already validated glyphs."""
+    slots = tuple(matrix)
+    if not slots or len(slots) > len(names):
+        return {}, matrix, 0.
 
     @lru_cache(None)
     def best_two(row, used):
@@ -682,11 +722,9 @@ def bind_current_identity(scheduler, anonymous):
     old = scheduler.state.accounts[anonymous.name]
     old_mask = old.get('identity_mask')
     if old_mask and int(first_mask.sum()) >= 30:
-        if hs.mask_f1(decode_mask(old_mask, first_mask.shape), first_mask) < .92:
-            raise hs.PendingError('匿名标签角色已变化，保留旧断点，禁止关联')
+        pending_if(hs.mask_f1(decode_mask(old_mask, first_mask.shape), first_mask) < .92, '匿名标签角色已变化，保留旧断点，禁止关联')
     if automatic or not first_name:
-        if old.get('actions') and not old_mask:
-            raise hs.PendingError('匿名旧断点没有身份素材，不能凭标签序号恢复')
+        pending_if(old.get('actions') and not old_mask, '匿名旧断点没有身份素材，不能凭标签序号恢复')
         if automatic:
             from hyol_accounts import bind_visible_identity
             first_name = bind_visible_identity(scheduler, anonymous)
@@ -704,20 +742,16 @@ def bind_current_identity(scheduler, anonymous):
     if automatic:
         if scheduler.offline_dialog_visible(second_frame):
             raise hs.AccountOffline(anonymous, '当前标签显示掉线弹窗')
-        if scheduler._generic_active_tab_x(second_frame) != anonymous.tab_x:
-            raise hs.PendingError('复核身份时当前标签变化，未关联断点')
+        pending_if(scheduler._generic_active_tab_x(second_frame) != anonymous.tab_x, '复核身份时当前标签变化，未关联断点')
         mask = current_identity_mask(second_frame, scheduler.templates)
         masks = {**scheduler._dynamic_identity_masks, anonymous.index: mask}
         mapping, _scores, _gap = joint_identity_assignment(masks, identities)
-        if mapping != scheduler._dynamic_identity_names:
-            raise hs.PendingError('账号身份联合复核不一致，未关联断点')
+        pending_if(mapping != scheduler._dynamic_identity_names, '账号身份联合复核不一致，未关联断点')
         second_name = mapping.get(anonymous.index)
     else:
         second_name, mask = match_identity(second_frame, identities)
-    if second_name != first_name or hs.mask_f1(first_mask, mask) < .92:
-        raise hs.PendingError('账号身份两帧不一致，未关联断点')
-    if old.get('actions') and not old_mask:
-        raise hs.PendingError('唯一账号已确认，但匿名旧动作缺身份证据，须先对账')
+    pending_if(second_name != first_name or hs.mask_f1(first_mask, mask) < .92, '账号身份两帧不一致，未关联断点')
+    pending_if(old.get('actions') and not old_mask, '唯一账号已确认，但匿名旧动作缺身份证据，须先对账')
     account = hs.Account(anonymous.index, first_name, anonymous.tab_x)
     state = hs.StateStore([first_name], directory=shared,
                           restore_history=getattr(scheduler,'run_context',None) is None)

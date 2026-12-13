@@ -6,6 +6,7 @@ observation markers only; every tab click targets the title body.
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 from copy import deepcopy
 import json
 import time
@@ -15,11 +16,12 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageGrab
 
+from hyol_checkpoints import save_fields
 import hyol_scheduler as hs
 from hyol_daily_tasks import DailyRunner, DailyScheduler, DEFAULT_SOLO_OPTIONS, SOLO_OPTIONS, LABELS, read_json, calendar_task_plan
 from hyol_daruma_task import verified as daruma_verified
 from hyol_escort import verified as escort_verified
-from hyol_errors import TaskUnavailable
+from hyol_errors import TaskUnavailable, pending_if, require_verified
 
 TAB_MARKER_CORE = "microclient_tab_close_core.bmp"
 TAB_CHROME_ROI = (0, 0, 1800, 39)
@@ -57,8 +59,7 @@ def active_tab_centers(close_positions: tuple[int, ...]) -> tuple[int, ...]:
     """Click the tab title, at least 30 px to the left of its close glyph."""
     if not close_positions:
         raise hs.PendingError(f"浏览器标签X数量异常：{len(close_positions)}")
-    if any(b-a < 70 or b-a > 200 for a, b in zip(close_positions, close_positions[1:])):
-        raise hs.PendingError("标签X间距异常，未切换账号")
+    pending_if(any(b-a < 70 or b-a > 200 for a, b in zip(close_positions, close_positions[1:])), "标签X间距异常，未切换账号")
     return tuple(x-34 for x in close_positions)
 
 
@@ -73,6 +74,25 @@ def observe_ranking_wait(s, account, record, watches):
         watch = previous[1]
     frame = s.capture()
     hs.check_battle_watchdog(s, watch, account, frame, 'ranking_interleave_wait', mode='ranking')
+
+
+@contextmanager
+def _stage_settings(scheduler, *optional, navigation=False):
+    """Always restore the roster and tab-specific policy, including on pause."""
+    saved = {'accounts': scheduler.accounts}
+    if navigation:
+        saved.update(navigator=getattr(scheduler, 'navigator', None),
+                     _task_observation=getattr(scheduler, '_task_observation', None))
+    saved.update((name, getattr(scheduler, name, None)) for name in optional)
+    try:
+        yield
+    finally:
+        for name, value in saved.items():
+            if value is None and name in optional:
+                if hasattr(scheduler, name):
+                    delattr(scheduler, name)
+            else:
+                setattr(scheduler, name, value)
 
 
 class MultiSoloRunner:
@@ -189,8 +209,7 @@ class MultiSoloRunner:
         first = tab_close_positions(s.capture())
         s.wait_interruptible(.3)
         second = tab_close_positions(s.capture())
-        if first != second:
-            raise hs.PendingError("浏览器标签数量变化，未点击任何标签")
+        pending_if(first != second, "浏览器标签数量变化，未点击任何标签")
         centers = active_tab_centers(first)
         if len(centers) > len(s.accounts):
             raise hs.PendingError(f"当前有{len(centers)}个标签，配置仅有{len(s.accounts)}个候选身份")
@@ -331,8 +350,7 @@ class MultiSoloRunner:
             ('survival_result_confirm.bmp', (701, 519, 1151, 819)),
             ('survival_reward_result_confirm.bmp', (701, 569, 1151, 819)),
         ))
-        if unsafe:
-            raise hs.PendingError('当前仍显示战斗、加载或结算，先由原任务核实结果')
+        pending_if(unsafe, '当前仍显示战斗、加载或结算，先由原任务核实结果')
         if not main:
             spring = navigation.hot_spring_visible(s, frame)
             prompt = (s.template('hot_spring_leave_prompt_text.bmp',
@@ -346,8 +364,7 @@ class MultiSoloRunner:
                                            navigation.LEAF_NAME_ROI, frame, threshold=.92)[0])
         # Shared navigation owns X -> verified dialog text -> village return,
         # hover removal, three-frame proof and the persisted action stages.
-        if navigation.return_to_leaf(s, account) is not True:
-            raise hs.PendingError('共用导航尚未确认木叶村，开场回村保持待处理')
+        pending_if(navigation.return_to_leaf(s, account) is not True, '共用导航尚未确认木叶村，开场回村保持待处理')
         frame = s.capture()
         identity_ok, identity_scores = s.verify_identity(account, frame)
         if not identity_ok:
@@ -598,8 +615,7 @@ class MultiSoloRunner:
                        seconds_remaining=round(STALL_RECHECK_SECONDS - (now - last), 2))
             return False
         try:
-            if not getattr(self, 'run_context', None) and not self._tab_exists(account):
-                raise hs.PendingError("浏览器标签缺失")
+            pending_if(not getattr(self, 'run_context', None) and not self._tab_exists(account), "浏览器标签缺失")
             try:
                 self.scheduler.switch_account(account)
             except hs.PendingError:
@@ -696,8 +712,7 @@ class MultiSoloRunner:
             self.event("multi_solo_task_skip_done", account, task=task)
             return
         runner.current = task
-        rec.update(status="running", last_error="")
-        runner.save()
+        save_fields(runner, rec, status="running", last_error="")
         self.event("multi_solo_task_started", account, task=task)
         s.navigator = runner
         original_accounts = s.accounts
@@ -730,8 +745,7 @@ class MultiSoloRunner:
                     threshold=.92)[0]):
                 raise hs.PendingError(f"{task}结束后未确认木叶村主界面；保留断点")
             if task == 'anniversary' and rec.get('availability',{}).get('status')=='not_open':
-                rec.update(status='skipped',task_completed=False,home_returned=True,last_error='')
-                runner.save()
+                save_fields(runner, rec, status='skipped', task_completed=False, home_returned=True, last_error='')
                 return
             rec.update(status="done", task_completed=True, home_returned=True,
                        finished_at=hs.now_iso(), last_error="")
@@ -751,18 +765,15 @@ class MultiSoloRunner:
                        completed=rec.get('completed'), home_returned=True,
                        task_completed=True, followup_check_due=rec.get('followup_check_due', False))
         except hs.AccountOffline:
-            rec.update(status='pending', last_error='中央你已掉线弹窗已确认，本轮跳过账号')
-            runner.save()
+            save_fields(runner, rec, status='pending', last_error='中央你已掉线弹窗已确认，本轮跳过账号')
             self.skip_disconnected(account, task)
             return
         except hs.BattleStalled as exc:
-            rec.update(status='pending', last_error=str(exc))
-            runner.save()
+            save_fields(runner, rec, status='pending', last_error=str(exc))
             self.skip_stalled(account, task, exc)
             return
         except TaskUnavailable as exc:
-            rec.update(status='pending', task_completed=False, last_error=str(exc))
-            runner.save()
+            save_fields(runner, rec, status='pending', task_completed=False, last_error=str(exc))
             frame = s.capture()
             if not (s.main_ready(frame) and s.verify_identity(account, frame)[0]
                     and s.template('leaf_village_name_current.bmp', (1690,110,1920,148), frame,
@@ -773,13 +784,11 @@ class MultiSoloRunner:
                     and s.template('leaf_village_name_current.bmp', (1690,110,1920,148), frame,
                                    threshold=.92)[0]):
                 raise hs.LeaseBlocked('当前活动不可执行，关闭活动页后仍未确认本号回村') from exc
-            rec['home_returned'] = True
-            runner.save()
+            save_fields(runner, rec, home_returned=True)
             self.event('multi_solo_task_unavailable', account, task=task, detail=str(exc),
                        task_completed=False, home_returned=True)
         except (hs.PendingError, hs.SafetyError) as exc:
-            rec.update(status="pending", last_error=str(exc))
-            runner.save()
+            save_fields(runner, rec, status="pending", last_error=str(exc))
             self.event("multi_solo_task_pending", account, task=task, detail=str(exc))
             mapping = s._saved_tab_mapping()
             if (task in ("arena", "survival") and isinstance(mapping, dict)
@@ -847,20 +856,49 @@ class MultiSoloRunner:
         return False
 
 
+    def _stage_blocked(self, name, task):
+        return (name not in self.startup_returned or name in self.manual_deferred
+                or name in self.deferred or name in self.excluded or name in self.disconnected
+                or (task != 'arena' and task in getattr(self, 'blocked_tasks', {}).get(name, ())))
+
+    def _run_combat_stage(self, task):
+        try:
+            self.scheduler.run_combat_interleaved(task)
+            return ''
+        except hs.PendingError as exc:
+            # Other slots may already have finished. Reconcile them individually.
+            self.event(f'multi_solo_{task}_stage_pending', detail=str(exc))
+            return str(exc)
+
+    def _pending_reason(self, name, task, stage_error, fallback):
+        state = getattr(self.scheduler.state, 'accounts', {}).get(name, {})
+        module = state.get('modules', {}).get(task)
+        if isinstance(module, dict) and module.get('status') == 'pending' and module.get('detail'):
+            return module['detail']
+        return stage_error or fallback
+
+    def _same_arena_goal(self, name):
+        request = self.scheduler.state.global_state.get('arena_requests', {}).get(name)
+        return (isinstance(request, dict) and request.get('status') == 'done'
+                and request.get('target_mode', 'wins') == self.arena_target_mode
+                and (self.arena_target_mode == 'tickets' or request.get('requested_wins') == self.arena_wins))
+
+    def _skip_arena(self, account, error):
+        self.note_skipped(account, 'arena')
+        runner = self.runner_for(account)
+        record = runner.record('arena')
+        if record.get('status') == 'running':
+            record.update(status='pending', task_completed=False, home_returned=False, last_error=error)
+            runner.save()
+
     def _run_survival_stage(self):
         """Start each eligible survival battle first, then poll each account independently."""
         s = self.scheduler
-        original_accounts = s.accounts
-        original_navigator = getattr(s, 'navigator', None)
-        original_navigators = getattr(s, '_combat_navigators', None)
-        original_observation = getattr(s, '_task_observation', None)
-        original_inline = getattr(s, 'survival_inline_two_runs', None)
         candidates = []
         runners = {}
-        pending_detail = ''
         started_at = time.monotonic()
-        try:
-            for configured in tuple(original_accounts):
+        with _stage_settings(s, '_combat_navigators', 'survival_inline_two_runs', navigation=True):
+            for configured in tuple(s.accounts):
                 account = s.by_name.get(configured.name, configured)
                 runner = self.runner_for(account)
                 runner.current = 'survival'
@@ -869,12 +907,7 @@ class MultiSoloRunner:
                         and record.get('home_returned') and not record.get('followup_check_due')):
                     self.event('multi_solo_task_skip_done', account, task='survival')
                     continue
-                if (account.name not in self.startup_returned
-                        or account.name in self.manual_deferred
-                        or account.name in self.deferred
-                        or account.name in self.excluded
-                        or account.name in self.disconnected
-                        or 'survival' in getattr(self, 'blocked_tasks', {}).get(account.name, ())):
+                if self._stage_blocked(account.name, 'survival'):
                     self.note_skipped(account, 'survival')
                     continue
                 if not self.check_combat_account(account,'survival'):
@@ -907,15 +940,13 @@ class MultiSoloRunner:
                         self.skip_disconnected(account, 'survival')
                         continue
                     except hs.PendingError as exc:
-                        record.update(status='pending', task_completed=False, home_returned=False,
-                                      last_error=str(exc))
-                        runner.save()
+                        save_fields(runner, record, status='pending', task_completed=False, home_returned=False,
+                                    last_error=str(exc))
                         self.deferred[account.name] = 'survival'
                         self.deferred_at[account.name] = time.monotonic()
                         self.event('multi_solo_survival_prepare_pending', account, detail=str(exc))
                         continue
-                record.update(status='running', last_error='')
-                runner.save()
+                save_fields(runner, record, status='running', last_error='')
                 runners[account.name] = runner
                 candidates.append(account)
                 self.event('multi_solo_task_started', account, task='survival')
@@ -933,11 +964,7 @@ class MultiSoloRunner:
             self.event('multi_solo_survival_interleaved_start',
                        accounts=[account.name for account in candidates],
                        detail='每号确认开战后立即切号；战斗中确认x2；结果与积分按账号轮询')
-            try:
-                s.run_combat_interleaved('survival')
-            except hs.PendingError as exc:
-                pending_detail = str(exc)
-                self.event('multi_solo_survival_stage_pending', detail=pending_detail)
+            pending_detail = self._run_combat_stage('survival')
 
             for account in candidates:
                 runner = runners[account.name]
@@ -945,21 +972,18 @@ class MultiSoloRunner:
                 if s._account_module_complete(account, 'survival'):
                     from hyol_task_progress import survival_execution_counts
                     runner.survival_inline_complete = True
-                    record.update(status='done', task_completed=True, home_returned=True,
-                                  followup_check_due=False, finished_at=hs.now_iso(), last_error='',
-                                  **survival_execution_counts(s.state.accounts.get(account.name, {})))
-                    runner.save()
+                    save_fields(runner, record, status='done', task_completed=True, home_returned=True,
+                                followup_check_due=False, finished_at=hs.now_iso(), last_error='',
+                                **survival_execution_counts(s.state.accounts.get(account.name, {})))
                     self.deferred.pop(account.name, None)
                     self.deferred_at.pop(account.name, None)
                     self.event('multi_solo_task_complete', account, task='survival',
                                task_completed=True, home_returned=True, followup_check_due=False)
                 else:
-                    module = getattr(s.state,'accounts',{}).get(account.name, {}).get('modules', {}).get('survival', {})
-                    detail = (module.get('detail') if isinstance(module,dict) and module.get('status')=='pending' else '')
-                    detail = detail or pending_detail or '生存演习尚有战斗、积分、领奖或重置状态待核实'
-                    record.update(status='pending', task_completed=False, home_returned=False,
-                                  last_error=detail)
-                    runner.save()
+                    detail = self._pending_reason(account.name, 'survival', pending_detail,
+                                                  '生存演习尚有战斗、积分、领奖或重置状态待核实')
+                    save_fields(runner, record, status='pending', task_completed=False, home_returned=False,
+                                last_error=detail)
                     # Keep this account away from unrelated content clicks until
                     # the original survival action can be reconciled.
                     self.deferred[account.name] = 'survival'
@@ -969,34 +993,17 @@ class MultiSoloRunner:
                        seconds=round(time.monotonic() - started_at, 3),
                        accounts=[account.name for account in candidates])
             return True
-        finally:
-            s.accounts = original_accounts
-            s.navigator = original_navigator
-            s._task_observation = original_observation
-            if original_navigators is None:
-                if hasattr(s, '_combat_navigators'):
-                    delattr(s, '_combat_navigators')
-            else:
-                s._combat_navigators = original_navigators
-            if original_inline is None:
-                if hasattr(s, 'survival_inline_two_runs'):
-                    delattr(s, 'survival_inline_two_runs')
-            else:
-                s.survival_inline_two_runs = original_inline
 
     def _run_ranking_stage(self):
         """Yield to the next account immediately after each verified end-battle click."""
         s = self.scheduler
-        original_accounts = s.accounts
-        original_navigator = getattr(s, 'navigator', None)
-        original_observation = getattr(s, '_task_observation', None)
         candidates = []
         pending = {}
         next_polls = {}
         wait_watches = {}
         started_at = time.monotonic()
-        try:
-            for configured in tuple(original_accounts):
+        with _stage_settings(s, navigation=True):
+            for configured in tuple(s.accounts):
                 account = s.by_name.get(configured.name, configured)
                 runner = self.runner_for(account)
                 record = runner.record('ranking')
@@ -1005,12 +1012,7 @@ class MultiSoloRunner:
                         and record.get('remaining') == 0):
                     self.event('multi_solo_task_skip_done', account, task='ranking')
                     continue
-                if (account.name not in self.startup_returned
-                        or account.name in self.manual_deferred
-                        or account.name in self.deferred
-                        or account.name in self.excluded
-                        or account.name in self.disconnected
-                        or 'ranking' in getattr(self, 'blocked_tasks', {}).get(account.name, ())):
+                if self._stage_blocked(account.name, 'ranking'):
                     self.note_skipped(account, 'ranking')
                     continue
                 candidates.append(account)
@@ -1052,8 +1054,7 @@ class MultiSoloRunner:
                     persist_progress = True
                     try:
                         s.switch_account_for_combat(account, 'ranking', running=running)
-                        record.update(status='running', last_error='')
-                        runner.save()
+                        save_fields(runner, record, status='running', last_error='')
                         result = runner.ranking()
                         if result in ('yield_after_end', 'yield_waiting_result'):
                             if result == 'yield_after_end':
@@ -1089,9 +1090,8 @@ class MultiSoloRunner:
                             if record.get('zero_verified') is not True or record.get('remaining') != 0:
                                 raise hs.PendingError('排位未正向确认剩余次数归零，不能标记完成')
                             record.pop('ranking_interleave_wait_checks', None)
-                            record.update(status='done', task_completed=True, home_returned=True,
-                                          finished_at=hs.now_iso(), last_error='')
-                            runner.save()
+                            save_fields(runner, record, status='done', task_completed=True, home_returned=True,
+                                        finished_at=hs.now_iso(), last_error='')
                             pending.pop(account.name, None)
                             self.deferred.pop(account.name, None)
                             self.deferred_at.pop(account.name, None)
@@ -1103,16 +1103,14 @@ class MultiSoloRunner:
                         pending.pop(account.name, None)
                         progressed = True
                     except hs.BattleStalled as exc:
-                        record.update(status='pending',task_completed=False,home_returned=False,
-                                      last_error=str(exc))
-                        runner.save()
+                        save_fields(runner, record, status='pending', task_completed=False, home_returned=False,
+                                    last_error=str(exc))
                         self.skip_stalled(account, 'ranking', exc)
                         pending.pop(account.name, None)
                         progressed = True
                     except (hs.PendingError, hs.SafetyError) as exc:
-                        record.update(status='pending', task_completed=False, home_returned=False,
-                                      last_error=str(exc))
-                        runner.save()
+                        save_fields(runner, record, status='pending', task_completed=False, home_returned=False,
+                                    last_error=str(exc))
                         frame = s.capture()
                         mapping = s._saved_tab_mapping()
                         custody = (getattr(s, 'active', None) == account
@@ -1142,188 +1140,127 @@ class MultiSoloRunner:
                        seconds=round(time.monotonic() - started_at, 3),
                        accounts=[account.name for account in candidates])
             return True
-        finally:
-            s.accounts = original_accounts
-            s.navigator = original_navigator
-            s._task_observation = original_observation
 
     def _run_arena_stage(self):
         """Start arena battles across eligible accounts first, then poll them cooperatively."""
         s = self.scheduler
-        original_accounts = s.accounts
-        original_eligible = getattr(s, 'arena_eligible_accounts', None)
-        original_mode = getattr(s, 'arena_target_mode', None)
-        original_target = getattr(s, 'arena_victory_target', None)
-        original_limit = getattr(s, 'arena_attempt_limit', None)
         candidates = []
         runners = {}
         started_at = time.monotonic()
         try:
-            for configured in tuple(original_accounts):
-                account = s.by_name.get(configured.name, configured)
-                context = getattr(self,'run_context',None)
-                binding = getattr(context,'binding',None)
-                if isinstance(binding,dict) and binding.get('resumed_original_binding'):
-                    old = self.runner_for(account).record('arena')
-                    request = s.state.global_state.get('arena_requests',{}).get(account.name,{})
-                    same_goal = (isinstance(request,dict) and request.get('status')=='done'
-                                 and request.get('target_mode','wins')==self.arena_target_mode
-                                 and (self.arena_target_mode=='tickets' or request.get('requested_wins')==self.arena_wins))
-                    if (same_goal and old.get('status')=='done' and old.get('task_completed')
-                            and old.get('home_returned') and s._account_module_complete(account,'arena')):
-                        self.arena_rewards_audited.add(account.name)
-                if account.name in getattr(self, 'arena_rewards_audited', set()):
-                    self.event('multi_solo_task_skip_done', account, task='arena',
-                               detail='本轮已核实战令归零和奖励领取，不重复开启')
-                    continue
-                if (account.name not in self.startup_returned
-                        or account.name in self.manual_deferred
-                        or account.name in self.deferred
-                        or account.name in self.excluded
-                        or account.name in self.disconnected):
-                    self.note_skipped(account, 'arena')
-                    runner = self.runner_for(account)
-                    record = runner.record('arena')
-                    if record.get('status') == 'running':
-                        record.update(status='pending', task_completed=False, home_returned=False,
-                                      last_error='账号本轮暂缓，未执行竞技场')
-                        runner.save()
-                    continue
-                if self.check_combat_account(account,'arena'):
-                    runner = self.runner_for(account)
-                    runners[account.name] = runner
-                    record = runner.record('arena')
-                    request = s.state.global_state.get('arena_requests', {}).get(account.name, {})
-                    same_target = (isinstance(request, dict) and request.get('status') == 'done'
-                                   and request.get('target_mode', 'wins') == self.arena_target_mode
-                                   and (self.arena_target_mode == 'tickets'
-                                        or request.get('requested_wins') == self.arena_wins))
-                    if record.get('task_completed') and same_target:
-                        runner.current = 'arena'
-                        s.recheck_arena_rewards(account)
-                        frame = s.capture()
-                        if not (s._arena_daily_rewards_complete(account) and s.main_ready(frame)
-                                and s.template('leaf_village_name_current.bmp', (1690,110,1920,148), frame,
-                                               threshold=.92)[0]):
-                            raise hs.PendingError('已完成竞技场请求的奖励或回村复查尚未核实；禁止重建目标')
-                        if not hasattr(self, 'arena_rewards_audited'):
-                            self.arena_rewards_audited = set()
-                        self.arena_rewards_audited.add(account.name)
-                        record.update(status='done', home_returned=True, followup_check_due=False, last_error='')
-                        runner.save()
+            with _stage_settings(s, 'arena_eligible_accounts', 'arena_target_mode',
+                                     'arena_victory_target', 'arena_attempt_limit'):
+                for configured in tuple(s.accounts):
+                    account = s.by_name.get(configured.name, configured)
+                    context = getattr(self,'run_context',None)
+                    binding = getattr(context,'binding',None)
+                    if isinstance(binding,dict) and binding.get('resumed_original_binding'):
+                        old = self.runner_for(account).record('arena')
+                        same_goal = self._same_arena_goal(account.name)
+                        if (same_goal and old.get('status')=='done' and old.get('task_completed')
+                                and old.get('home_returned') and s._account_module_complete(account,'arena')):
+                            self.arena_rewards_audited.add(account.name)
+                    if account.name in getattr(self, 'arena_rewards_audited', set()):
                         self.event('multi_solo_task_skip_done', account, task='arena',
-                                   detail='持久完成请求已复查奖励及回村，不追加目标')
+                                   detail='本轮已核实战令归零和奖励领取，不重复开启')
                         continue
-                    candidates.append(account)
-                else:
-                    self.note_skipped(account, 'arena')
-                    runner = self.runner_for(account)
+                    if self._stage_blocked(account.name, 'arena'):
+                        self._skip_arena(account, '账号本轮暂缓，未执行竞技场')
+                        continue
+                    if self.check_combat_account(account,'arena'):
+                        runner = self.runner_for(account)
+                        runners[account.name] = runner
+                        record = runner.record('arena')
+                        same_target = self._same_arena_goal(account.name)
+                        if record.get('task_completed') and same_target:
+                            runner.current = 'arena'
+                            s.recheck_arena_rewards(account)
+                            frame = s.capture()
+                            if not (s._arena_daily_rewards_complete(account) and s.main_ready(frame)
+                                    and s.template('leaf_village_name_current.bmp', (1690,110,1920,148), frame,
+                                                   threshold=.92)[0]):
+                                raise hs.PendingError('已完成竞技场请求的奖励或回村复查尚未核实；禁止重建目标')
+                            if not hasattr(self, 'arena_rewards_audited'):
+                                self.arena_rewards_audited = set()
+                            self.arena_rewards_audited.add(account.name)
+                            record.update(status='done', home_returned=True, followup_check_due=False, last_error='')
+                            runner.save()
+                            self.event('multi_solo_task_skip_done', account, task='arena',
+                                       detail='持久完成请求已复查奖励及回村，不追加目标')
+                            continue
+                        candidates.append(account)
+                    else:
+                        self._skip_arena(account, '账号身份或在线状态未确认，本轮暂缓竞技场')
+                if not candidates:
+                    self.event('multi_solo_arena_no_eligible_accounts',
+                               detail='没有通过身份与在线检查的竞技场账号')
+                    return
+
+                s.accounts = candidates
+                s.arena_target_mode = self.arena_target_mode
+                s.arena_victory_target = self.arena_wins
+                requests = []
+                for account in candidates:
+                    runner = runners[account.name]
+                    runner.current = 'arena'
                     record = runner.record('arena')
-                    if record.get('status') == 'running':
-                        record.update(status='pending', task_completed=False, home_returned=False,
-                                      last_error='账号身份或在线状态未确认，本轮暂缓竞技场')
-                        runner.save()
-            if not candidates:
-                self.event('multi_solo_arena_no_eligible_accounts',
-                           detail='没有通过身份与在线检查的竞技场账号')
-                return
-
-            s.accounts = candidates
-            s.arena_target_mode = self.arena_target_mode
-            s.arena_victory_target = self.arena_wins
-            requests = []
-            for account in candidates:
-                runner = runners[account.name]
-                runner.current = 'arena'
-                record = runner.record('arena')
-                record.update(status='running', task_completed=False, home_returned=False,
-                              followup_check_due=False, last_error='')
-                runner.save()
-                s.prepare_additional_arena_request(
-                    account, self.arena_wins, target_mode=self.arena_target_mode)
-                request = s.state.global_state.get('arena_requests', {}).get(account.name, {})
-                if isinstance(request, dict):
-                    requests.append(request)
-                self.event('multi_solo_task_started', account, task='arena',
-                           target_mode=self.arena_target_mode,
-                           requested_wins=self.arena_wins,
-                           detail=(('先逐号发起战斗，按实际战令归零结束'
-                                    if self.arena_target_mode == 'tickets'
-                                    else f'先逐号发起战斗，每号目标新增{self.arena_wins}胜')
-                                   if getattr(s, 'arena_calendar_policy_enabled', False) else
-                                   '先逐号发起战斗，每账号每轮最多3场，战令目标未完成下次继续'
-                                   if self.arena_target_mode == 'tickets'
-                                   else f'每号目标新增{self.arena_wins}胜，本轮最多3场，未完成下次继续'))
-            if requests:
-                s.arena_attempt_limit = max(
-                    int(item.get('attempt_limit', hs.ARENA_MAX_ATTEMPTS))
-                    for item in requests if isinstance(item, dict))
-            pending_detail = ''
-            try:
-                s.run_combat_interleaved('arena')
-            except hs.PendingError as exc:
-                # A single unresolved slot must not stop polling/starting the
-                # other accounts. The scheduler has already quarantined unsafe
-                # slots and preserved their action ledgers.
-                pending_detail = str(exc)
-                self.event('multi_solo_arena_stage_pending', detail=pending_detail)
-
-            if not hasattr(self, 'arena_rewards_audited'):
-                self.arena_rewards_audited = set()
-            for account in candidates:
-                runner = runners[account.name]
-                record = runner.record('arena')
-                complete = s._account_module_complete(account, 'arena')
-                if complete:
-                    record.update(status='done', task_completed=True, home_returned=True,
-                                  followup_check_due=False, finished_at=hs.now_iso(), last_error='',
-                                  arena_requested_wins=self.arena_wins,
-                                  arena_target_mode=self.arena_target_mode)
-                    self.arena_rewards_audited.add(account.name)
-                    runner.save()
-                    self.event('multi_solo_task_complete', account, task='arena',
-                               task_completed=True, home_returned=True,
-                               target_mode=self.arena_target_mode,
-                               completed=s._arena_victory_count(account))
-                else:
-                    module = getattr(s.state,'accounts',{}).get(account.name, {}).get('modules', {}).get('arena', {})
-                    detail = (module.get('detail') if isinstance(module,dict) and module.get('status')=='pending' else '')
-                    detail = detail or pending_detail or '竞技场目标、战令归零或奖励领取尚未全部核实'
+                    save_fields(runner, record, status='running', task_completed=False, home_returned=False,
+                                followup_check_due=False, last_error='')
+                    s.prepare_additional_arena_request(
+                        account, self.arena_wins, target_mode=self.arena_target_mode)
                     request = s.state.global_state.get('arena_requests', {}).get(account.name, {})
-                    limited = isinstance(request, dict) and request.get('status') in ('limited','quota_exhausted')
-                    record.update(status='pending', task_completed=False,
-                                  home_returned=limited and request.get('home_returned') is True,
-                                  followup_check_due=False, last_error=detail,
-                                  arena_requested_wins=self.arena_wins,
-                                  arena_target_mode=self.arena_target_mode)
-                    from hyol_arena_outcome import exhausted_record
-                    known=exhausted_record(s,account)
-                    if known:record.update(known)
-                    runner.save()
-                    self.event('multi_solo_task_pending', account, task='arena', detail=detail,
-                               target_mode=self.arena_target_mode)
+                    if isinstance(request, dict):
+                        requests.append(request)
+                    self.event('multi_solo_task_started', account, task='arena',
+                               target_mode=self.arena_target_mode,
+                               requested_wins=self.arena_wins,
+                               detail=(('先逐号发起战斗，按实际战令归零结束'
+                                        if self.arena_target_mode == 'tickets'
+                                        else f'先逐号发起战斗，每号目标新增{self.arena_wins}胜')
+                                       if getattr(s, 'arena_calendar_policy_enabled', False) else
+                                       '先逐号发起战斗，每账号每轮最多3场，战令目标未完成下次继续'
+                                       if self.arena_target_mode == 'tickets'
+                                       else f'每号目标新增{self.arena_wins}胜，本轮最多3场，未完成下次继续'))
+                if requests:
+                    s.arena_attempt_limit = max(
+                        int(item.get('attempt_limit', hs.ARENA_MAX_ATTEMPTS))
+                        for item in requests if isinstance(item, dict))
+                pending_detail = self._run_combat_stage('arena')
+
+                if not hasattr(self, 'arena_rewards_audited'):
+                    self.arena_rewards_audited = set()
+                for account in candidates:
+                    runner = runners[account.name]
+                    record = runner.record('arena')
+                    complete = s._account_module_complete(account, 'arena')
+                    if complete:
+                        record.update(status='done', task_completed=True, home_returned=True,
+                                      followup_check_due=False, finished_at=hs.now_iso(), last_error='',
+                                      arena_requested_wins=self.arena_wins,
+                                      arena_target_mode=self.arena_target_mode)
+                        self.arena_rewards_audited.add(account.name)
+                        runner.save()
+                        self.event('multi_solo_task_complete', account, task='arena',
+                                   task_completed=True, home_returned=True,
+                                   target_mode=self.arena_target_mode,
+                                   completed=s._arena_victory_count(account))
+                    else:
+                        detail = self._pending_reason(account.name, 'arena', pending_detail,
+                                                      '竞技场目标、战令归零或奖励领取尚未全部核实')
+                        request = s.state.global_state.get('arena_requests', {}).get(account.name, {})
+                        limited = isinstance(request, dict) and request.get('status') in ('limited','quota_exhausted')
+                        record.update(status='pending', task_completed=False,
+                                      home_returned=limited and request.get('home_returned') is True,
+                                      followup_check_due=False, last_error=detail,
+                                      arena_requested_wins=self.arena_wins,
+                                      arena_target_mode=self.arena_target_mode)
+                        from hyol_arena_outcome import exhausted_record
+                        known=exhausted_record(s,account)
+                        if known:record.update(known)
+                        runner.save()
+                        self.event('multi_solo_task_pending', account, task='arena', detail=detail,
+                                   target_mode=self.arena_target_mode)
         finally:
-            s.accounts = original_accounts
-            if original_eligible is None:
-                if hasattr(s, 'arena_eligible_accounts'):
-                    delattr(s, 'arena_eligible_accounts')
-            else:
-                s.arena_eligible_accounts = original_eligible
-            if original_mode is None:
-                if hasattr(s, 'arena_target_mode'):
-                    delattr(s, 'arena_target_mode')
-            else:
-                s.arena_target_mode = original_mode
-            if original_target is None:
-                if hasattr(s, 'arena_victory_target'):
-                    delattr(s, 'arena_victory_target')
-            else:
-                s.arena_victory_target = original_target
-            if original_limit is None:
-                if hasattr(s, 'arena_attempt_limit'):
-                    delattr(s, 'arena_attempt_limit')
-            else:
-                s.arena_attempt_limit = original_limit
             self.event('multi_solo_arena_stage_elapsed',
                        seconds=round(time.monotonic() - started_at, 3),
                        target_mode=self.arena_target_mode,
@@ -1365,18 +1302,15 @@ class MultiSoloRunner:
                 self.event('multi_solo_survival_original_battle_resumed', account,
                            detail='先核对原战斗和结果，不重新打开活动或切换阵容')
                 s.run_combat_interleaved('survival')
-                if not s._account_module_complete(account, 'survival'):
-                    raise hs.PendingError('原生存战斗、积分或领奖仍未核实，保留补跑断点')
+                require_verified(s._account_module_complete(account, 'survival'), '原生存战斗、积分或领奖仍未核实，保留补跑断点')
                 if not s.main_ready(s.capture()):
                     runner.return_to_main()
-                if not s.main_ready(s.capture()):
-                    raise hs.PendingError('原生存战斗对账后未确认回村')
+                require_verified(s.main_ready(s.capture()), '原生存战斗对账后未确认回村')
                 runner.survival_inline_complete = True
                 from hyol_task_progress import survival_execution_counts
-                rec.update(status='done', home_returned=True, followup_check_due=False,
-                           task_completed=True, finished_at=hs.now_iso(), last_error='',
-                           **survival_execution_counts(s.state.accounts.get(account.name, {})))
-                runner.save()
+                save_fields(runner, rec, status='done', home_returned=True, followup_check_due=False,
+                            task_completed=True, finished_at=hs.now_iso(), last_error='',
+                            **survival_execution_counts(s.state.accounts.get(account.name, {})))
                 self.event('multi_solo_survival_second_run_complete', account)
                 return
             if not runner.formation_checked:
@@ -1398,8 +1332,7 @@ class MultiSoloRunner:
                 if time.monotonic() >= score_deadline:
                     break
                 s.wait_interruptible(.4)
-            if not runner.visible("survival_anchor.bmp", page, frame):
-                raise hs.PendingError("生存补跑页面未确认")
+            require_verified(runner.visible("survival_anchor.bmp", page, frame), "生存补跑页面未确认")
             if s.reconcile_survival_partial_reset(account, frame) is True:
                 self._queue_survival_second_run(account, '原重置剩余次数1→0及部分积分已核实；不推断战斗次数')
             if runner.visible("survival_score_0.bmp", score, frame):
@@ -1460,16 +1393,13 @@ class MultiSoloRunner:
             runner.save()
             self.event("multi_solo_survival_second_run_complete", account)
         except hs.AccountOffline as exc:
-            rec.update(status='pending', last_error=str(exc))
-            runner.save()
+            save_fields(runner, rec, status='pending', last_error=str(exc))
             self.skip_disconnected(account, 'survival')
         except hs.BattleStalled as exc:
-            rec.update(status='pending', last_error=str(exc))
-            runner.save()
+            save_fields(runner, rec, status='pending', last_error=str(exc))
             self.skip_stalled(account, 'survival', exc)
         except (hs.PendingError, hs.SafetyError) as exc:
-            rec.update(status="pending", last_error=str(exc))
-            runner.save()
+            save_fields(runner, rec, status="pending", last_error=str(exc))
             self.event("multi_solo_survival_followup_pending", account, detail=str(exc))
             if s.active == account and not s.ensure_account_main_before_release(account, "survival"):
                 raise hs.LeaseBlocked(f"{account.name}生存补跑未安全回村") from exc
@@ -1638,13 +1568,11 @@ class MultiSoloRunner:
                 self.skip_disconnected(exc.account, 'managed')
             except hs.BattleStalled as exc:
                 rec = runner.record('managed')
-                rec.update(status='pending', last_error=str(exc))
-                runner.save()
+                save_fields(runner, rec, status='pending', last_error=str(exc))
                 self.skip_stalled(account, 'managed', exc)
             except (hs.PendingError, hs.SafetyError) as exc:
                 rec = runner.record('managed')
-                rec.update(status='pending', last_error=str(exc))
-                runner.save()
+                save_fields(runner, rec, status='pending', last_error=str(exc))
                 self.event('multi_solo_managed_pending', account, detail=str(exc))
                 if s.active == account and not s.ensure_account_main_before_release(account, 'managed'):
                     raise hs.LeaseBlocked(f'{account.name}托管状态未核实，不能切换下一账号') from exc
@@ -1655,14 +1583,38 @@ class MultiSoloRunner:
             self.save_progress('managed')
         return True
 
+    def _run_individual_stage(self, task):
+        s = self.scheduler
+        for configured in tuple(s.accounts):
+            s.check_stop()
+            account = s.by_name[configured.name]
+            if account.name not in self.startup_returned:
+                self.note_skipped(account, task)
+                continue
+            if account.name in getattr(self, 'manual_deferred', set()):
+                self.note_skipped(account, task)
+                continue
+            if account.name in self.deferred:
+                self.probe_deferred(account)
+                self.note_skipped(account, task)
+                continue
+            previous = self.runner_for(account).record(task)
+            if (previous.get('status') == 'done' and previous.get('task_completed')
+                    and previous.get('home_returned') and not previous.get('followup_check_due')):
+                self.event('multi_solo_task_skip_done', account, task=task)
+                continue
+            if self.check_account(account):
+                self._run_task(self.runner_for(account), task)
+            else:
+                self.note_skipped(account, task)
+
     def run(self, *, manage_lease=True, before_prepare=None):
         if not self.tasks:
             self.event('weekend_calendar_skip', detail='无可执行任务；未识别游戏窗口')
             return 2
         s = self.scheduler
         lease = hs.ForegroundRuntimeLease()
-        if manage_lease and not lease.acquire():
-            raise hs.PendingError("已有脚本占用游戏窗口")
+        pending_if(manage_lease and not lease.acquire(), "已有脚本占用游戏窗口")
         outcome = 'interrupted'
         from hyol_performance import PerformanceMeter
         meter = None
@@ -1720,86 +1672,27 @@ class MultiSoloRunner:
                 stage_started = time.monotonic()
                 s._performance_task = task
                 self.event("multi_solo_stage_started", task=task)
-                if task == 'training_record' and getattr(s, 'training_cooperative_enabled', False):
-                    from hyol_training_coordinator import run_multi
+                if task in ('escort', 'treasure') or (task == 'training_record'
+                        and getattr(s, 'training_cooperative_enabled', False)):
+                    if task == 'training_record':
+                        from hyol_training_coordinator import run_multi
+                    elif task == 'escort':
+                        from hyol_escort import run_multi
+                    else:
+                        from hyol_treasure import run_multi
                     run_multi(self)
-                    self.save_progress('training_record')
-                    self.event('multi_solo_stage_finished', task=task,
-                               seconds=round(time.monotonic()-stage_started,3))
-                    continue
-                if task == 'escort':
-                    from hyol_escort import run_multi
-                    run_multi(self)
-                    self.save_progress('escort')
-                    self.event('multi_solo_stage_finished',task=task,
-                               seconds=round(time.monotonic()-stage_started,3))
-                    continue
-                if task == 'treasure':
-                    from hyol_treasure import run_multi
-                    run_multi(self)
-                    self.save_progress('treasure')
-                    self.event('multi_solo_stage_finished', task=task,
-                               seconds=round(time.monotonic()-stage_started, 3))
+                    self.save_progress(task)
+                    self.event('multi_solo_stage_finished', task=task, seconds=round(time.monotonic()-stage_started, 3))
                     continue
                 if task == 'arena':
                     self._run_arena_stage()
-                    self.event('multi_solo_stage_finished', task=task,
-                               excluded=sorted(self.excluded), disconnected=sorted(self.disconnected),
-                               seconds=round(time.monotonic() - stage_started, 3))
-                    self.save_progress(task)
-                    continue
-                if task == 'survival':
-                    if not self._run_survival_stage():
+                elif task in ('survival', 'ranking'):
+                    run_stage = self._run_survival_stage if task == 'survival' else self._run_ranking_stage
+                    if not run_stage():
                         self.save_progress('paused')
                         return 2
-                    self.event('multi_solo_stage_finished', task=task,
-                               excluded=sorted(self.excluded), disconnected=sorted(self.disconnected),
-                               seconds=round(time.monotonic() - stage_started, 3))
-                    self.save_progress(task)
-                    continue
-                if task == 'ranking':
-                    if not self._run_ranking_stage():
-                        self.save_progress('paused')
-                        return 2
-                    self.event('multi_solo_stage_finished', task=task,
-                               excluded=sorted(self.excluded), disconnected=sorted(self.disconnected),
-                               seconds=round(time.monotonic() - stage_started, 3))
-                    self.save_progress(task)
-                    continue
-                for configured in tuple(s.accounts):
-                    s.check_stop()
-                    account = s.by_name[configured.name]
-                    if account.name not in self.startup_returned:
-                        self.note_skipped(account, task)
-                        continue
-                    if account.name in getattr(self, 'manual_deferred', set()):
-                        self.note_skipped(account, task)
-                        continue
-                    if account.name in self.deferred:
-                        self.probe_deferred(account)
-                        self.note_skipped(account, task)
-                        continue
-                    previous = self.runner_for(account).record(task)
-                    if (task == 'arena' and previous.get('status') == 'done'
-                            and (previous.get('arena_requested_wins', 5) != self.arena_wins
-                                 or previous.get('arena_target_mode', 'wins') != self.arena_target_mode)):
-                        prior_request = s.state.global_state.get('arena_requests', {}).get(account.name)
-                        if isinstance(prior_request, dict) and prior_request.get('status') != 'done':
-                            prior_request.update(status='done', completed_at=previous.get('finished_at'))
-                            s.state.save_global()
-                        previous.update(status='new', task_completed=False, home_returned=False)
-                        self.runner_for(account).save()
-                        self.event('multi_solo_arena_new_request', account,
-                                   requested_wins=self.arena_wins)
-                    if (previous.get('status') == 'done' and previous.get('task_completed')
-                            and previous.get('home_returned') and not previous.get('followup_check_due')
-                            and (task != 'arena' or account.name in getattr(self,'arena_rewards_audited',set()))):
-                        self.event('multi_solo_task_skip_done', account, task=task)
-                        continue
-                    if self.check_account(account):
-                        self._run_task(self.runner_for(account), task)
-                    else:
-                        self.note_skipped(account, task)
+                else:
+                    self._run_individual_stage(task)
                 self.event("multi_solo_stage_finished", task=task,
                            excluded=sorted(self.excluded), disconnected=sorted(self.disconnected),
                            seconds=round(time.monotonic() - stage_started, 3))

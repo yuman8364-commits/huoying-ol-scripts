@@ -12,8 +12,9 @@ from copy import deepcopy
 from datetime import datetime, timezone, timedelta
 from itertools import permutations
 
+from hyol_errors import pending_if, require_verified
 import hyol_scheduler as hs
-from hyol_checkpoints import decode_mask, encode_mask, read_checkpoint
+from hyol_checkpoints import decode_mask, encode_mask, read_checkpoint, save_fields
 from hyol_daily_tasks import DailyRunner, DEFAULT_SOLO_OPTIONS, SOLO_OPTIONS, LABELS, PAGE_ANCHORS, PAGE_ROIS, DAILY_ROI, ROW_ROI, WANTED_SELECTED_ROI, GROUP_RETURN_ROI, calendar_task_plan
 from hyol_multi_solo import MultiSoloRunner
 from hyol_multi_solo import tab_close_positions, active_tab_centers
@@ -181,19 +182,16 @@ def detect_leaders(*, event_sink=None, stop_event=None):
     s = PipelineScheduler(event_sink)
     s.no_content_clicks = True
     lease = hs.ForegroundRuntimeLease()
-    if not lease.acquire():
-        raise hs.PendingError('已有脚本占用游戏窗口，队长识别不争用控制权')
+    require_verified(lease.acquire(), '已有脚本占用游戏窗口，队长识别不争用控制权')
     result = dict(leaders=[],skipped=[],evidence={},portrait_scores={},content_clicks=0)
     try:
         s.start_f12_monitor()
         s.bind_window(wait=True,timeout_seconds=15)
         first = tab_close_positions(s.capture())
         s.wait_interruptible(.3)
-        if first != tab_close_positions(s.capture()):
-            raise hs.PendingError('标签位置发生变化，队长识别保持待处理')
+        pending_if(first != tab_close_positions(s.capture()), '标签位置发生变化，队长识别保持待处理')
         centers = active_tab_centers(first)
-        if not 1 <= len(centers) <= 6:
-            raise hs.PendingError('队长识别支持1～6个稳定游戏标签')
+        require_verified(1 <= len(centers) <= 6, '队长识别支持1～6个稳定游戏标签')
         s.accounts = [hs.Account(index,f'当前窗口标签{index}',center) for index,center in enumerate(centers,1)]
         s.by_name = {a.name:a for a in s.accounts}
         s.config['TabXs'] = ','.join(map(str,centers))
@@ -209,8 +207,7 @@ def detect_leaders(*, event_sink=None, stop_event=None):
                 for sample in range(3):
                     if stop_event is not None and stop_event.is_set():
                         raise KeyboardInterrupt('用户停止队长识别')
-                    if s._generic_active_tab_x(frame) != account.tab_x:
-                        raise hs.PendingError('队长识别时标签变化，原选择保留')
+                    pending_if(s._generic_active_tab_x(frame) != account.tab_x, '队长识别时标签变化，原选择保留')
                     observations.append(portrait_leader_present(s,frame))
                     scores.append(portrait_leader_score(s,frame))
                     if sample < 2:
@@ -379,8 +376,7 @@ class PipelineScheduler(SixTabScheduler):
             samples.append(self._read_team_reward_remaining(leader, spec, frame))
             if sample < 2:
                 self.wait_interruptible(.2)
-        if samples != [0,0,0]:
-            raise hs.PendingError('强者队长奖励次数未连续三帧确认归零，保留队伍')
+        pending_if(samples != [0,0,0], '强者队长奖励次数未连续三帧确认归零，保留队伍')
         evidence = str(self.save_raw_evidence(frame, leader, 'pipeline_strong_captain_zero', 'verified'))
         self.state.global_state.setdefault('generic_strong_counts', {})[str(team.index)] = dict(
             captain=self.state.aliases.get(leader.name,leader.name), captain_remaining=0,
@@ -423,8 +419,7 @@ class PipelineScheduler(SixTabScheduler):
                 if rec and rec.get('captain_lobby_identity'):
                     from hyol_bond_goals import lobby_identity, lobby_identity_matches
                     if lobby_identity(frame,self.templates) is not None and not lobby_identity_matches(rec,frame,self.templates):
-                        if time.monotonic()>=deadline:
-                            raise hs.PendingError('切标签后队长羁绊队名尚未显示，未采用上一队画面')
+                        pending_if(time.monotonic()>=deadline, '切标签后队长羁绊队名尚未显示，未采用上一队画面')
                         self.wait_interruptible(.2)
                         continue
                 return self.clear_pipeline_interference(self.by_name[account.name], frame)
@@ -465,8 +460,7 @@ class PipelineScheduler(SixTabScheduler):
                                        [room[0],'team_dissolve_button.bmp','team_create_button.bmp'],
                                        threshold=.98,anchor_threshold=.98):
                 raise hs.PendingError('残留队伍房间关闭前变化')
-            if not self.wait_absent(*room,5,threshold=.98):
-                raise hs.PendingError('残留队伍房间原关闭尚未确认')
+            require_verified(self.wait_absent(*room,5,threshold=.98), '残留队伍房间原关闭尚未确认')
             frame = self.capture()
             evidence = str(self.save_raw_evidence(frame,account,'pipeline_residual_team_room','verified'))
             self.event('pipeline_interference_closed',account,before_evidence=before,evidence=evidence,
@@ -491,8 +485,7 @@ class PipelineScheduler(SixTabScheduler):
                                    'pipeline_interference_spirit_reward_close', [anchor],
                                    threshold=.98, anchor_threshold=.98):
             raise hs.PendingError('已识别干扰弹窗关闭前变化')
-        if not self.wait_absent(anchor, anchor_roi, 5, threshold=.98):
-            raise hs.PendingError('干扰弹窗原关闭已发送，不重复点击')
+        require_verified(self.wait_absent(anchor, anchor_roi, 5, threshold=.98), '干扰弹窗原关闭已发送，不重复点击')
         frame = self.capture()
         evidence = str(self.save_raw_evidence(frame, account, 'pipeline_interference', 'verified'))
         self.event('pipeline_interference_closed', account, before_evidence=before,
@@ -532,12 +525,10 @@ class LeaderActivityRunner(DailyRunner):
         if rec.get('counter_scope') == 'daily_and_friendship':
             return
         label = self.action(f'group_{rec["completed"]+1}_select')
-        if self.scheduler.state.action_status(self.account.name,label) != 'done':
-            raise hs.PendingError('原副本选择未核实，不能补记友情奖励次数')
+        pending_if(self.scheduler.state.action_status(self.account.name,label) != 'done', '原副本选择未核实，不能补记友情奖励次数')
         directory = hs.LOGS/'scheduler_evidence'/self.scheduler.state.day/hs.slug(self.account.name)
         candidates = list(directory.glob('*_before_'+label+'.jpg'))
-        if not candidates:
-            raise hs.PendingError('原场次缺少友情次数的开战前实拍，保留原场次')
+        require_verified(candidates, '原场次缺少友情次数的开战前实拍，保留原场次')
         counts = set()
         for path in candidates:
             with Image.open(path) as image:
@@ -546,14 +537,11 @@ class LeaderActivityRunner(DailyRunner):
                     and not self.archived_click_owner(path,label)):
                 raise hs.PendingError('原副本开战前实拍身份未确认')
             counts.add(self.group_rewards(frame))
-        if len(counts) != 1:
-            raise hs.PendingError('原副本开战前奖励次数实拍存在冲突')
+        pending_if(len(counts) != 1, '原副本开战前奖励次数实拍存在冲突')
         daily,friend = counts.pop()
-        if daily != rec.get('reward_before'):
-            raise hs.PendingError('原日常次数与开战前实拍不一致')
-        rec.update(daily_before=daily,friend_before=friend,reward_before=daily+friend,
-                   counter_scope='daily_and_friendship',counter_before_evidence=[str(p) for p in candidates])
-        self.save()
+        pending_if(daily != rec.get('reward_before'), '原日常次数与开战前实拍不一致')
+        save_fields(self, rec, daily_before=daily, friend_before=friend, reward_before=daily+friend,
+                    counter_scope='daily_and_friendship', counter_before_evidence=[str(p) for p in candidates])
         self.event('pipeline_group_counter_recovered',daily=daily,friendship=friend,
                    detail='按原场次开战前实拍补齐友情次数，未重新入场')
 
@@ -611,8 +599,7 @@ class LeaderActivityRunner(DailyRunner):
                     if self.samples['wanted_unsent_ready']>=3:
                         rec.setdefault('unsent_intents',[]).append(deepcopy(intent))
                         rec.pop('intent')
-                        rec.update(phase='ready',last_progress=time.time())
-                        self.save()
+                        save_fields(self, rec, phase='ready', last_progress=time.time())
                         self.event('pipeline_unsent_wanted_reconciled',battle_credit=False,task_credit=False,
                                    detail='原自动完成已证明未发送；实名活动页与按钮三帧核实，保留原意图历史')
                     return True
@@ -639,22 +626,19 @@ class LeaderActivityRunner(DailyRunner):
             return True
         self.scheduler.commit_action(self.account, action, '原匹配按钮已确认消失')
         rec.pop('intent')
-        rec.update(phase='running', last_progress=time.time())
-        self.save()
+        save_fields(self, rec, phase='running', last_progress=time.time())
         return True
 
     def send_once(self, rec, asset, roi, dx, dy, label):
         # Save intent before sending. A restart observes it, never sends it again.
-        rec['intent'] = dict(asset=asset, roi=list(roi), label=label, deadline=time.time()+12)
-        self.save()
+        save_fields(self, rec, intent=dict(asset=asset, roi=list(roi), label=label, deadline=time.time()+12))
         before=getattr(self.scheduler,'content_click_count',None)
         try:
             self.send(asset, roi, dx, dy, label)
         except (hs.SafetyError,hs.PendingError) as exc:
             if (type(before) is int and self.scheduler.content_click_count==before
                     and self.scheduler.state.action_status(self.account.name,self.action(label))=='new'):
-                rec['intent'].update(dispatch='not_sent',dispatch_error=str(exc))
-                self.save()
+                save_fields(self, rec['intent'], dispatch='not_sent', dispatch_error=str(exc))
             raise
 
     def cancel_rejected_group_entry(self, rec, frame):
@@ -675,8 +659,7 @@ class LeaderActivityRunner(DailyRunner):
                    threshold=.98,anchor_threshold=.95)
         if not self.scheduler.wait_absent('group_solo_warning_current.bmp',(760,480,1150,540),5,threshold=.95):
             raise hs.PendingError('原入场取消已发送，尚未确认关闭，该队整体待续')
-        rec.update(phase='rejected_entry',last_progress=time.time())
-        self.save()
+        save_fields(self, rec, phase='rejected_entry', last_progress=time.time())
 
     def acknowledge_duo_warning(self, rec, frame):
         """User authorized two-person entry and the login's Don't remind box."""
@@ -684,32 +667,26 @@ class LeaderActivityRunner(DailyRunner):
         body, body_roi = 'group_solo_warning_current.bmp', (760,480,1150,540)
         box_roi = (790,575,850,630)
         label = 'group_dont_remind_label_20261030.bmp'
-        if not self.visible(label,(820,575,970,635),frame,.98):
-            raise hs.PendingError('不满三人提示的“不再提示”文字未确认')
+        require_verified(self.visible(label,(820,575,970,635),frame,.98), '不满三人提示的“不再提示”文字未确认')
         def checked(current):
             return self.visible('managed_checkbox_checked_current.bmp',box_roi,current,.96)
         if not checked(frame):
-            if not self.visible('group_login_unchecked_current.bmp',box_roi,frame,.98):
-                raise hs.PendingError('不再提示勾选状态未识别，不切换未知选项')
+            require_verified(self.visible('group_login_unchecked_current.bmp',box_roi,frame,.98), '不再提示勾选状态未识别，不切换未知选项')
             self.click('group_login_unchecked_current.bmp',box_roi,9,9,
                        f'group_{rec["completed"]+1}_dont_remind',[body,label],
                        threshold=.98,anchor_threshold=.95)
             for _ in range(3):
                 s.wait_interruptible(.2)
                 frame=s.capture()
-                if not checked(frame):
-                    raise hs.PendingError('不再提示尚未确认勾选，保留提示')
+                require_verified(checked(frame), '不再提示尚未确认勾选，保留提示')
         evidence=str(s.save_raw_evidence(frame,self.account,'pipeline_duo_dont_remind','verified'))
-        rec['dont_remind_evidence']=evidence
-        self.save()
+        save_fields(self, rec, dont_remind_evidence=evidence)
         action=self.action(f'group_{rec["completed"]+1}_duo_confirm')
-        if s.state.action_status(self.account.name,action) != 'new':
-            raise hs.PendingError('二人入场确认已有原动作，不重复确认')
+        pending_if(s.state.action_status(self.account.name,action) != 'new', '二人入场确认已有原动作，不重复确认')
         if not s.click_template(self.account,'group_duo_confirm_20261030.bmp',(810,525,960,590),50,15,
                                 action,[body,label],irreversible=True,threshold=.98,anchor_threshold=.95):
             raise hs.PendingError('不满三人的确认进入按钮未确认')
-        if not s.wait_absent(body,body_roi,8,threshold=.95):
-            raise hs.PendingError('二人入场确认尚未关闭提示，不重复点击')
+        require_verified(s.wait_absent(body,body_roi,8,threshold=.95), '二人入场确认尚未关闭提示，不重复点击')
         s.commit_action(self.account,action,'已勾选本次登录不再提示并确认二人继续；未补记战斗或奖励')
         rec.update(last_progress=time.time())
         if rec.get('intent'):
@@ -725,23 +702,20 @@ class LeaderActivityRunner(DailyRunner):
                 or not s.verify_identity(self.account,frame)[0]):
             raise hs.PendingError('原被拒入场的副本页面或实名未确认，保留原选择')
         daily,friend = self.group_rewards(frame)
-        if (daily,friend) != (rec.get('daily_before'),rec.get('friend_before')):
-            raise hs.PendingError('原被拒入场后的奖励次数变化，结果仍未决')
+        pending_if((daily,friend) != (rec.get('daily_before'),rec.get('friend_before')), '原被拒入场后的奖励次数变化，结果仍未决')
         self.samples['entry_rejection'] = self.samples.get('entry_rejection',0)+1
         if self.samples['entry_rejection'] < 3:
             return
         evidence = str(s.save_raw_evidence(frame,self.account,'pipeline_group_entry_rejected','verified'))
         selection = rejected['selection']
-        if rec.get('intent') != selection:
-            raise hs.PendingError('原被拒入场的选择凭据变化，保留原选择')
+        pending_if(rec.get('intent') != selection, '原被拒入场的选择凭据变化，保留原选择')
         s.commit_action(self.account,self.action(selection['label']),
                         '队伍未满入场已取消，三帧双奖励池未变化；没有开战或新增场次：'+evidence)
         rejected.update(evidence=evidence,daily_remaining=daily,friendship_remaining=friend,
                         outcome='rejected_without_battle',at=hs.now_iso())
         rec.setdefault('entry_rejections',[]).append(rec.pop('entry_rejection'))
         rec.pop('intent')
-        rec.update(phase='verify_members',last_progress=time.time())
-        self.save()
+        save_fields(self, rec, phase='verify_members', last_progress=time.time())
         self.event('pipeline_group_entry_reconciled',detail='原缺员入场取消，次数不变；重新核验原队伍',evidence=evidence)
 
     def scene_transition(self, frame):
@@ -761,12 +735,10 @@ class LeaderActivityRunner(DailyRunner):
                 and self.visible('daily_practice_close.bmp',(1370,200,1460,280),frame,.98))
 
     def select_daily_row(self, nav, row, label):
-        if nav.get('row_selection_count',0) >= 3:
-            raise hs.PendingError('活动行已点选三次，详情尚未确认；保留入口断点，不重复点选')
+        pending_if(nav.get('row_selection_count',0) >= 3, '活动行已点选三次，详情尚未确认；保留入口断点，不重复点选')
         self.send(row,ROW_ROI,45,15,label+'_row',irreversible=False)
         nav['row_selection_count'] = nav.get('row_selection_count',0)+1
-        nav.update(last_progress_at=time.time(),deferred_at_progress=nav.get('deferred_seconds',0))
-        self.save()
+        save_fields(self, nav, last_progress_at=time.time(), deferred_at_progress=nav.get('deferred_seconds',0))
 
     def observe_existing_wanted(self, rec, frame):
         s = self.scheduler
@@ -842,14 +814,12 @@ class LeaderActivityRunner(DailyRunner):
                     return
                 s.commit_action(self.account, action, '活动页已正向出现')
             rec.pop('navigation', None)
-            rec.update(phase='ready', last_progress=time.time())
-            self.save()
+            save_fields(self, rec, phase='ready', last_progress=time.time())
             return
         if self.reconcile_closed_entry(task,rec,frame):
             return
         deferred = max(0,nav.get('deferred_seconds',0)-nav.get('deferred_at_progress',0))
-        if time.time()-nav.get('last_progress_at',nav['started_at'])-deferred >= 60:
-            raise hs.PendingError('活动入口60秒未确认，保留原参与动作')
+        pending_if(time.time()-nav.get('last_progress_at',nav['started_at'])-deferred >= 60, '活动入口60秒未确认，保留原参与动作')
         if self.scene_transition(frame):
             self.next_poll_seconds = 6
             return  # Loading and automatic movement never authorize a page click.
@@ -857,8 +827,7 @@ class LeaderActivityRunner(DailyRunner):
             if nav.get('route_requested_at'):
                 self.next_poll_seconds = 3
                 return
-            nav.update(phase='arriving',route_requested_at=time.time())
-            self.save()
+            save_fields(self, nav, phase='arriving', route_requested_at=time.time())
             self.send('wanted_available_auto_current.bmp', (1650,450,1910,560), 108,15,
                       label+'_navigate', irreversible=False)
             return
@@ -940,29 +909,25 @@ class LeaderActivityRunner(DailyRunner):
         signature = daily_list_signature(frame)
         pending_scroll = nav.get('pending_scroll')
         if pending_scroll:
-            if signature is None:
-                raise hs.PendingError('日常列表滚动后的画面未核实')
+            pending_if(signature is None, '日常列表滚动后的画面未核实')
             if signature == pending_scroll['before']:
                 pending_scroll['unchanged'] = pending_scroll.get('unchanged', 0)+1
                 if pending_scroll['unchanged'] < 2:
                     self.save()
                     return
-                if pending_scroll['direction'] == 'down':
-                    raise hs.PendingError('日常列表已扫描至底，未找到所选活动')
+                pending_if(pending_scroll['direction'] == 'down', '日常列表已扫描至底，未找到所选活动')
                 nav['scroll_direction'] = 'down'
             else:
                 nav['scrolls'] += 1
                 nav.update(last_progress_at=time.time(), deferred_at_progress=nav.get('deferred_seconds', 0))
             nav.pop('pending_scroll')
             self.save()
-        if nav['scrolls'] >= 28 or nav.get('scroll_attempts', 0) >= 32:
-            raise hs.PendingError('日常列表未找到所选活动')
+        pending_if(nav['scrolls'] >= 28 or nav.get('scroll_attempts', 0) >= 32, '日常列表未找到所选活动')
         direction = nav.get('scroll_direction', 'up')
         arrow_roi = (1060,310,1095,350) if direction == 'up' else (1060,660,1095,720)
         arrow = f'daily_scroll_{direction}_current.bmp'
         if self.visible(arrow,arrow_roi,frame):
-            if signature is None:
-                raise hs.PendingError('日常列表画面未核实，不发送滚动')
+            pending_if(signature is None, '日常列表画面未核实，不发送滚动')
             self.send(arrow,arrow_roi,10,10,label+'_scroll',irreversible=False)
             nav['scroll_attempts'] = nav.get('scroll_attempts', 0)+1
             nav['pending_scroll'] = dict(before=signature, direction=direction, unchanged=0)
@@ -975,8 +940,7 @@ class LeaderActivityRunner(DailyRunner):
         if (rec.get('phase', 'ready') != 'ready' or rec.get('intent')
                 or s.state.action_status(self.account.name, entry) == 'pending'):
             raise hs.PendingError('副本存在原入场或战斗未决，不能按未开放跳过')
-        if not s.verify_identity(self.account, frame)[0]:
-            raise hs.PendingError('未开放副本的队长实名未确认')
+        require_verified(s.verify_identity(self.account, frame)[0], '未开放副本的队长实名未确认')
         self.samples['group_not_open'] = self.samples.get('group_not_open', 0)+1
         if self.samples['group_not_open'] < 3:
             return
@@ -988,8 +952,7 @@ class LeaderActivityRunner(DailyRunner):
         self.click('daily_practice_close.bmp', (1360,210,1470,285), 20,20,
                 'group_not_open_close', ['daily_practice_anchor.bmp','daily_practice_title_core_current.bmp'],
                 threshold=.98, anchor_threshold=.98)
-        if not s.wait_until_main(6):
-            raise hs.PendingError('未开放副本关页回村未确认，暂不进入通缉')
+        require_verified(s.wait_until_main(6), '未开放副本关页回村未确认，暂不进入通缉')
         rec.pop('navigation', None)
         rec['availability']['home_returned'] = True
         if not hasattr(self.owner, '_not_open_tasks'):
@@ -1001,8 +964,7 @@ class LeaderActivityRunner(DailyRunner):
 
     def finish_task(self, task, rec):
         s = self.scheduler
-        if task == 'group' and not group_reward_zero_confirmed(rec):
-            raise hs.PendingError('副本今日剩余奖励尚未正向确认归零，不能结束或解散；保留原场次')
+        pending_if(task == 'group' and not group_reward_zero_confirmed(rec), '副本今日剩余奖励尚未正向确认归零，不能结束或解散；保留原场次')
         if task == 'strong' and not strong_stop_confirmed(rec, self.slot.get('owner')):
             raise hs.PendingError('强者队长尚未确认体力不足或奖励归零，不能结束或解散')
         if task == 'group' and self.visible(PAGE_ANCHORS[task],PAGE_ROIS[task]):
@@ -1014,11 +976,9 @@ class LeaderActivityRunner(DailyRunner):
         from hyol_navigation import return_to_leaf
         return_to_leaf(s,self.account,allow_pending_navigation=True)
         members, evidence = self.owner.snapshot(self.account)
-        if not same_named_members(members,self.slot['members']):
-            raise hs.PendingError('结束时队伍成员改变，该队整体待续')
-        rec.update(status='done', task_completed=True, home_returned=True, phase='done',
-                   evidence=evidence, finished_at=hs.now_iso(), evidence_scope='captain')
-        self.save()
+        require_verified(same_named_members(members,self.slot['members']), '结束时队伍成员改变，该队整体待续')
+        save_fields(self, rec, status='done', task_completed=True, home_returned=True, phase='done',
+                    evidence=evidence, finished_at=hs.now_iso(), evidence_scope='captain')
 
     def finish_strong_stamina(self, rec, team, spec, first_frame):
         s = self.scheduler
@@ -1026,8 +986,7 @@ class LeaderActivityRunner(DailyRunner):
         for _ in range(2):
             s.wait_interruptible(.1)
             frames.append(s.capture())
-        if not all(s.strong_stamina_warning(frame) for frame in frames):
-            raise hs.PendingError('体力不足提示未连续三帧确认，保留强者未决动作')
+        require_verified(all(s.strong_stamina_warning(frame) for frame in frames), '体力不足提示未连续三帧确认，保留强者未决动作')
         evidence = str(s.save_raw_evidence(frames[-1], self.account, 'pipeline_strong_no_stamina', 'verified'))
         attempt = rec['completed']+1
         start = self.action(s._team_attempt_base(team, spec, attempt) + '_start')
@@ -1035,10 +994,9 @@ class LeaderActivityRunner(DailyRunner):
         # this pending start never became a battle. No battle is credited.
         if s.state.action_status(self.account.name, start) == 'pending':
             s.commit_action(self.account, start, '明确体力不足拒绝开战；battle_credit=false：' + evidence)
-        rec.update(captain=self.slot.get('owner'), stop_reason='stamina_exhausted', stamina_exhausted=True,
-                   stamina_observations=3, stamina_evidence=evidence,
-                   refused_start_resolved=True, reward_exhausted=False, phase='finishing')
-        self.save()
+        save_fields(self, rec, captain=self.slot.get('owner'), stop_reason='stamina_exhausted',
+                    stamina_exhausted=True, stamina_observations=3, stamina_evidence=evidence,
+                    refused_start_resolved=True, reward_exhausted=False, phase='finishing')
         self.finish_task('strong', rec)
         self.event('pipeline_strong_stamina_stop', task='strong_approach', evidence=evidence,
                    battle_credit=False, detail='体力不足已确认，停止强者；未将奖励次数记为0')
@@ -1055,20 +1013,17 @@ class LeaderActivityRunner(DailyRunner):
             if sample < 2:
                 s.wait_interruptible(.35)
                 frame = s.capture()
-        if rec.get('party_recheck_used') or rec.get('intent'):
-            raise hs.PendingError('强者原队伍头像栏未核实，保留原队伍和场次')
+        pending_if(rec.get('party_recheck_used') or rec.get('intent'), '强者原队伍头像栏未核实，保留原队伍和场次')
         # Map-player names can cross the party strip. Re-enrol only after
         # three fresh full-room member observations, never from failure alone.
-        rec['party_recheck_used'] = True
-        self.save()
+        save_fields(self, rec, party_recheck_used=True)
         expected = tuple(self.slot['members'])
         previous = self.slot.get('party_header')
         if not s.click_template(self.account,'team_activity_close.bmp',(1300,280,1420,390),17,17,
                                 self.action('strong_party_recheck_close'),[spec.page_anchor],
                                 threshold=.98,anchor_threshold=.98):
             raise hs.PendingError('强者核队前关闭按钮未确认')
-        if not s.wait_until_main(6):
-            raise hs.PendingError('强者核队前主界面未确认')
+        require_verified(s.wait_until_main(6), '强者核队前主界面未确认')
         members, evidence = self.owner.snapshot(self.account)
         if not same_named_members(members,expected):
             self.slot['party_header'] = previous
@@ -1084,11 +1039,9 @@ class LeaderActivityRunner(DailyRunner):
             if sample < 2:
                 s.wait_interruptible(.35)
         proof = enroll_party_header(frames,list(expected),self.slot['owner'],evidence)
-        if not proof:
-            raise hs.PendingError('强者页队员姓名仍被遮挡，未开战')
+        require_verified(proof, '强者页队员姓名仍被遮挡，未开战')
         proof['enrollment_page'] = 'strong_after_verified_room'
-        self.slot['party_header'] = proof
-        self.save()
+        save_fields(self, self.slot, party_header=proof)
         s.event('pipeline_strong_party_reverified',self.account,evidence=evidence,members=list(expected))
         return frames[-1]
 
@@ -1124,16 +1077,14 @@ class LeaderActivityRunner(DailyRunner):
                 self.samples['strong_zero'] = self.samples.get('strong_zero',0)+1
                 if self.samples['strong_zero'] >= 3:
                     evidence = str(s.save_raw_evidence(frame,self.account,'pipeline_strong_captain_zero','verified'))
-                    rec.update(captain=self.slot['owner'],captain_remaining=0,captain_observations=3,
-                               reward_exhausted=True,zero_evidence=evidence,phase='finishing')
-                    self.save()
+                    save_fields(self, rec, captain=self.slot['owner'], captain_remaining=0, captain_observations=3,
+                                reward_exhausted=True, zero_evidence=evidence, phase='finishing')
                 return
             self.samples['strong_zero'] = 0
             if battle > spec.reward_counter_max+1:  # One collaboration reward can leave the normal count unchanged.
                 raise hs.PendingError('强者已达到本轮免费场次上限，保留次数与原队伍')
-            rec.update(status='running',phase='running',reward_before=remaining,
-                       captain_remaining=remaining,last_progress=time.time())
-            self.save()
+            save_fields(self, rec, status='running', phase='running', reward_before=remaining,
+                        captain_remaining=remaining, last_progress=time.time())
             self.send_once(rec,spec.start_template,(600,500,1450,1000),55,18,base+'_start')
             return
 
@@ -1159,11 +1110,9 @@ class LeaderActivityRunner(DailyRunner):
         acknowledged = all(s.state.action_status(self.account.name,self.action(base+suffix)) == 'done'
                            for suffix in ('_result_confirm','_reward_confirm'))
         if on_page and acknowledged:
-            if not s.verify_identity(self.account,frame)[0]:
-                raise hs.PendingError('强者结算返回后的队长实名未确认')
+            require_verified(s.verify_identity(self.account,frame)[0], '强者结算返回后的队长实名未确认')
             remaining = s._read_team_reward_remaining(self.account,spec,frame)
-            if remaining not in (rec['reward_before'],rec['reward_before']-1):
-                raise hs.PendingError('强者结算后的普通奖励次数与本场不符，保留原场次')
+            pending_if(remaining not in (rec['reward_before'],rec['reward_before']-1), '强者结算后的普通奖励次数与本场不符，保留原场次')
             previous = self.samples.get('strong_settled')
             count = previous[1]+1 if previous and previous[0] == remaining else 1
             self.samples['strong_settled'] = (remaining,count)
@@ -1264,8 +1213,7 @@ class LeaderActivityRunner(DailyRunner):
                 return
             self.cancel_rejected_group_entry(rec,f)
             return
-        if self.visible('wanted_solo_warning_current.bmp',(780,500,1135,570),f,.95):
-            raise hs.PendingError('已有队伍无法继续；不确认单人参战，该队整体待续')
+        pending_if(self.visible('wanted_solo_warning_current.bmp',(780,500,1135,570),f,.95), '已有队伍无法继续；不确认单人参战，该队整体待续')
         if task == 'group' and rec.get('phase') == 'rejected_entry':
             self.reconcile_rejected_group_entry(rec,f)
             return
@@ -1274,8 +1222,7 @@ class LeaderActivityRunner(DailyRunner):
             return
         if rec.get('phase') == 'verify_members':
             if getattr(self.owner, 'preformed_duos', False):
-                rec.update(phase='ready',last_progress=time.time())
-                self.save()
+                save_fields(self, rec, phase='ready', last_progress=time.time())
                 return
             if task == 'group' and self.owner.group_party_verified(self.account, self.slot, f):
                 rec.update(phase='ready',last_progress=time.time())
@@ -1286,18 +1233,15 @@ class LeaderActivityRunner(DailyRunner):
                 self.close_page(task)
                 return
             members,evidence = self.owner.snapshot(self.account)
-            if not same_named_members(members,self.slot['members']):
-                raise hs.PendingError('下一场开始前成员改变，该队整体待续')
-            rec.update(phase='ready',last_progress=time.time())
-            self.save()
+            require_verified(same_named_members(members,self.slot['members']), '下一场开始前成员改变，该队整体待续')
+            save_fields(self, rec, phase='ready', last_progress=time.time())
             return
         if self.absent_intent(rec,f):
             return
         if (task == 'wanted' and rec.get('phase','ready') == 'ready'
                 and self.daily_page_present(f)
                 and wanted_daily_zero(s,f)):
-            if not s.verify_identity(self.account,f)[0]:
-                raise hs.PendingError('通缉完成行可见，但队长实名未确认')
+            require_verified(s.verify_identity(self.account,f)[0], '通缉完成行可见，但队长实名未确认')
             self.samples['wanted_daily_zero'] = self.samples.get('wanted_daily_zero',0)+1
             if self.samples['wanted_daily_zero'] >= 3:
                 rec.update(phase='checking_empty',daily_remaining=0,
@@ -1322,21 +1266,18 @@ class LeaderActivityRunner(DailyRunner):
                     self.samples['group_zero'] = self.samples.get('group_zero',0)+1
                     if self.samples['group_zero'] >= 3:
                         evidence = str(s.save_raw_evidence(f,self.account,'pipeline_group_reward_zero','verified'))
-                        rec.update(phase='finishing',reward_exhausted=True,zero_evidence=evidence,
-                                   daily_remaining=daily,friendship_remaining=friend)
-                        self.save()
+                        save_fields(self, rec, phase='finishing', reward_exhausted=True, zero_evidence=evidence,
+                                    daily_remaining=daily, friendship_remaining=friend)
                     return
                 self.samples['group_zero'] = 0
                 self.event('pipeline_group_remaining', task='group', daily_remaining=daily,
                            friendship_remaining=friend, next_battle=rec['completed']+1,
                            detail=f'今日剩余{daily}次，友情剩余{friend}次；继续副本第{rec["completed"]+1}场')
-                rec.update(phase='running',reward_before=remaining,daily_before=daily,friend_before=friend,
-                           counter_scope='daily_and_friendship',last_progress=time.time())
-                self.save()
+                save_fields(self, rec, phase='running', reward_before=remaining, daily_before=daily,
+                            friend_before=friend, counter_scope='daily_and_friendship', last_progress=time.time())
                 label = f'group_{rec["completed"]+1}_select'
                 retries = sum(r['selection']['label'].startswith(label) for r in rec.get('entry_rejections',[]))
-                if retries > 3:
-                    raise hs.PendingError('副本缺员入场反复被拒，保留队伍待续')
+                pending_if(retries > 3, '副本缺员入场反复被拒，保留队伍待续')
                 if retries:
                     label += f'_retry{retries}'
                 self.send_once(rec,'team_instance_hard_card.bmp',(550,300,950,650),200,130,label)
@@ -1351,8 +1292,7 @@ class LeaderActivityRunner(DailyRunner):
                         evidence = str(s.save_raw_evidence(f,self.account,'pipeline_legacy_wanted_page','verified'))
                         for key in legacy:
                             s.commit_action(self.account,key,'当前通缉页连续三帧正向核实原导航；未计战斗或奖励：'+evidence)
-                        self.slot['legacy_navigation_evidence'] = evidence
-                        self.save()
+                        save_fields(self, self.slot, legacy_navigation_evidence=evidence)
                     return
                 rec.update(phase='auto_pending',last_progress=time.time())
                 rec.setdefault('deadline_at',time.time()+1200)
@@ -1370,8 +1310,7 @@ class LeaderActivityRunner(DailyRunner):
                     and self.visible('wanted_team_close.bmp',PAGE_ROIS[task],f,.98)):
                 self.samples['wanted_catalogue'] = self.samples.get('wanted_catalogue',0)+1
                 if self.samples['wanted_catalogue'] >= 3:
-                    rec.update(phase='ready',observed_existing_chain=False)
-                    self.save()
+                    save_fields(self, rec, phase='ready', observed_existing_chain=False)
                 return
             self.samples['wanted_catalogue'] = 0
             if (s.main_ready(f) and hs.wanted_task_list_is_empty(f) and not self.scene_transition(f)
@@ -1381,14 +1320,12 @@ class LeaderActivityRunner(DailyRunner):
                 self.samples[task] = self.samples.get(task,0)+1
                 if self.samples[task] >= 5:
                     evidence = str(s.save_raw_evidence(f,self.account,'pipeline_wanted_empty','verified'))
-                    rec.update(phase='finishing',completed=1,empty_evidence=evidence)
-                    self.save()
+                    save_fields(self, rec, phase='finishing', completed=1, empty_evidence=evidence)
                 return  # A late, positive empty list is reconciled without starting a new chain.
             self.samples[task] = 0
             if rec.get('phase') == 'checking_empty':
                 rec['phase'] = 'running'
-            if time.time() >= rec['deadline_at']:
-                raise hs.PendingError('通缉原1200秒截止已到，任务列表尚未核实清空')
+            pending_if(time.time() >= rec['deadline_at'], '通缉原1200秒截止已到，任务列表尚未核实清空')
             known_progress = (s._battle_auto_on_visible(f)
                 or self.visible('battle_auto_off.bmp',hs.BATTLE_AUTO_ROI,f)
                 or self.scene_transition(f) or self.wanted_task_present(f))
@@ -1400,8 +1337,7 @@ class LeaderActivityRunner(DailyRunner):
             else:
                 self._wanted_watchdog = None
             if known_progress:
-                rec['last_progress'] = time.time()
-                self.save()
+                save_fields(self, rec, last_progress=time.time())
             elif time.time()-max(rec.get('last_progress',time.time()),rec.get('observation_resumed_at',0)) >= 60:
                 raise hs.PendingError('通缉60秒未确认活动进展，保留原自动操作和截止时间')
             if self.visible('battle_auto_off.bmp',hs.BATTLE_AUTO_ROI,f):
@@ -1623,13 +1559,10 @@ class TeamPipelineRunner:
             slot = self.record['teams'][str(account.index)]
             evidence = str(s.save_raw_evidence(s.capture(), account, 'pipeline_preformed_duo', 'observed'))
             return tuple(slot['members']), evidence
-        if not s.main_ready():
-            raise hs.PendingError('队长未确认主界面，不能打开队伍覆盖战斗')
-        if not portrait_leader_present(s,s.capture()):
-            raise hs.PendingError('当前角色头像未确认队长标记；队员栏标记不作为队长证据')
+        require_verified(s.main_ready(), '队长未确认主界面，不能打开队伍覆盖战斗')
+        require_verified(portrait_leader_present(s,s.capture()), '当前角色头像未确认队长标记；队员栏标记不作为队长证据')
         s.open_team_room(account,'pipeline_snapshot_open')
-        if not s.wait_template('team_room_close.bmp',ROOM,6):
-            raise hs.PendingError('已有队伍房间未确认')
+        require_verified(s.wait_template('team_room_close.bmp',ROOM,6), '已有队伍房间未确认')
         refs = {name:decode_mask(row['mask'],tuple(row['shape']))
                 for name,row in s._known_identity_materials.items()}
         result = None
@@ -1639,8 +1572,7 @@ class TeamPipelineRunner:
             for sample in range(3):
                 s.check_stop()
                 frame = s.capture()
-                if not s.template('team_dissolve_button.bmp',DISSOLVE,frame,threshold=.98)[0]:
-                    raise hs.PendingError('所选标签没有正向队长权限')
+                require_verified(s.template('team_dissolve_button.bmp',DISSOLVE,frame,threshold=.98)[0], '所选标签没有正向队长权限')
                 got = room_member_assignment(frame,refs,tuple(refs))
                 owner = s.state.aliases.get(account.name)
                 required_size = self.record.get('required_team_size')
@@ -1668,8 +1600,7 @@ class TeamPipelineRunner:
                 pass
             elif not s.click_template(account,'team_room_close.bmp',ROOM,20,20,'pipeline_snapshot_close',['team_room_close.bmp']):
                 raise hs.PendingError('队伍房间关闭未确认')
-            if not (leave_open and verified) and not s.wait_until_main(6):
-                raise hs.PendingError('队伍房间关闭后未确认主界面')
+            pending_if(not (leave_open and verified) and not s.wait_until_main(6), '队伍房间关闭后未确认主界面')
 
     def group_party_verified(self, account, slot, frame):
         if not isinstance(frame, Image.Image) or not slot.get('party_header'):
@@ -1723,8 +1654,7 @@ class TeamPipelineRunner:
                     continue
                 if self.preformed_trio:
                     from hyol_arena_3v3 import page_visible,verify_party,enter_from_world,observed_account
-                    if any(i not in s._bound_identity_names for i in self.preformed_trio):
-                        raise hs.PendingError('三人队标签身份未全部核实')
+                    pending_if(any(i not in s._bound_identity_names for i in self.preformed_trio), '三人队标签身份未全部核实')
                     expected=[s._bound_identity_names[i] for i in self.preformed_trio]
                     frame=observed_account(s,account)
                     if self.tasks==('arena_3v3',) and not page_visible(frame,s.templates):
@@ -1741,8 +1671,7 @@ class TeamPipelineRunner:
                             if page_visible(frame,s.templates):break
                         else:raise hs.PendingError('3v3入口已点击，活动页尚未核实；不重新组队或匹配')
                     if page_visible(frame,s.templates):
-                        if any(t!='arena_3v3' for t in self.tasks):
-                            raise hs.PendingError('已在3v3活动内，其他组队任务尚无本轮完成证据；保留页面，请先核对任务选择')
+                        pending_if(any(t!='arena_3v3' for t in self.tasks), '已在3v3活动内，其他组队任务尚无本轮完成证据；保留页面，请先核对任务选择')
                         evidence=verify_party(s,self.preformed_trio)
                         slot.update(members=expected,team_evidence=evidence,status='running')
                         self.drivers[index]=LeaderActivityRunner(self,account,slot)
@@ -1769,11 +1698,9 @@ class TeamPipelineRunner:
                 account = s.by_name[account.name]
                 if not s.main_ready(frame):
                     from hyol_navigation import return_to_leaf
-                    if return_to_leaf(s,account) is not True:
-                        raise hs.PendingError('当前页面未确认回到木叶，本队暂缓')
+                    pending_if(return_to_leaf(s,account) is not True, '当前页面未确认回到木叶，本队暂缓')
                 members,evidence = self.snapshot(account)
-                if self.preformed_trio and set(members)!=set(expected):
-                    raise hs.PendingError('现有队伍与指定三人标签不一致，未开始3v3或其他组队任务')
+                pending_if(self.preformed_trio and set(members)!=set(expected), '现有队伍与指定三人标签不一致，未开始3v3或其他组队任务')
                 slot.update(members=list(members),team_evidence=evidence,status='running')
                 self.drivers[index] = LeaderActivityRunner(self,account,slot)
                 self.save()
@@ -1784,8 +1711,7 @@ class TeamPipelineRunner:
         occupied = set()
         for slot in self.record['teams'].values():
             members = set(slot.get('members',[]))
-            if occupied & members:
-                raise hs.PendingError('队长所属队伍重叠，不能重复执行同一队伍')
+            pending_if(occupied & members, '队长所属队伍重叠，不能重复执行同一队伍')
             occupied.update(members)
 
 
@@ -1846,8 +1772,7 @@ class TeamPipelineRunner:
             self.save()
         elif (rec.get('launched_battle', 0) > completed
               and not rec.get('intent') and not isinstance(started, (int, float))):
-            rec['battle_timer_started_at'] = now
-            self.save()
+            save_fields(self, rec, battle_timer_started_at=now)
 
     @staticmethod
     def _adaptive_team_poll(driver, task):
@@ -1883,11 +1808,9 @@ class TeamPipelineRunner:
             if 'arena_3v3' in self.tasks:
                 from hyol_arena_3v3 import verified
                 rec=slot.get('tasks',{}).get('arena_3v3',{})
-                if not verified(rec,slot.get('members',())):
-                    raise hs.PendingError('3v3奖励、退出解散或逐号回村证据未齐全')
-                slot.update(status='done',phase='done',dissolve_evidence=rec['evidence'],
-                            home_returned=True,release_kind='arena3v3_exit_to_solo')
-                self.save()
+                require_verified(verified(rec,slot.get('members',())), '3v3奖励、退出解散或逐号回村证据未齐全')
+                save_fields(self, slot, status='done', phase='done', dissolve_evidence=rec['evidence'],
+                            home_returned=True, release_kind='arena3v3_exit_to_solo')
                 return
             self.dissolve(index, slot)
         except hs.AccountOffline as exc:
@@ -2000,8 +1923,7 @@ class TeamPipelineRunner:
                 if slot['status'] == 'complete' or self._next_pipeline_task(index) is None:
                     entered = clock()
                     if slot['status'] != 'complete':
-                        slot['status'] = 'complete'
-                        self.save()
+                        save_fields(self, slot, status='complete')
                     try:
                         self._finish_pipeline_team(index, slot)
                     finally:
@@ -2033,8 +1955,7 @@ class TeamPipelineRunner:
                     driver.tick(task)
                     self._observe_team_battle_timing(driver, task, previous_completed)
                     if self._next_pipeline_task(index) is None:
-                        slot['status'] = 'complete'
-                        self.save()
+                        save_fields(self, slot, status='complete')
                         self._finish_pipeline_team(index, slot)
                     elif self._next_pipeline_task(index) != task:
                         next_check[index] = clock()
@@ -2056,8 +1977,7 @@ class TeamPipelineRunner:
 
     def dissolve(self,index,slot):
         if 'bond' in self.tasks:
-            if not self._bond_verified(slot):
-                raise hs.PendingError('二人羁绊场数、结算或回村尚未确认，不解散队伍')
+            require_verified(self._bond_verified(slot), '二人羁绊场数、结算或回村尚未确认，不解散队伍')
         if ('group_instance' in self.tasks and (index, 'group') not in getattr(self, '_not_open_tasks', set())
                 and not group_reward_zero_confirmed(slot.get('tasks', {}).get('group', {}))):
             raise hs.PendingError('副本今日剩余奖励未确认归零，不解散或交接单人')
@@ -2071,9 +1991,8 @@ class TeamPipelineRunner:
             rec = slot['tasks']['bond']
             # Leaving Bond already returns to solo play. Do not send a
             # second dissolve/leave-team action after that exit.
-            slot.update(status='done', phase='done', dissolve_evidence=rec['evidence'],
+            save_fields(self, slot, status='done', phase='done', dissolve_evidence=rec['evidence'],
                         release_kind='bond_exit_to_solo', home_returned=True)
-            self.save()
             self.event('pipeline_team_released', account, evidence=rec['evidence'],
                        detail='羁绊已退出并恢复单人状态，无额外解散操作')
             return
@@ -2081,24 +2000,20 @@ class TeamPipelineRunner:
         status = s.state.action_status(account.name,action)
         if status == 'new':
             members,_ = self.snapshot(account,leave_open=True)
-            if not same_named_members(members,slot['members']):
-                raise hs.PendingError('解散前队伍成员改变，整队待续')
-            slot['phase'] = 'dissolve'
-            self.save()
+            require_verified(same_named_members(members,slot['members']), '解散前队伍成员改变，整队待续')
+            save_fields(self, slot, phase='dissolve')
             if getattr(self, 'preformed_duos', False):
                 s.open_team_room(account, 'pipeline_dissolve_open')
             if not s.click_template(account,'team_dissolve_button.bmp',DISSOLVE,25,10,action,
                                     ['team_room_close.bmp'],irreversible=True,threshold=.98):
                 raise hs.PendingError('解散按钮未确认')
-            if not s.wait_absent('team_room_close.bmp',ROOM,6):
-                raise hs.PendingError('解散后的房间尚未关闭')
+            require_verified(s.wait_absent('team_room_close.bmp',ROOM,6), '解散后的房间尚未关闭')
         evidence = verify_unteamed(s,account)
         if status != 'done':
             s.commit_action(account,action,'队长连续三帧已无队，解散已确认')
         from hyol_navigation import return_to_leaf
         return_to_leaf(s,account,allow_pending_navigation=True)
-        slot.update(status='done',phase='done',dissolve_evidence=evidence,home_returned=True)
-        self.save()
+        save_fields(self, slot, status='done', phase='done', dissolve_evidence=evidence, home_returned=True)
         self.event('pipeline_team_dissolved',account,detail='已完成队伍解散，等待单人交接')
 
     def handoff(self,solo):
@@ -2115,10 +2030,8 @@ class TeamPipelineRunner:
         for account in tuple(s.accounts):
             s.check_stop()
             try:
-                if account.name in pending_members:
-                    raise hs.PendingError('本轮组队任务尚未结束，暂缓该队单人任务')
-                if unknown_pending_team and account.name not in released_members:
-                    raise hs.PendingError('仍有未核实成员的原队伍，本号没有解散交接证据，暂缓单人')
+                pending_if(account.name in pending_members, '本轮组队任务尚未结束，暂缓该队单人任务')
+                pending_if(unknown_pending_team and account.name not in released_members, '仍有未核实成员的原队伍，本号没有解散交接证据，暂缓单人')
                 # Captains finish strong approach without visiting members.
                 # Dismiss their finished scrolls at this boundary, on the
                 # already bound tab, before requiring the visible role again.
@@ -2146,8 +2059,7 @@ class TeamPipelineRunner:
                 else:
                     evidence = verify_unteamed(s,account)
                 from hyol_navigation import return_to_leaf
-                if return_to_leaf(s,account,allow_pending_navigation=True) is not True:
-                    raise hs.PendingError('无队已确认，但单人开场木叶原点尚未核实')
+                pending_if(return_to_leaf(s,account,allow_pending_navigation=True) is not True, '无队已确认，但单人开场木叶原点尚未核实')
                 verified_origins.add(account.name)
                 eligible.append(account)
                 self.event('pipeline_solo_eligible',account,evidence=evidence)
@@ -2164,8 +2076,7 @@ class TeamPipelineRunner:
         # for their own task runners and do not prevent independent work.
         solo.startup_returned.update(verified_origins)
         self.record['solo_exclusions'] = self.solo_exclusions
-        self.record['solo_eligible'] = [a.name for a in eligible]
-        self.save()
+        save_fields(self, self.record, solo_eligible=[a.name for a in eligible])
 
     def completed(self):
         effective_tasks, _, calendar_valid = self._effective_solo_selection()
@@ -2280,8 +2191,7 @@ class TeamPipelineRunner:
                     ready=(s.template('bond_ready_anchor.bmp',(1000,200,1500,450),current,threshold=.92)[0]
                            and s.template('bond_match_battle.bmp',(650,700,1050,900),current,threshold=.92)[0])
                     if not ready:return current
-                    if name not in bond_slots:
-                        raise hs.PendingError('该成员羁绊原请求尚未完成，不关闭未知准备页')
+                    pending_if(name not in bond_slots, '该成员羁绊原请求尚未完成，不关闭未知准备页')
                     from hyol_team_bond import TeamBondDriver
                     cleanup=TeamBondDriver(self,account,bond_slots[name])
                     cleanup.close_ready()
@@ -2299,22 +2209,19 @@ class TeamPipelineRunner:
                     evidence = str(s.save_raw_evidence(s.capture(), account, 'pipeline_bond_solo_return', 'verified'))
                 else:
                     evidence = verify_unteamed(s, account)
-                if return_to_leaf(s, account, allow_pending_navigation=True) is not True:
-                    raise hs.PendingError('多人结束后该成员尚未核实回村')
+                pending_if(return_to_leaf(s, account, allow_pending_navigation=True) is not True, '多人结束后该成员尚未核实回村')
                 eligible.append(name)
                 self.record.setdefault('release_evidence', {})[name] = evidence
                 if self.managed_enabled:
                     s.run_managed_gate(account)
                     frame = s.capture()
-                    if s.managed_active_score(frame) < .90:
-                        raise hs.PendingError('最后托管尚未确认')
+                    pending_if(s.managed_active_score(frame) < .90, '最后托管尚未确认')
                     proof = str(s.save_raw_evidence(frame, account, 'pipeline_final_managed', 'verified'))
                     self.record.setdefault('solo_records', {}).setdefault(name, {})['managed'] = dict(
                         status='done', task_completed=True, evidence=proof)
             except (hs.PendingError, hs.AccountOffline) as exc:
                 self.solo_exclusions[name] = str(exc)
-            self.record.update(solo_eligible=eligible, solo_exclusions=self.solo_exclusions)
-            self.save()
+            save_fields(self, self.record, solo_eligible=eligible, solo_exclusions=self.solo_exclusions)
 
     def _timed_call(self, phase, function, *args, **kwargs):
         s = self.scheduler
@@ -2351,8 +2258,7 @@ class TeamPipelineRunner:
                              allow_unavailable=True, leaders_only=True)
             if not self.leaders:
                 self.leaders = s._automatic_captain_slots
-            if not self.leaders:
-                raise hs.PendingError('未识别到可核实队长，请先在游戏组成队伍')
+            require_verified(self.leaders, '未识别到可核实队长，请先在游戏组成队伍')
             self.initialize_run()
             deferred = tuple(getattr(self, 'deferred_solo_tasks', ()))
             selected_solo = tuple(task for task in self.solo_tasks if task not in deferred)
@@ -2363,28 +2269,24 @@ class TeamPipelineRunner:
             if not any(slot.get('status') == 'done' and slot.get('dissolve_evidence')
                        and slot.get('home_returned') is True
                        for slot in self.record['teams'].values()):
-                self.record['phase'] = 'teams'
-                self.save()
+                save_fields(self, self.record, phase='teams')
                 self.event('pipeline_solo_deferred', detail='没有已核实解散并回村的队伍，保留多人阶段；不扫描单人账号')
                 return 2
-            self.record['phase'] = 'solo'
-            self.save()
+            save_fields(self, self.record, phase='solo')
             if deferred and not selected_solo and not self.managed_enabled:
                 self.event('pipeline_solo_deferred', tasks=list(deferred),
                            detail='所选后续任务已暂缓；保留原请求与凭据，不启动单人任务。')
                 return 2
             if not self.solo_tasks:
                 self._timed_call('team_release_verification', self.verify_released_accounts)
-                self.record.update(solo_result=0, phase='done')
-                self.save()
+                save_fields(self, self.record, solo_result=0, phase='done')
                 return 0 if self.completed() else 2
             self.solo = MultiSoloRunner(selected_solo,config_path=self.root/'HYOL_Daily.ini',
                 account_count=6,arena_wins=self.arena_wins,arena_target_mode=self.arena_target_mode,
                 formation=self.formation,managed_enabled=self.managed_enabled,
                 event_sink=self.sink,run_context=self.run_context,
                 execution_day=self.record['execution_day'])
-            if self.solo.scheduler.state.day != self.record['execution_day']:
-                raise hs.PendingError('运行期间日期改变，本轮结束；请重新开始')
+            pending_if(self.solo.scheduler.state.day != self.record['execution_day'], '运行期间日期改变，本轮结束；请重新开始')
             self.scheduler = self.solo.scheduler
             self.scheduler.arena_second_skill = getattr(self,'arena_second_skill',False)
             self.scheduler.grocery_items = getattr(self,'grocery_items',())
@@ -2484,8 +2386,7 @@ def verify_unteamed(scheduler,account):
         raise hs.SafetyError('无队检查标签与当前账号不一致')
     if s.template('market_anchor.bmp', (651,69,1251,319), f, threshold=.98)[0]:
         from hyol_navigation import close_black_market
-        if close_black_market(s, account, frame=f) is not True:
-            raise hs.PendingError('黑市关闭后的主界面尚未核实，暂不打开无队检查')
+        pending_if(close_black_market(s, account, frame=f) is not True, '黑市关闭后的主界面尚未核实，暂不打开无队检查')
         f = s.capture()
         if s.active != account or s._generic_active_tab_x(f) != account.tab_x:
             raise hs.SafetyError('黑市关闭后标签变化，未打开组队页面')
@@ -2506,8 +2407,7 @@ def verify_unteamed(scheduler,account):
                 if s.template('team_create_button.bmp',CREATE,f,threshold=.98)[0]:
                     break
                 raise hs.PendingError('队伍房间内未正向确认无队，保留当前页面')
-            if not s.main_ready(f):
-                raise hs.PendingError('账号不在可核实主界面，原结算/战斗保留')
+            require_verified(s.main_ready(f), '账号不在可核实主界面，原结算/战斗保留')
             if attempt and (not s.verify_identity(account,f)[0]
                     or not (s.template('team_toolbar_core_current.bmp',(1685,70,1735,120),f,threshold=.98)[0]
                             or s.template('team_toolbar.bmp',(1650,69,1770,149),f,threshold=.98)[0])):
@@ -2544,5 +2444,4 @@ def verify_unteamed(scheduler,account):
         if not s.click_template(account,'team_room_close.bmp',room,20,20,'pipeline_verify_solo_close',
                                 ['team_create_button.bmp','team_room_close.bmp'],threshold=.98,anchor_threshold=.98):
             raise hs.PendingError('无队检查房间关闭未确认')
-        if not s.wait_until_main(6):
-            raise hs.PendingError('无队检查后主界面未确认')
+        require_verified(s.wait_until_main(6), '无队检查后主界面未确认')

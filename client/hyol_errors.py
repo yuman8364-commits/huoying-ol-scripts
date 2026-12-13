@@ -18,3 +18,15 @@ class ArenaQuotaExhausted(TaskUnavailable):
 
 class LeaseBlocked(RuntimeError):
     pass
+
+
+def require_verified(condition, detail: str) -> None:
+    """Missing positive evidence must leave the current operation pending."""
+    if not condition:
+        raise PendingError(detail)
+
+
+def pending_if(blocked, detail: str) -> None:
+    """A known blocker is never a completion or a reason to repeat input."""
+    if blocked:
+        raise PendingError(detail)

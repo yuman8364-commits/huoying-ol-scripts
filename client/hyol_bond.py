@@ -14,6 +14,7 @@ from pathlib import Path
 import tkinter as tk
 from tkinter import ttk
 
+from hyol_errors import pending_if, require_verified
 import hyol_scheduler as hs
 
 
@@ -44,14 +45,12 @@ def prepare_current_window(root, *, stop_event=None, event_sink=None, on_schedul
     owned = False
     try:
         owned = lease.acquire()
-        if not owned:
-            raise hs.PendingError('已有其他脚本占用游戏窗口')
+        require_verified(owned, '已有其他脚本占用游戏窗口')
         clear_manual_pause(root, '用户主动开始当前窗口独立羁绊')
         handoff_start_window(s)
         s.bind_window(wait=False)
         frame = s.capture()
-        if not s.healthy(frame) or s.offline_dialog_visible(frame):
-            raise hs.PendingError('当前窗口画面未就绪或已掉线，未开始羁绊')
+        pending_if(not s.healthy(frame) or s.offline_dialog_visible(frame), '当前窗口画面未就绪或已掉线，未开始羁绊')
         result.update(status='ready', healthy=True, main_ready=s.main_ready(frame))
     except Exception as exc:
         result['reason'] = str(exc)
@@ -212,14 +211,12 @@ class BondRunner:
         if account.name.startswith('当前窗口标签'):
             self.wait_for_named_identity(account)
             account = s.bind_generic_current_window(require_game_context=False)
-            if account.name.startswith('当前窗口标签'):
-                raise hs.PendingError('羁绊开战前账号未唯一确认；保留原请求，不点击匹配')
+            pending_if(account.name.startswith('当前窗口标签'), '羁绊开战前账号未唯一确认；保留原请求，不点击匹配')
         self._account = account
         self._unified_owner = account.name
         self.request_path = shared/'bond'/(hs.slug(account.name)+'.json')
         canonical = read_checkpoint(self.request_path)
-        if canonical and canonical.get('owner') != account.name:
-            raise hs.PendingError('羁绊共享断点身份冲突，保留原文件')
+        pending_if(canonical and canonical.get('owner') != account.name, '羁绊共享断点身份冲突，保留原文件')
         saved = canonical
         for path in self.legacy_state_paths:
             if path.resolve() == self.request_path.resolve():
@@ -234,8 +231,7 @@ class BondRunner:
                 continue
             if saved:
                 if saved.get('run_id') != legacy.get('run_id'):
-                    if legacy.get('status') != 'done':
-                        raise hs.PendingError('跨入口羁绊有不同未决轮次，不开始新战斗')
+                    pending_if(legacy.get('status') != 'done', '跨入口羁绊有不同未决轮次，不开始新战斗')
                     continue
                 if (legacy.get('completed', -1) > saved.get('completed', -1)
                         or legacy.get('requested') != saved.get('requested')):
@@ -305,8 +301,7 @@ class BondRunner:
             account = bind_page_scope(scope)
         else:
             rows = lobby_identity(frame, s.templates) if self.ready_visible(frame) else None
-            if not rows:
-                raise hs.PendingError('请先手动进入当前队长的羁绊准备页，再开始独立羁绊')
+            require_verified(rows, '请先手动进入当前队长的羁绊准备页，再开始独立羁绊')
             samples = []
             for sample in range(3):
                 current = s.capture()
@@ -326,8 +321,7 @@ class BondRunner:
         self.scope = scope
         self.request_path = s.shared_state_directory/'bond'/(hs.slug(account.name)+'.json')
         saved = read_checkpoint(self.request_path)
-        if saved and saved.get('owner') != account.name:
-            raise hs.PendingError('独立羁绊原轮次身份不一致')
+        pending_if(saved and saved.get('owner') != account.name, '独立羁绊原轮次身份不一致')
         sources = list(saved.get('isolated_legacy', ()))
         for row in sources:
             path = Path(row['path'])
@@ -347,8 +341,7 @@ class BondRunner:
             if not pending:
                 continue
             if old.get('owner') == account.name:
-                if saved and saved.get('run_id') != old.get('run_id'):
-                    raise hs.PendingError('当前账号存在另一个未决羁绊轮次')
+                pending_if(saved and saved.get('run_id') != old.get('run_id'), '当前账号存在另一个未决羁绊轮次')
                 saved = old
                 continue
             if (s.config.get('HistoricalPendingPolicy') != 'isolate_inactive'
@@ -377,15 +370,11 @@ class BondRunner:
         from hyol_bond_goals import lobby_identity
         s = self.scheduler
         frame = s.capture()
-        if not self.ready_visible(frame):
-            raise hs.PendingError('请先手动进入羁绊准备页；独立脚本不自动进入活动')
-        if not self.ready_visible_stable():
-            raise hs.PendingError('当前窗口羁绊准备页未稳定确认')
+        require_verified(self.ready_visible(frame), '请先手动进入羁绊准备页；独立脚本不自动进入活动')
+        require_verified(self.ready_visible_stable(), '当前窗口羁绊准备页未稳定确认')
         rows = lobby_identity(s.capture(), s.templates)
-        if not rows:
-            raise hs.PendingError('当前羁绊队长姓名未确认，未匹配')
-        if self.scope.get('lobby_rows') and rows != self.scope['lobby_rows']:
-            raise hs.PendingError('当前羁绊队长姓名与原轮次不同')
+        require_verified(rows, '当前羁绊队长姓名未确认，未匹配')
+        pending_if(self.scope.get('lobby_rows') and rows != self.scope['lobby_rows'], '当前羁绊队长姓名与原轮次不同')
         self.scope['lobby_rows'] = rows
         self.save_scope()
 
@@ -473,8 +462,7 @@ class BondRunner:
 
     def start_battle(self, battle_no: int) -> None:
         frame = self.scheduler.capture()
-        if not self.ready_visible(frame):
-            raise hs.PendingError("bond ready page or 匹配战斗按钮 is not positively visible")
+        require_verified(self.ready_visible(frame), "bond ready page or 匹配战斗按钮 is not positively visible")
         if getattr(self, 'keep_ready', False):
             from hyol_bond_goals import lobby_identity
             if not self.scope.get('lobby_rows') or lobby_identity(frame, self.scheduler.templates) != self.scope['lobby_rows']:
@@ -619,17 +607,10 @@ class BondRunner:
                 if getattr(self, 'keep_ready', False) and self.scheduler.state.action_status(self.account.name, auto_action) != 'new':
                     raise hs.PendingError('本场自动开启已有原动作，但当前仍显示关闭；不重复切换')
                 if self.scheduler.state.action_status(self.account.name, auto_action) != "done":
-                    if not self.scheduler.click_template(
-                        self.account,
-                        "battle_auto_off.bmp",
-                        hs.BATTLE_AUTO_ROI,
-                        29,
-                        29,
-                        auto_action,
-                        ["battle_auto_off.bmp"],
-                        irreversible=getattr(self, 'keep_ready', False),
-                    ):
-                        raise hs.PendingError("bond auto-battle control disappeared")
+                    require_verified(self.scheduler.click_template(self.account, "battle_auto_off.bmp",
+                                         hs.BATTLE_AUTO_ROI, 29, 29, auto_action, ["battle_auto_off.bmp"],
+                                         irreversible=getattr(self, 'keep_ready', False)),
+                                     "bond auto-battle control disappeared")
                     if not self.scheduler._wait_battle_auto_on(5):
                         if getattr(self, 'keep_ready', False):
                             from hyol_team_controls import finished_visible
@@ -664,8 +645,7 @@ class BondRunner:
                 continue
 
             if self.scheduler._team_reward_result_visible(frame):
-                if getattr(self, 'keep_ready', False):
-                    raise hs.PendingError('当前出现奖励领取弹窗；独立羁绊保留原结算，未领取奖励')
+                pending_if(getattr(self, 'keep_ready', False), '当前出现奖励领取弹窗；独立羁绊保留原结算，未领取奖励')
                 self.observe_result(frame, battle_no, hs.TEAM_REWARD_RESULT_TEMPLATE)
                 self.click_once_and_wait_absent(
                     hs.TEAM_REWARD_RESULT_TEMPLATE,
@@ -683,8 +663,7 @@ class BondRunner:
                 continue
 
             if self.ready_visible(frame):
-                if not result_seen:
-                    raise hs.PendingError("bond returned without a positively confirmed result")
+                require_verified(result_seen, "bond returned without a positively confirmed result")
                 if not self.ready_visible_stable():
                     hs.check_battle_watchdog(self.scheduler, watchdog, self.account, frame,
                                             f'bond_{run_id}_battle_{battle_no}', mode='bond')
@@ -722,8 +701,7 @@ class BondRunner:
     def run(self) -> int:
         lease = hs.ForegroundRuntimeLease()
         try:
-            if not lease.acquire():
-                raise hs.PendingError("another scheduler owns the shared-window runtime lease")
+            require_verified(lease.acquire(), "another scheduler owns the shared-window runtime lease")
             from hyol_diagnostics import manual_pause_status
             if manual_pause_status(hs.ROOT)['paused']:
                 raise KeyboardInterrupt('F12暂停仍在，保留羁绊原请求')
@@ -787,8 +765,7 @@ class BondRunner:
                 self.poll_battle(battle_no)
             self.request.update(status="done", phase="ready", completed_at=hs.now_iso(), last_error="")
             if getattr(self, 'keep_ready', False):
-                if not self.ready_visible_stable():
-                    raise hs.PendingError('全部场次已核实，当前羁绊准备页仍待复核；不重开战斗')
+                require_verified(self.ready_visible_stable(), '全部场次已核实，当前羁绊准备页仍待复核；不重开战斗')
                 self.request['ready_evidence'] = str(self.scheduler.save_raw_evidence(
                     self.scheduler.capture(), self.account, 'independent_bond_round_complete', 'verified'))
             self.save_request()

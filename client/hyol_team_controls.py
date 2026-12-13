@@ -1,5 +1,7 @@
 """Per-account automatic combat and the captain's x2 control."""
 import time
+from hyol_checkpoints import save_fields
+from hyol_errors import pending_if, require_verified
 import hyol_scheduler as hs
 
 SPEED_ROI = (1260,890,1335,975)
@@ -59,14 +61,12 @@ def ensure_bond_captain(owner, driver, rec, frame):
     if finished_visible(s,frame,'bond') or not combat_visible(s,frame):return frame
     battle=rec.get('completed',0)+1
     name=s._bound_identity_names.get(account.index)
-    if not name or name!=driver.slot.get('owner',name):
-        raise hs.PendingError('羁绊队长身份未绑定')
+    pending_if(not name or name!=driver.slot.get('owner',name), '羁绊队长身份未绑定')
     control=rec.setdefault('combat_controls',{}).setdefault(str(battle),dict(members={}))
     control.update(scope='captain',leader_speed_policy='not_available',all_members_checked=False)
     if not s._battle_auto_on_visible(frame):
         action=f'pipeline_{owner.record["id"]}_bond_{battle}_auto_'+hs.slug(name)
-        if s.state.action_status(account.name,action)!='new':
-            raise hs.PendingError('队长原自动开启尚未核实，不重复切换')
+        pending_if(s.state.action_status(account.name,action)!='new', '队长原自动开启尚未核实，不重复切换')
         if not s.click_template(account,'battle_auto_off.bmp',hs.BATTLE_AUTO_ROI,29,29,action,['battle_auto_off.bmp']):
             raise hs.PendingError('队长自动战斗控件变化')
         if not s._wait_battle_auto_on(5):
@@ -75,8 +75,7 @@ def ensure_bond_captain(owner, driver, rec, frame):
                 proof=str(s.save_raw_evidence(frame,account,f'bond_{battle}_captain_finished_after_auto','observed'))
                 control['members'][name]=dict(auto_on=None,battle_ended=True,enable_requested=True,
                                              finished_evidence=proof,at=hs.now_iso())
-                control.update(captain_checked=True,captain_auto=False,captain_finished=True)
-                owner.save()
+                save_fields(owner, control, captain_checked=True, captain_auto=False, captain_finished=True)
                 s.event('pipeline_bond_captain_finished_after_auto_request',account,battle=battle,evidence=proof,
                         detail='自动开启复核期间本场已结束；仅记录真实结算，不推定自动已开')
                 return frame
@@ -86,8 +85,7 @@ def ensure_bond_captain(owner, driver, rec, frame):
     if control['members'].get(name,{}).get('auto_on') is not True:
         proof=str(s.save_raw_evidence(frame,account,f'bond_{battle}_captain_auto','verified'))
         control['members'][name]=dict(auto_on=True,evidence=proof,at=hs.now_iso())
-        control.update(captain_auto=True,captain_checked=True)
-        owner.save()
+        save_fields(owner, control, captain_auto=True, captain_checked=True)
         s.event('pipeline_bond_captain_auto_verified',account,battle=battle,evidence=proof,
                 detail='仅检查队长，不切换队员')
     return frame
@@ -102,8 +100,7 @@ def ensure(owner, driver, task, rec, frame):
         return frame
     bound = {s._bound_identity_names.get(a.index):a for a in s.accounts}
     members = driver.slot.get('members', ())
-    if not members or any(name not in bound for name in members):
-        raise hs.PendingError('全员自动检查缺少对应账号标签，不以队长代替队员')
+    pending_if(not members or any(name not in bound for name in members), '全员自动检查缺少对应账号标签，不以队长代替队员')
     battle = rec.get('completed',0)+1
     base = f'pipeline_{owner.record["id"]}_{task}_{battle}'
     control = rec.setdefault('combat_controls',{}).setdefault(str(battle),dict(members={}))
@@ -115,16 +112,13 @@ def ensure(owner, driver, task, rec, frame):
             and (not speed_available or s.template('battle_speed_x2.png',SPEED_ROI,frame,threshold=.84)[0])):
         return frame  # Same battle: inspect only the captain, no member tab visits.
     if speed_available and not s.template('battle_speed_x2.png',SPEED_ROI,frame,threshold=.84)[0]:
-        if not s.template('battle_speed_x1.png',SPEED_ROI,frame,threshold=.84)[0]:
-            raise hs.PendingError('队长战斗速度未知，未确认x2')
+        require_verified(s.template('battle_speed_x1.png',SPEED_ROI,frame,threshold=.84)[0], '队长战斗速度未知，未确认x2')
         action=base+'_leader_speed_x2'
-        if s.state.action_status(leader.name,action)=='pending':
-            raise hs.PendingError('队长原x2切换仍未决，不重复切换')
+        pending_if(s.state.action_status(leader.name,action)=='pending', '队长原x2切换仍未决，不重复切换')
         if not s.click_template(leader,'battle_speed_x1.png',SPEED_ROI,14,14,action,AUTO_ANCHORS,
                                 threshold=.84,anchor_threshold=.90):
             raise hs.PendingError('队长x1控件变化，x2待核实')
-        if not s.wait_template('battle_speed_x2.png',SPEED_ROI,5,threshold=.84):
-            raise hs.PendingError('队长x2切换已发送，但尚未确认')
+        require_verified(s.wait_template('battle_speed_x2.png',SPEED_ROI,5,threshold=.84), '队长x2切换已发送，但尚未确认')
         s.commit_action(leader,action,'已确认队长战斗速度x2')
         frame=s.capture()
     if speed_available:
@@ -193,8 +187,7 @@ def ensure(owner, driver, task, rec, frame):
                 elif member_loading_visible(s,frame) or task=='bond' and bond_member_loading_visible(s,frame):
                     wait=control.setdefault('member_loading_waits',{}).setdefault(name,dict(started_at=time.time()))
                     wait['evidence']=str(s.save_raw_evidence(frame,member,base+'_member_loading','observed'))
-                    control['all_members_checked']=False
-                    owner.save()
+                    save_fields(owner, control, all_members_checked=False)
                     if time.time()-wait['started_at']>120:
                         raise hs.PendingError('该账号原羁绊战斗加载120秒仍未完成：'+str(member.index))
                     driver.next_poll_seconds=3

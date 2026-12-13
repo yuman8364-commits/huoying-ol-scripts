@@ -3,6 +3,7 @@ from pathlib import Path
 import json
 import re
 
+from hyol_errors import pending_if, require_verified
 from hyol_training_policy import local_day
 
 
@@ -29,8 +30,7 @@ def read_candidate(directory, request):
     try:data=json.loads(path.read_text(encoding='utf-8-sig'))
     except FileNotFoundError:return None
     except (OSError,ValueError) as exc:raise hs.PendingError('修行录原轮次入口无法读取，保留原文件') from exc
-    if not isinstance(data,dict) or type(data.get('resumable')) is not bool:
-        raise hs.PendingError('修行录原轮次入口格式未知，未创建新预算')
+    pending_if(not isinstance(data,dict) or type(data.get('resumable')) is not bool, '修行录原轮次入口格式未知，未创建新预算')
     if not data['resumable']:return None
     identifier=data.get('run_id','')
     if (not isinstance(identifier,str) or not re.fullmatch(r'\d{8}_\d{6}_\d{6}_[0-9a-f]{8}',identifier)
@@ -39,8 +39,7 @@ def read_candidate(directory, request):
     from datetime import date
     try:date.fromisoformat(data['execution_day'])
     except ValueError as exc:raise hs.PendingError('修行录原执行日期无效') from exc
-    if data.get('request_key') != request_key(request):
-        raise hs.PendingError('原修行录轮次仍有未决步骤；保持原账号范围、阵容和竞技场结束条件后继续，未覆盖原预算')
+    pending_if(data.get('request_key') != request_key(request), '原修行录轮次仍有未决步骤；保持原账号范围、阵容和竞技场结束条件后继续，未覆盖原预算')
     run=Path(directory)/'runs'/identifier
     if not run.is_dir():raise hs.PendingError('修行录原运行目录缺失，未重建任务')
     return data
@@ -124,8 +123,7 @@ def restore_binding(context, candidate):
         shape=tuple(refs[owner]['shape'])
         observations[slot]=[decode_mask(value,shape) for value in values]
         frame_path=(context.directory/data['frames'][str(slot)]).resolve()
-        if not frame_path.is_relative_to(context.directory.resolve()):
-            raise hs.PendingError('修行录原截图路径越出运行目录')
+        require_verified(frame_path.is_relative_to(context.directory.resolve()), '修行录原截图路径越出运行目录')
         with Image.open(frame_path) as image:frames[slot]=image.convert('RGB')
         if hs.mask_f1(current_identity_mask(frames[slot],store),observations[slot][-1])<.92:
             request=getattr(context,'pipeline_request',None)

@@ -15,6 +15,7 @@ import threading
 import time
 from PIL import Image, ImageGrab
 
+from hyol_errors import pending_if, require_verified
 import hyol_scheduler as hs
 
 
@@ -90,9 +91,8 @@ class NativeApi:
 
     def send(self, hwnd, message, wparam=0, lparam=0, *, timeout_ms=750):
         result = ctypes.c_size_t()
-        if not self.u.SendMessageTimeoutW(hwnd, message, wparam, lparam, 2, timeout_ms,
-                                          ctypes.byref(result)):
-            raise hs.PendingError('拼图程序控件无响应；保留当前游戏')
+        require_verified(self.u.SendMessageTimeoutW(hwnd, message, wparam, lparam, 2, timeout_ms, ctypes.byref(result)),
+                         '拼图程序控件无响应；保留当前游戏')
         return ctypes.c_ssize_t(result.value).value
 
     def window_text(self, hwnd):
@@ -164,8 +164,7 @@ class NativeApi:
         """Leave the host's introduction without issuing the script's Start."""
         introductory=[row for row in self.children(window['hwnd'],query_state=False)
                       if row['text']=='开始使用>>' and row.get('relative_visible',row['own_visible'])]
-        if len(introductory)>1:
-            raise hs.PendingError('原拼图脚本开始使用入口不唯一，未启动游戏')
+        pending_if(len(introductory)>1, '原拼图脚本开始使用入口不唯一，未启动游戏')
         if introductory:
             self.click(introductory[0])
             deadline=time.monotonic()+30
@@ -203,8 +202,7 @@ class NativeApi:
                         ('parent', wt.DWORD), ('priority', wt.LONG), ('flags', wt.DWORD),
                         ('exe', wt.WCHAR * 260)]
         snapshot = self.k.CreateToolhelp32Snapshot(2, 0)
-        if snapshot == ctypes.c_void_p(-1).value:
-            raise hs.PendingError('拼图程序的子进程归属无法核实')
+        pending_if(snapshot == ctypes.c_void_p(-1).value, '拼图程序的子进程归属无法核实')
         parents = {}
         try:
             entry = Entry(size=ctypes.sizeof(Entry))
@@ -248,11 +246,9 @@ class NativeApi:
 
     def assign(self, job, pid):
         handle = self.k.OpenProcess(0x100 | 0x1 | 0x1000, False, pid)
-        if not handle:
-            raise hs.PendingError('无法控制拼图程序的完整进程树')
+        require_verified(handle, '无法控制拼图程序的完整进程树')
         try:
-            if not self.k.AssignProcessToJobObject(job, handle):
-                raise hs.PendingError('拼图程序子进程无法纳入急停，未启动解题')
+            require_verified(self.k.AssignProcessToJobObject(job, handle), '拼图程序子进程无法纳入急停，未启动解题')
         finally:
             self.k.CloseHandle(handle)
 
@@ -349,8 +345,7 @@ class NativeApi:
             deadline = time.monotonic() + 2
             for _, handle in handles:
                 milliseconds = max(0, round((deadline-time.monotonic())*1000))
-                if self.k.WaitForSingleObject(handle, milliseconds) != 0:
-                    raise hs.PendingError('拼图解题进程急停尚未确认；禁止切换账号')
+                pending_if(self.k.WaitForSingleObject(handle, milliseconds) != 0, '拼图解题进程急停尚未确认；禁止切换账号')
             return dict(members=members, all_exited=True, mouse_released=True)
         finally:
             for _, handle in handles:
@@ -374,8 +369,7 @@ class PuzzleScriptSession:
 
     def _permit(self):
         self.s.check_input_pause()
-        if self.s.no_content_clicks:
-            raise hs.PendingError('本次调用禁止内容操作，未启动拼图程序')
+        pending_if(self.s.no_content_clicks, '本次调用禁止内容操作，未启动拼图程序')
 
     def _controls(self):
         items = self.api.children(self.window['hwnd'])
@@ -404,15 +398,13 @@ class PuzzleScriptSession:
                 # An unknown copy can still click the same shared game surface.
                 # Never start a second solver while its input ownership is unclear.
                 raise hs.PendingError('发现来源不明的拼图脚本窗口；请先关闭原程序，避免多个脚本同时控制游戏')
-            if len(trusted) > 1:
-                raise hs.PendingError('存在多个拼图程序窗口，无法确定解题控制权')
+            pending_if(len(trusted) > 1, '存在多个拼图程序窗口，无法确定解题控制权')
             self.job = self.api.create_job()
             if trusted:
                 self.window = trusted[0]
                 verify_executable(self.window['path'])
                 tree = self.api.process_tree(self.window['pid'])
-                if any(item['pid'] not in tree for item in self.window['controls']):
-                    raise hs.PendingError('拼图控件的进程归属不明，未接管其他脚本')
+                pending_if(any(item['pid'] not in tree for item in self.window['controls']), '拼图控件的进程归属不明，未接管其他脚本')
                 # Assign the parent first so any new descendants inherit the job.
                 for pid in [self.window['pid']] + sorted(tree-{self.window['pid']}):
                     self._permit()
@@ -427,8 +419,7 @@ class PuzzleScriptSession:
                         self.window = matched[0]
                         break
                     self.s.wait_interruptible(.1)
-                if not self.window:
-                    raise hs.PendingError('拼图自动识别控件加载超时，未启动解题')
+                require_verified(self.window, '拼图自动识别控件加载超时，未启动解题')
             prepare=getattr(self.api,'prepare_window',None)
             if callable(prepare):
                 self._permit()
@@ -447,8 +438,7 @@ class PuzzleScriptSession:
                 raise hs.PendingError('拼图/自动识别选项未确认；未启动游戏')
             grids = [item for item in items if item['kind'] == 'ComboBox'
                      and item.get('items') == ['4×4', '5×5', '6×6']]
-            if len(grids) != 1 or grids[0]['enabled']:
-                raise hs.PendingError('自动识别未接入难度选择，未启动解题')
+            pending_if(len(grids) != 1 or grids[0]['enabled'], '自动识别未接入难度选择，未启动解题')
             self._permit()
             self.api.click(controls['保存设置'])
             self.api.hide(self.window['hwnd'])

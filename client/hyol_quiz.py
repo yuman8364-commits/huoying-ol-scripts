@@ -2,6 +2,7 @@
 import hashlib
 import time
 import numpy as np
+from hyol_errors import pending_if, require_verified
 import hyol_scheduler as hs
 
 PAGE = (820,380,1060,450)
@@ -47,8 +48,7 @@ def start_dialog_visible(scheduler, frame):
 
 def finish_claimed_result(r, frame):
     s, rec = r.scheduler, r.record('quiz')
-    if not claimed_result_visible(s,frame):
-        raise hs.PendingError('测验领奖状态未确认，保留原结果')
+    require_verified(claimed_result_visible(s,frame), '测验领奖状态未确认，保留原结果')
     evidence=str(s.save_raw_evidence(frame, r.account, 'quiz_claim_disabled', 'verified'))
     if s.state.action_status(r.account.name,'daily_quiz_finish')=='pending':
         s.commit_action(r.account,'daily_quiz_finish','测验结果页领取按钮已禁用：'+evidence)
@@ -57,8 +57,7 @@ def finish_claimed_result(r, frame):
             s.commit_action(r.account,'daily_quiz_submit_'+key,'剩余题目为0且领取按钮已禁用')
     r.click('quiz_close.bmp',(1250,325,1350,410),17,17,'daily_quiz_close',
             ['quiz_finish.bmp','quiz_close.bmp'])
-    if not s.wait_absent('quiz_finish.bmp',(550,300,1350,850),10,threshold=.92):
-        raise hs.PendingError('测验奖励页未关闭')
+    require_verified(s.wait_absent('quiz_finish.bmp',(550,300,1350,850),10,threshold=.92), '测验奖励页未关闭')
     rec.update(task_completed=True, completed=max(1, rec.get('completed',0)), phase='ready')
     r.save()
 
@@ -100,8 +99,7 @@ def prepare_entry(r, initial):
         raise TaskUnavailable('忍者测验单人状态尚未核实')
     if claimed_result_visible(s,initial) or result_visible(s,initial):return 'ready'
     actions=s.state.accounts.get(r.account.name,{}).get('actions',{})
-    if not isinstance(actions,dict):
-        raise hs.PendingError('忍者测验单人入口与原动作账本未确认，暂不进入')
+    require_verified(isinstance(actions,dict), '忍者测验单人入口与原动作账本未确认，暂不进入')
     if any(str(key).startswith('daily_quiz_') and isinstance(row,dict) and row.get('status')=='pending'
            for key,row in actions.items()):
         raise hs.PendingError('原测验操作结果未核实，日常完成标记不能代替原操作对账')
@@ -155,8 +153,7 @@ def run_steps(r):
             if new_position != position:
                 position = new_position
                 deadline = time.monotonic()+60
-            if time.monotonic() >= min(deadline,total):
-                raise hs.PendingError('测验寻路未到达：60秒位置无进展或总寻路超过5分钟')
+            pending_if(time.monotonic() >= min(deadline,total), '测验寻路未到达：60秒位置无进展或总寻路超过5分钟')
             s.wait_interruptible(.5)
     if not initial_result and start_dialog_visible(s,s.capture()):
         r.once('quiz_start.bmp',(800,540,1000,650),40,10,'daily_quiz_start_'+s.diagnostics.identifier)
@@ -167,12 +164,10 @@ def run_steps(r):
         yield
         s.check_stop()
         frame = s.capture()
-        if not solo_verified(r, frame):
-            raise hs.PendingError('测验中单人状态无法确认，停止答题')
+        require_verified(solo_verified(r, frame), '测验中单人状态无法确认，停止答题')
         button=claim_button_template(s,frame)
         if button:
-            if not r.visible('quiz_zero.bmp',(1150,413,1250,445),frame,.95):
-                raise hs.PendingError('领取按钮出现但未确认剩余题目为0')
+            require_verified(r.visible('quiz_zero.bmp',(1150,413,1250,445),frame,.95), '领取按钮出现但未确认剩余题目为0')
             s.save_raw_evidence(frame, r.account, 'quiz_zero', 'verified')
             for key, status in rec.get('submissions', {}).items():
                 if status == 'submitted' and s.state.action_status(r.account.name,'daily_quiz_submit_'+key)=='pending':
@@ -182,8 +177,7 @@ def run_steps(r):
             name,threshold=button
             for sample in range(3):
                 frame=s.content_guard(r.account,[name],anchor_threshold=threshold)
-                if claim_button_template(s,frame)!=(name,threshold):
-                    raise hs.PendingError('测验领奖按钮未连续确认，未发送点击')
+                pending_if(claim_button_template(s,frame)!=(name,threshold), '测验领奖按钮未连续确认，未发送点击')
                 if sample<2:s.wait_interruptible(.2)
             r.click(name,(550,300,1350,850),30,10,'daily_quiz_finish',
                     [name],True,threshold=threshold,anchor_threshold=threshold,
@@ -195,8 +189,7 @@ def run_steps(r):
                 stable=stable+1 if claimed_result_visible(s,after) else 0
                 if stable>=3:claimed=True;break
                 s.wait_interruptible(.3)
-            if not claimed:
-                raise hs.PendingError('领取后未连续核实禁用状态，保留原领奖凭据')
+            require_verified(claimed, '领取后未连续核实禁用状态，保留原领奖凭据')
             finish_claimed_result(r, after)
             return
         if not r.visible('quiz_page.bmp',PAGE,frame):

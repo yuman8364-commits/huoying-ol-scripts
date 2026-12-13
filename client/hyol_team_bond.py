@@ -2,6 +2,7 @@
 from pathlib import Path
 import time
 
+from hyol_errors import pending_if, require_verified
 import hyol_scheduler as hs
 from hyol_bond import BondRunner, BOND_READY_ROI, BOND_RESULT_ROI
 
@@ -67,8 +68,7 @@ class TeamBondDriver(BondRunner):
 
     def member_accounts(self):
         bound = {self.scheduler._bound_identity_names.get(a.index): a for a in self.scheduler.accounts}
-        if any(name not in bound for name in self.slot['members']):
-            raise hs.PendingError('羁绊目标缺少队员标签，不能只读队长就结束')
+        pending_if(any(name not in bound for name in self.slot['members']), '羁绊目标缺少队员标签，不能只读队长就结束')
         return [(name, bound[name]) for name in self.slot['members']]
 
     def settle_member_result(self, frame):
@@ -115,16 +115,14 @@ class TeamBondDriver(BondRunner):
             if (s.template(header,(800,380,1120,500),frame,threshold=.98)[0]
                     and s.template(button,(850,580,1050,700),frame,threshold=.98)[0]):
                 action=row['action']+'_reward_confirm'
-                if s.state.action_status(self.account.name,action)!='new':
-                    raise hs.PendingError('原击杀宝箱奖励确认仍未决或重现，不重复确认')
+                pending_if(s.state.action_status(self.account.name,action)!='new', '原击杀宝箱奖励确认仍未决或重现，不重复确认')
                 row['reward_evidence']=str(s.save_raw_evidence(frame,self.account,'bond_kill_chest_reward','verified'))
                 row['reward_action']=action
                 self.save_request()
                 if not s.click_template(self.account,button,(850,580,1050,700),20,9,action,[header,button],
                                         irreversible=True,threshold=.98,anchor_threshold=.98):
                     raise hs.PendingError('击杀宝箱奖励确认控件变化，原领取保留')
-                if not s.wait_absent(header,(800,380,1120,500),8,threshold=.98):
-                    raise hs.PendingError('击杀宝箱奖励确认已发送，窗口尚未消失')
+                require_verified(s.wait_absent(header,(800,380,1120,500),8,threshold=.98), '击杀宝箱奖励确认已发送，窗口尚未消失')
                 s.commit_action(self.account,action,'该次上方击杀宝箱奖励确认窗已消失；不计为战斗')
                 self.next_poll_seconds=.6
                 return True
@@ -151,8 +149,7 @@ class TeamBondDriver(BondRunner):
                     continue
             row['after_evidence']=str(s.save_raw_evidence(frame,self.account,'bond_kill_chest_transition','observed'))
             self.save_request()
-            if time.time()-row['sent_at']>20:
-                raise hs.PendingError('击杀宝箱领取已发送，下一档奖励尚未核实；不重复领取或匹配')
+            pending_if(time.time()-row['sent_at']>20, '击杀宝箱领取已发送，下一档奖励尚未核实；不重复领取或匹配')
             self.next_poll_seconds=.6
             return True
         return False
@@ -162,17 +159,14 @@ class TeamBondDriver(BondRunner):
         s, rec = self.scheduler, self.request
         cap=values['kill_cap']
         rows=rec.setdefault('kill_chest_claims',{}).setdefault(name,{})
-        if str(cap) in rows:
-            raise hs.PendingError('原击杀宝箱档位仍显示，不重复领取')
+        pending_if(str(cap) in rows, '原击杀宝箱档位仍显示，不重复领取')
         anchor=s.template('bond_ready_anchor.bmp',(1000,200,1500,450),frame,threshold=.98)
-        if not anchor[0] or values['kills']<cap:
-            raise hs.PendingError('当前上方击杀宝箱尚未正向达标')
+        pending_if(not anchor[0] or values['kills']<cap, '当前上方击杀宝箱尚未正向达标')
         dx,dy=anchor[2]-1111,anchor[3]-271
         roi=tuple(v+(dx if i%2==0 else dy) for i,v in enumerate(KILLS_ROI))
         signature=hs.image_hash(frame.crop(roi))
         action=f'bond_{rec["run_id"]}_kill_chest_{self.account.index}_{cap}'
-        if s.state.action_status(self.account.name,action)!='new':
-            raise hs.PendingError('原击杀宝箱领取动作仍需对账，不重复点击')
+        pending_if(s.state.action_status(self.account.name,action)!='new', '原击杀宝箱领取动作仍需对账，不重复点击')
         row=rows[str(cap)]=dict(status='pending',before=values,action=action,sent_at=time.time(),
             cumulative_before=claimed_kills(rec,name)+values['kills'],
             before_evidence=str(s.save_raw_evidence(frame,self.account,'bond_kill_chest_before','verified')))
@@ -202,8 +196,7 @@ class TeamBondDriver(BondRunner):
             if sample==0:
                 s.wait_interruptible(.25)
                 frame=s.capture()
-        if values[0]!=values[1]:
-            raise hs.PendingError('队长羁绊积分或击杀数两帧不一致')
+        pending_if(values[0]!=values[1], '队长羁绊积分或击杀数两帧不一致')
         if not rec.get('captain_lobby_identity'):
             rec['captain_lobby_identity']=dict(owner=name,rows=lobby_identity(frame,s.templates),samples=samples,evidence=samples[-1])
         current=values[-1]
@@ -238,8 +231,7 @@ class TeamBondDriver(BondRunner):
         if self.ready_visible(frame):self.close_ready()
         else:
             from hyol_navigation import return_to_leaf
-            if return_to_leaf(s,self.account,allow_pending_navigation=True) is not True:
-                raise hs.PendingError('队长羁绊目标完成后回村尚未确认')
+            pending_if(return_to_leaf(s,self.account,allow_pending_navigation=True) is not True, '队长羁绊目标完成后回村尚未确认')
         self.request['member_home_evidence']={self.slot['owner']:str(s.save_raw_evidence(
             s.capture(),self.account,'bond_goal_captain_home','verified'))}
         self.save_request()
@@ -288,19 +280,15 @@ class TeamBondDriver(BondRunner):
 
     def close_ready(self):
         s = self.scheduler
-        if not self.ready_visible_stable():
-            raise hs.PendingError('羁绊准备页未连续确认，不能退出或重复匹配')
-        if not s.click_template(self.account, CLOSE, CLOSE_ROI, 12, 12,
-                                'pipeline_bond_close', ['bond_ready_anchor.bmp', CLOSE],
-                                threshold=.98, anchor_threshold=.98):
-            raise hs.PendingError('羁绊退出按钮未确认')
-        if not s.wait_absent('bond_ready_anchor.bmp', BOND_READY_ROI, 8, threshold=.92):
-            raise hs.PendingError('羁绊退出尚未确认')
+        require_verified(self.ready_visible_stable(), '羁绊准备页未连续确认，不能退出或重复匹配')
+        require_verified(s.click_template(self.account, CLOSE, CLOSE_ROI, 12, 12, 'pipeline_bond_close',
+                             ['bond_ready_anchor.bmp', CLOSE], threshold=.98, anchor_threshold=.98),
+                         '羁绊退出按钮未确认')
+        require_verified(s.wait_absent('bond_ready_anchor.bmp', BOND_READY_ROI, 8, threshold=.92), '羁绊退出尚未确认')
         from hyol_identity_overlays import dismiss_identity_overlays
         dismiss_identity_overlays(s, self.account, s.capture(), only_kind='bond_points_result')
         from hyol_navigation import return_to_leaf
-        if return_to_leaf(s, self.account, allow_pending_navigation=True) is not True:
-            raise hs.PendingError('羁绊退出后尚未确认木叶村')
+        pending_if(return_to_leaf(s, self.account, allow_pending_navigation=True) is not True, '羁绊退出后尚未确认木叶村')
 
     def enter_ready(self, frame):
         """Use the named 羁绊对决 daily row, never a lookalike toolbar icon."""
@@ -331,13 +319,11 @@ class TeamBondDriver(BondRunner):
             self.save_request()
             return
         if rec.get('npc_entry_sent'):
-            if time.time()-rec['npc_entry_sent_at']>90:
-                raise hs.PendingError('伊鲁卡入场后90秒未确认羁绊准备页，保留原请求')
+            pending_if(time.time()-rec['npc_entry_sent_at']>90, '伊鲁卡入场后90秒未确认羁绊准备页，保留原请求')
             return
         if rec.get('participate_sent'):
             return  # Original navigation awaits its named NPC dialogue.
-        if time.time()-rec['navigation_started_at']>90:
-            raise hs.PendingError('羁绊日常入口90秒未确认准备页，保留原导航')
+        pending_if(time.time()-rec['navigation_started_at']>90, '羁绊日常入口90秒未确认准备页，保留原导航')
         if not daily_page_present(s,frame):
             if s.main_ready(frame):
                 if not s.click_template(self.account,'daily_practice_toolbar.bmp',(651,69,851,169),20,20,
@@ -361,8 +347,7 @@ class TeamBondDriver(BondRunner):
                 raise hs.PendingError('羁绊参与按钮未确认')
             return
         if s.template('team_pvp_entry.bmp',(490,300,1080,720),frame,threshold=.90)[0]:
-            if rec.get('row_clicks',0)>=3:
-                raise hs.PendingError('羁绊对决已点选三次，详情尚未确认')
+            pending_if(rec.get('row_clicks',0)>=3, '羁绊对决已点选三次，详情尚未确认')
             if not s.click_template(self.account,'team_pvp_entry.bmp',(490,300,1080,720),35,20,
                     'pipeline_bond_select_named_row',['team_pvp_entry.bmp']):
                 raise hs.PendingError('羁绊对决活动行变化')
@@ -394,8 +379,7 @@ class TeamBondDriver(BondRunner):
         s, rec = self.scheduler, self.request
         self.next_poll_seconds = .6
         self.ensure_predecessors()
-        if len(self.slot.get('members', ())) != 2:
-            raise hs.PendingError('羁绊只能二人开打；当前人数不是二人，不匹配、不踢人')
+        pending_if(len(self.slot.get('members', ())) != 2, '羁绊只能二人开打；当前人数不是二人，不匹配、不踢人')
         phase = rec.get('phase', 'ready')
         frame = s.switch_account(self.account, verify=False)
         self._account = s.by_name[self.account.name]
@@ -436,14 +420,12 @@ class TeamBondDriver(BondRunner):
             return
         if phase == 'ready':
             if self.ready_visible(frame):
-                if not getattr(self.owner, 'preformed_duos', False):
-                    raise hs.PendingError('羁绊准备页的原队伍未关联，不退出或重新开战')
+                require_verified(getattr(self.owner, 'preformed_duos', False), '羁绊准备页的原队伍未关联，不退出或重新开战')
                 rec.update(status='running', phase='entering', entered_at=time.time(),
                            team_evidence=self.slot.get('team_evidence'))
                 self.save_request()
                 return
-            if not s.main_ready():
-                raise hs.PendingError('羁绊开场前尚未确认主界面')
+            require_verified(s.main_ready(), '羁绊开场前尚未确认主界面')
             members = tuple(self.slot['members'])
             evidence = self.slot.get('team_evidence')
             if not getattr(self.owner, 'preformed_duos', False):
@@ -462,8 +444,7 @@ class TeamBondDriver(BondRunner):
                 return
             if not self.ready_visible_stable():
                 return
-            if not rec.get('team_evidence'):
-                raise hs.PendingError('羁绊缺少当前二人成员凭据，不匹配')
+            require_verified(rec.get('team_evidence'), '羁绊缺少当前二人成员凭据，不匹配')
             if self.goal['mode'] != 'battles':
                 reached = self.goal_reached()
                 if reached is None:
@@ -473,15 +454,13 @@ class TeamBondDriver(BondRunner):
                     self.save_request()
                     self.event('bond_goal_reached', goal=self.goal, completed=rec['completed'])
                     return
-                if rec['completed'] >= rec['requested']:
-                    raise hs.PendingError('羁绊已到99场观察上限但实际目标未达成，保留进度')
+                pending_if(rec['completed'] >= rec['requested'], '羁绊已到99场观察上限但实际目标未达成，保留进度')
             # Bond hides the village role strip. The pipeline's bound tab
             # owns this page; do not reopen rooms or recheck party members.
             self.start_battle(rec['completed'] + 1)
             self.watchdog = hs.BattleWatchdog.from_config(s.config)
             return
-        if phase not in ('match_pending', 'running', 'result_confirmed'):
-            raise hs.PendingError('羁绊阶段未知，保留原轮次')
+        pending_if(phase not in ('match_pending', 'running', 'result_confirmed'), '羁绊阶段未知，保留原轮次')
         battle = rec['completed'] + 1
         self.watchdog = self.watchdog or hs.BattleWatchdog.from_config(s.config)
         result = s._team_result_template(frame)
@@ -503,8 +482,7 @@ class TeamBondDriver(BondRunner):
                    and s.template('bond_search_opponent_hint_20261030.bmp',(780,580,1120,680),frame,threshold=.98)[0])
         if waiting or searching:
             action=f'bond_{rec["run_id"]}_battle_{battle}_match'
-            if s.state.action_status(self.account.name,action) not in ('pending','done'):
-                raise hs.PendingError('等待战斗页没有本轮原匹配凭据，不重开')
+            pending_if(s.state.action_status(self.account.name,action) not in ('pending','done'), '等待战斗页没有本轮原匹配凭据，不重开')
             started=rec.setdefault('match_wait_started_at',time.time())
             found=rec.setdefault('match_found_wait_started_at',time.time()) if waiting else None
             self.save_request()
@@ -515,8 +493,7 @@ class TeamBondDriver(BondRunner):
             self.event('bond_original_match_wait',battle=battle,detail='等待同一原匹配进入战斗，未取消或重发')
             return
         if self.ready_visible(frame):
-            if not self.result_was_observed(battle):
-                raise hs.PendingError('羁绊返回准备页但没有该场真实结算，不计完成、不重开')
+            require_verified(self.result_was_observed(battle), '羁绊返回准备页但没有该场真实结算，不计完成、不重开')
             if not self.ready_visible_stable():
                 return
             self.reconcile_battle_actions(battle)
@@ -543,6 +520,5 @@ class TeamBondDriver(BondRunner):
             if not s.click_template(self.account, 'battle_auto_off.bmp', hs.BATTLE_AUTO_ROI, 29,29,
                                     f'bond_{rec["run_id"]}_battle_{battle}_auto', ['battle_auto_off.bmp']):
                 raise hs.PendingError('羁绊自动战斗按钮变化')
-            if not s._wait_battle_auto_on(5):
-                raise hs.PendingError('羁绊自动战斗开启尚未确认')
+            require_verified(s._wait_battle_auto_on(5), '羁绊自动战斗开启尚未确认')
         self.next_poll_seconds = 3

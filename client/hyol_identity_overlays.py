@@ -3,6 +3,8 @@ import hashlib
 import time
 import uuid
 
+from hyol_errors import pending_if
+
 
 def _trial_notice_fingerprint(frame):
     import hyol_scheduler as hs
@@ -273,15 +275,12 @@ def dismiss_identity_overlays(s, account, frame=None, *, only_kind=None, frame_p
             return frame
         if expected[0].startswith('preparation_panel_'):
             preparation_layers += 1
-            if preparation_layers > 6:
-                raise hs.PendingError('普通面板超过六层，保留待核实')
+            pending_if(preparation_layers > 6, '普通面板超过六层，保留待核实')
         elif expected[0] != 'arena_trial_notice':
             nontrial_layers += 1
-            if nontrial_layers > 3:
-                raise hs.PendingError('身份遮挡页面超过三层，保留待核实')
+            pending_if(nontrial_layers > 3, '身份遮挡页面超过三层，保留待核实')
         if expected[0].startswith('blocked_'):
-            if expected[0] == 'blocked_content_loading':
-                raise hs.PendingError('资源加载遮罩仍在进行，未点击下层关闭按钮')
+            pending_if(expected[0] == 'blocked_content_loading', '资源加载遮罩仍在进行，未点击下层关闭按钮')
             raise hs.PendingError('身份遮挡页面标题已确认，但其独立关闭X未确认；未点击下层窗口')
         def require(current):
             observed = inspect(s,current)
@@ -313,8 +312,7 @@ def dismiss_identity_overlays(s, account, frame=None, *, only_kind=None, frame_p
                 and row.get('session') == session and row.get('tab_x') == account.tab_x
                 and row.get('title_hash') == title_hash and row.get('kind') == expected[0]]
         held = [key for key in held if _same_pending_notice(s,records[key],expected)]
-        if held:
-            raise hs.PendingError('原身份遮挡X关闭请求尚未核实，不重复点击')
+        pending_if(held, '原身份遮挡X关闭请求尚未核实，不重复点击')
         identifier = uuid.uuid4().hex
         before = str(s.save_raw_evidence(frame,account,'identity_overlay_'+expected[0],'before'))
         row = dict(status='pending',kind=expected[0],session=session,tab_x=account.tab_x,
@@ -323,39 +321,14 @@ def dismiss_identity_overlays(s, account, frame=None, *, only_kind=None, frame_p
                    notice_fingerprint=expected[7] if expected[0] == 'arena_trial_notice' else None)
         records[identifier] = row
         hs.atomic_json(path,records)
-        names = ('active','generic_current_tab_x','current_account_only','_verified_current_mask')
-        missing = object()
-        prior = {name:getattr(s,name,missing) for name in names}
-        guard_override = s.__dict__.get('content_guard',missing)
-        original_guard = s.content_guard
-        def overlay_guard(selected,page_anchors=(),anchor_threshold=None):
-            if selected != account:
-                raise hs.SafetyError('身份遮挡关闭仅允许当前已观察标签')
-            current = original_guard(selected,page_anchors,anchor_threshold=anchor_threshold)
-            require(current)
-            return current
-        try:
-            s.active = account
-            s.generic_current_tab_x = account.tab_x
-            s.current_account_only = account.name
-            s._verified_current_mask = None
-            s.content_guard = overlay_guard
+        from hyol_accounts import observed_tab
+        with observed_tab(s, account, require, '身份遮挡关闭仅允许当前已观察标签'):
             if not s.click_template(account,expected[1],expected[2],expected[3],expected[4],
                     'identity_overlay_close_'+identifier,[expected[1]],threshold=.98,anchor_threshold=.98):
                 records = read_checkpoint(path)
                 records[identifier] = dict(row,status='not_sent',detail='点击接口正向确认未发送输入')
                 hs.atomic_json(path,records)
                 raise hs.PendingError('身份遮挡页面关闭X点击前变化，原请求保留')
-        finally:
-            if guard_override is missing:
-                s.__dict__.pop('content_guard',None)
-            else:
-                s.content_guard = guard_override
-            for name,value in prior.items():
-                if value is missing:
-                    s.__dict__.pop(name,None)
-                else:
-                    setattr(s,name,value)
         deadline = time.monotonic()+12
         stable = 0
         replacement_notice = None
@@ -378,8 +351,7 @@ def dismiss_identity_overlays(s, account, frame=None, *, only_kind=None, frame_p
             if stable == 3:
                 after = str(s.save_raw_evidence(frame,account,'identity_overlay_'+expected[0],'verified'))
                 records = read_checkpoint(path)
-                if records.get(identifier) != row:
-                    raise s.PendingError('遮挡关闭凭据被并发更新，保留待核实')
+                pending_if(records.get(identifier) != row, '遮挡关闭凭据被并发更新，保留待核实')
                 records[identifier] = dict(row,status='done',evidence=after,finished_at=hs.now_iso(),
                                            main_ready=s.main_ready(frame))
                 hs.atomic_json(path,records)
@@ -389,6 +361,5 @@ def dismiss_identity_overlays(s, account, frame=None, *, only_kind=None, frame_p
         else:
             raise hs.PendingError('身份遮挡X已发送，页面关闭未连续确认；不重复点击')
     remaining = inspect(s,frame)
-    if remaining is not None and (only_kind is None or remaining[0] == only_kind):
-        raise hs.PendingError('已确认通知超过八层，保留待核实')
+    pending_if(remaining is not None and (only_kind is None or remaining[0] == only_kind), '已确认通知超过八层，保留待核实')
     return frame

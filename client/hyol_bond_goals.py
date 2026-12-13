@@ -5,6 +5,7 @@ from functools import lru_cache
 import numpy as np
 from PIL import Image, ImageOps
 
+from hyol_errors import pending_if, require_verified
 import hyol_scheduler as hs
 
 MODES = ('battles', 'kills', 'score')
@@ -104,18 +105,15 @@ def team_goal(owner, index):
 def parse_kills(text):
     compact = re.sub(r'\s+', '', text).replace('／', '/')
     match = re.search(r'(\d{1,3})/(\d{1,3})', compact)
-    if not match or '击杀' not in compact or '忍者' not in compact:
-        raise hs.PendingError('羁绊右侧击杀数文字和分母尚未确认，不继续匹配')
+    pending_if(not match or '击杀' not in compact or '忍者' not in compact, '羁绊右侧击杀数文字和分母尚未确认，不继续匹配')
     value, cap = map(int, match.groups())
-    if not 1 <= cap <= 999 or not 0 <= value <= 999:
-        raise hs.PendingError('羁绊击杀数范围无法核验')
+    pending_if(not 1 <= cap <= 999 or not 0 <= value <= 999, '羁绊击杀数范围无法核验')
     return value, cap
 
 
 def parse_score(text):
     compact = re.sub(r'\s+', '', text)
-    if not re.fullmatch(r'\d{1,5}', compact):
-        raise hs.PendingError('羁绊段位积分数字尚未确认，不继续匹配')
+    require_verified(re.fullmatch(r'\d{1,5}', compact), '羁绊段位积分数字尚未确认，不继续匹配')
     return int(compact)
 
 
@@ -123,8 +121,7 @@ def counters(frame, store=None):
     from hyol_ocr import recognize
     store = store or hs.TemplateStore(.98)
     anchor = store.match(frame, hs.ASSETS/'bond_ready_anchor.bmp', (1000,200,1500,450), threshold=.98)
-    if not anchor[0]:
-        raise hs.PendingError('羁绊积分和击杀数缺少当前面板定位')
+    require_verified(anchor[0], '羁绊积分和击杀数缺少当前面板定位')
     dx, dy = anchor[2]-1111, anchor[3]-271
     def crop(roi):
         x1,y1,x2,y2 = roi
@@ -137,8 +134,7 @@ def counters(frame, store=None):
         if not groups or column > groups[-1][-1]+1:
             groups.append([])
         groups[-1].append(int(column))
-    if not 1 <= len(groups) <= 5:
-        raise hs.PendingError('羁绊积分字形数量无法核验')
+    require_verified(1 <= len(groups) <= 5, '羁绊积分字形数量无法核验')
     cache = getattr(store,'_bond_counter_cache',None)
     if not isinstance(cache,dict):
         cache = store._bond_counter_cache = {}
@@ -153,8 +149,7 @@ def counters(frame, store=None):
         if text is None:
             text = re.sub(r'\s+','',recognize(digits)['text'])
         score = parse_score(text)
-        if len(text) != len(groups):
-            raise hs.PendingError('羁绊积分数字与实际字形数量不一致，不采用截断读数')
+        pending_if(len(text) != len(groups), '羁绊积分数字与实际字形数量不一致，不采用截断读数')
         cache[score_key] = score
     kill_image = crop(KILLS_ROI)
     kill_key = ('kills',kill_image.tobytes())
@@ -169,16 +164,14 @@ def counters(frame, store=None):
         for column in columns:
             if not groups or column>groups[-1][-1]+1:groups.append([])
             groups[-1].append(int(column))
-        if not 3<=len(groups)<=7:
-            raise hs.PendingError('羁绊击杀计数字形数量无法核验')
+        require_verified(3<=len(groups)<=7, '羁绊击杀计数字形数量无法核验')
         patch=colored[:,columns[0]:columns[-1]+1]
         digits=Image.fromarray(np.where(patch,0,255).astype(np.uint8))
         digits=ImageOps.expand(digits.resize((digits.width*12,digits.height*12)),border=24,fill=255)
         ratio=exact_score_digits(colored,groups,'kill')
         if ratio is None:
             ratio=re.sub(r'\s+','',recognize(digits)['text']).replace('／','/')
-        if not re.fullmatch(r'\d{1,3}/\d{1,3}',ratio) or len(ratio)!=len(groups):
-            raise hs.PendingError('羁绊击杀数字与实际字形数量不一致，不采用截断或猜测读数')
+        pending_if(not re.fullmatch(r'\d{1,3}/\d{1,3}',ratio) or len(ratio)!=len(groups), '羁绊击杀数字与实际字形数量不一致，不采用截断或猜测读数')
         cache[kill_key] = parse_kills('击杀敌方忍者：'+ratio)
     kills, cap = cache[kill_key]
     while len(cache)>64:

@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import uuid
 
+from hyol_errors import pending_if, require_verified
 import hyol_scheduler as hs
 
 
@@ -44,13 +45,10 @@ def prepare_remaining_ranking(r, acknowledgement):
         raise hs.PendingError('手动活动确认与原账号、运行或日期不一致')
     if rec.get('manual_activity_ack_sha256')==digest:return
     if rec.get('status')=='done' and rec.get('zero_verified') is True:return
-    if rec.get('phase') not in ('start_pending','confirmed'):
-        raise hs.PendingError('当前原场仍需自己的结果处理，未切换剩余次数范围')
+    pending_if(rec.get('phase') not in ('start_pending','confirmed'), '当前原场仍需自己的结果处理，未切换剩余次数范围')
     before=rec.get('before')
-    if type(before) is not int or not 1<=before<=10:
-        raise hs.PendingError('原挑战次数未核实')
-    if not ranking.original_start_witness_valid(r,rec):
-        raise hs.PendingError('原开战和次数写前凭据未通过校验，未重建剩余范围')
+    pending_if(type(before) is not int or not 1<=before<=10, '原挑战次数未核实')
+    require_verified(ranking.original_start_witness_valid(r,rec), '原开战和次数写前凭据未通过校验，未重建剩余范围')
     base=ranking.action_base(rec,rec.get('completed',0)+1)
     actions=s.state.accounts[r.account.name].get('actions',{})
     pending={name:row for name,row in actions.items() if isinstance(row,dict)

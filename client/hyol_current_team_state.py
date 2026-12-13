@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import uuid
 
+from hyol_errors import pending_if, require_verified
 import hyol_scheduler as hs
 from hyol_checkpoints import (read_checkpoint, decode_mask, encode_mask,
                               source_token, merge_pending_action, action_versions,resolve_action,
@@ -19,18 +20,15 @@ ALL_PREFIXES = ('bond_','arena3v3_','grocery_')
 
 
 def _material(value):
-    if not isinstance(value,dict):
-        raise hs.PendingError('当前账号活动缺少已核实身份素材')
+    require_verified(isinstance(value,dict), '当前账号活动缺少已核实身份素材')
     shape=value.get('shape')
     if (not isinstance(shape,(list,tuple)) or len(shape)!=2
             or any(type(n) is not int or not 1<=n<=512 for n in shape)):
         raise hs.PendingError('当前账号活动身份尺寸无效')
     mask=decode_mask(value.get('mask'),tuple(shape))
-    if int(mask.sum())<50:
-        raise hs.PendingError('当前账号活动身份文字不足，不能关联历史记录')
+    pending_if(int(mask.sum())<50, '当前账号活动身份文字不足，不能关联历史记录')
     kind=value.get('kind','world')
-    if not isinstance(kind,str) or not re.fullmatch(r'[a-z][a-z0-9_]{0,47}',kind):
-        raise hs.PendingError('当前账号活动身份类型无效')
+    pending_if(not isinstance(kind,str) or not re.fullmatch(r'[a-z][a-z0-9_]{0,47}',kind), '当前账号活动身份类型无效')
     return dict(mask=encode_mask(mask),shape=list(shape),kind=kind)
 
 
@@ -56,8 +54,7 @@ def _request(value):
 
 class CurrentTeamLedger:
     def __init__(self,runner,task,request_key,material=None,*,activity_day=None):
-        if task not in TASK_PREFIXES:
-            raise hs.PendingError('当前账号持久活动类型无效')
+        pending_if(task not in TASK_PREFIXES, '当前账号持久活动类型无效')
         self.runner,self.scheduler,self.account=runner,runner.scheduler,runner.account
         self.task,self.request_key=task,_request(request_key)
         self.root=Path(self.scheduler.identity_directory).resolve()
@@ -65,8 +62,7 @@ class CurrentTeamLedger:
         self.day=self.scheduler.state.day if activity_day is None else activity_day
         try:valid_day=isinstance(self.day,str) and date.fromisoformat(self.day).isoformat()==self.day
         except ValueError:valid_day=False
-        if not valid_day:
-            raise hs.PendingError('当前账号活动执行日期无效')
+        require_verified(valid_day, '当前账号活动执行日期无效')
         self.source=self._path(self.scheduler.state.account_paths[self.account.name],file=True)
         if material is None:
             material=getattr(self.scheduler,'_dynamic_identity_materials',{}).get(self.account.name)
@@ -200,8 +196,7 @@ class CurrentTeamLedger:
         done=old.get('status')=='done' and old.get('task_completed') is True
         deferred=dict(task=self.task,day=old.get('activity_day'),record=old,actions=actions,
                       source_state_file=str(self.source),source_state_files=[])
-        if not done and not self._unstarted_deferred(deferred):
-            raise hs.PendingError('旧活动日进度尚未核实，保留原记录，不新建活动日目标')
+        pending_if(not done and not self._unstarted_deferred(deferred), '旧活动日进度尚未核实，保留原记录，不新建活动日目标')
         archive=dict(task=self.task,owner=self.owner,original_record=old,actions=deepcopy(actions),
                      source_state_file=str(self.source),counted_as_current_completion=False)
         digest=hashlib.sha256(json.dumps(archive,ensure_ascii=False,sort_keys=True).encode()).hexdigest()
@@ -220,8 +215,7 @@ class CurrentTeamLedger:
 
     @staticmethod
     def _validate_owner(owner):
-        if not isinstance(owner,str) or not re.fullmatch(r'current_[0-9a-f]{32}',owner):
-            raise hs.PendingError('活动稳定身份编号无效')
+        pending_if(not isinstance(owner,str) or not re.fullmatch(r'current_[0-9a-f]{32}',owner), '活动稳定身份编号无效')
 
     @staticmethod
     def _digest(path):
@@ -235,8 +229,7 @@ class CurrentTeamLedger:
         if cached and cached[0]==fingerprint:return deepcopy(cached[1])
         data=read_checkpoint(path)
         after=path.stat()
-        if fingerprint!=(after.st_mtime_ns,after.st_size):
-            raise hs.PendingError('活动原记录正在变化，请等待原执行者结束')
+        pending_if(fingerprint!=(after.st_mtime_ns,after.st_size), '活动原记录正在变化，请等待原执行者结束')
         self._read_cache[str(path)]=(fingerprint,deepcopy(data))
         return data
 
@@ -340,8 +333,7 @@ class CurrentTeamLedger:
         for owner,row in self.registry['owners'].items():
             if owner==self.owner:continue
             best=max((_score(observed,_material(v)) for v in row.get('materials',[])),default=0.)
-            if best>=.92 or best>=.80 and self._owner_unfinished(owner):
-                raise hs.PendingError('活动页姓名与其他角色历史身份冲突，保留当前队伍')
+            pending_if(best>=.92 or best>=.80 and self._owner_unfinished(owner), '活动页姓名与其他角色历史身份冲突，保留当前队伍')
         if observed not in self.materials:self.materials.append(observed)
         self.check_history()
 
@@ -411,10 +403,8 @@ class CurrentTeamLedger:
         return True
 
     def save(self):
-        if self._digest(self.path)!=self._ledger_digest:
-            raise hs.PendingError('本号活动游标被另一入口修改，保留双方原记录')
-        if self._digest(self.registry_path)!=self._registry_digest:
-            raise hs.PendingError('活动身份目录被另一入口修改，保留原身份')
+        pending_if(self._digest(self.path)!=self._ledger_digest, '本号活动游标被另一入口修改，保留双方原记录')
+        pending_if(self._digest(self.registry_path)!=self._registry_digest, '活动身份目录被另一入口修改，保留原身份')
         actions={key:deepcopy(row) for key,row in self.scheduler.state.accounts[self.account.name].get('actions',{}).items()
                  if isinstance(key,str) and key.startswith(TASK_PREFIXES[self.task]) and isinstance(row,dict)}
         if _pending(actions) and (self.record.get('phase')=='done' or self.record.get('task_completed') is True):

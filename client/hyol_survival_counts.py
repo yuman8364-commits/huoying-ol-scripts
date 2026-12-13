@@ -44,23 +44,41 @@ def read_counter(frame: Image.Image, x: int, y: int, assets: Path) -> int | None
 
 def grade_candidates(frame: Image.Image, templates, assets: Path) -> list[dict]:
     from hyol_scheduler import ncc_map
-    from hyol_opencv import NUMERIC_MARGIN, exact_patch_score
+    from hyol_opencv import NUMERIC_MARGIN, correlation_map, exact_patch_score
     result = []
     roi = (650, 180, 1350, 760)
     backend = getattr(templates, 'backend', 'numpy')
     canvas = np.asarray(frame.crop(roi).convert('L'), dtype=np.uint8 if backend == 'opencv' else np.float64)
     prepared = {}
     spectra = getattr(templates, '_template_spectra', None)
-    for rank, (grade, name, dx, dy) in enumerate(GRADES):
-        badge = templates.load(assets / name)
-        scores = ncc_map(canvas, badge, prepared=prepared, template_cache=spectra, backend=backend)
-        fast = backend == 'opencv'
-        if fast and (abs(float(scores.max()) - .95) <= NUMERIC_MARGIN
-                     or np.count_nonzero(scores >= .95 - NUMERIC_MARGIN) > 1):
-            # Resolve cutoffs and overlapping peaks using the original
-            # float64 ordering before suppressing neighbours or capping hits.
-            scores = ncc_map(canvas, badge, template_cache=spectra)
-            fast = False
+
+    def score_map(badge):
+        if backend == 'opencv':
+            # Flat windows cannot reach the positive cutoff. Avoid building
+            # full variance maps unless a tie or boundary needs float64.
+            scores = correlation_map(canvas, badge, peak_only=True)
+            if scores is not None:
+                peak = float(scores.max())
+                if peak < .95 - NUMERIC_MARGIN:
+                    return None, False
+                if (peak > .95 + NUMERIC_MARGIN
+                        and np.count_nonzero(scores >= np.float64(.95 - NUMERIC_MARGIN)) == 1):
+                    return scores, True
+            return ncc_map(canvas, badge), False
+        return ncc_map(canvas, badge, prepared=prepared, template_cache=spectra, backend=backend), False
+
+    badges = [templates.load(assets / name) for _, name, _, _ in GRADES]
+    if backend == 'opencv':
+        from hyol_vision import _CORRELATIONS
+        try:
+            maps = list(_CORRELATIONS.map(score_map, badges))
+        except RuntimeError:  # May be shutting down or out of worker threads.
+            maps = list(map(score_map, badges))
+    else:
+        maps = map(score_map, badges)
+    for rank, ((grade, name, dx, dy), badge, (scores, fast)) in enumerate(zip(GRADES, badges, maps)):
+        if scores is None:
+            continue
         for _ in range(12):
             py, px = np.unravel_index(np.argmax(scores), scores.shape)
             score = float(scores[py, px])

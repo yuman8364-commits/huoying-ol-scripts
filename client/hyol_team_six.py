@@ -1,7 +1,6 @@
 """Anonymous six-tab team client. Selection is by visible tab position only."""
 from __future__ import annotations
 
-import ctypes
 from dataclasses import dataclass, replace
 from datetime import datetime
 import itertools
@@ -14,9 +13,11 @@ from tkinter import ttk
 import numpy as np
 from PIL import Image
 
+from hyol_errors import pending_if, require_verified
 import hyol_scheduler as hs
 from hyol_diagnostics import manual_pause_status
 from hyol_daily_tasks import VERSION
+from hyol_client_tools import TaskWindow
 
 
 TAB_XS = (180, 310, 445, 590, 730, 860)
@@ -117,8 +118,7 @@ def assign_friend_rows(
     allowed_slots: tuple[int, ...], min_score: float = .62, min_margin: float = .08,
 ) -> dict[int, int]:
     """Return row-y to tab-slot mapping only when every winner is unique."""
-    if not rows or len(rows) > len(allowed_slots):
-        raise hs.PendingError("好友列表与已打开标签无法一一对应")
+    pending_if(not rows or len(rows) > len(allowed_slots), "好友列表与已打开标签无法一一对应")
     scores = {(y, slot): name_shape_score(identities[slot], row)
               for y, row in rows.items() for slot in allowed_slots}
     candidates = []
@@ -132,8 +132,7 @@ def assign_friend_rows(
         ) < min_margin for y, slot in mapping.items()):
             continue
         candidates.append((sum(chosen), mapping))
-    if len(candidates) != 1:
-        raise hs.PendingError("好友名称画面匹配不唯一；未发送邀请")
+    pending_if(len(candidates) != 1, "好友名称画面匹配不唯一；未发送邀请")
     return candidates[0][1]
 
 
@@ -171,12 +170,10 @@ def room_member_assignment(frame: Image.Image, references: dict[str, np.ndarray]
                 or len(scores) > 1 and scores[0][0] - scores[1][0] < .06):
             raise hs.PendingError("组队房间存在未知或歧义角色，不能关联邀请")
         name = scores[0][2]
-        if name not in expected or name in assigned:
-            raise hs.PendingError("组队房间有额外或重复成员，保留原队伍")
+        pending_if(name not in expected or name in assigned, "组队房间有额外或重复成员，保留原队伍")
         assigned.append(name)
         start += height
-    if not assigned:
-        raise hs.PendingError("组队房间没有正向角色证据")
+    require_verified(assigned, "组队房间没有正向角色证据")
     return tuple(assigned)
 
 
@@ -301,8 +298,7 @@ class SixTabScheduler(hs.Scheduler):
                          and self.template(accept[1],(601,350,1301,750),frame,threshold=.98)[0])
             declining = (decline == (account.name,modal) and QUESTION in anchors
                          and account.name not in self.expected_invitation_members)
-            if not (accepting or declining):
-                raise hs.PendingError('邀请来源或原动作未核实，弹窗保留；不接受、不拒绝、不点击其他页面')
+            require_verified(accepting or declining, '邀请来源或原动作未核实，弹窗保留；不接受、不拒绝、不点击其他页面')
         if modal is None and self.template("team_invite_question_current.bmp", (500,300,1400,800), frame, threshold=.95)[0]:
             approved = getattr(self, "_approved_invitation", None)
             if (not approved or approved[0] != account.name or "team_invite_accept_yes.bmp" not in anchors
@@ -328,8 +324,7 @@ class SixTabScheduler(hs.Scheduler):
     def create_verified_team(self, team: hs.Team, leader: hs.Account) -> None:
         self.require_named_members(team.members)
         action = f"team{team.index}_create"
-        if self.state.action_status(leader.name, action) == "pending":
-            raise hs.PendingError("原建队结果待核实；不重复确认或新建队伍")
+        pending_if(self.state.action_status(leader.name, action) == "pending", "原建队结果待核实；不重复确认或新建队伍")
         self._creating_membership = action
         try:
             super().create_verified_team(team, leader)
@@ -362,19 +357,9 @@ class SixTabScheduler(hs.Scheduler):
         self._bound_identity_names = {}
         self._unavailable_reasons = {}
         self.event('generic_team_tabs_observed', title_centers=list(centers), close_clicks=0)
-        pid = hs.Win32.pid(self.hwnd)
-        handle = hs.Win32.kernel32.OpenProcess(hs.Win32.PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
-        if not handle:
-            raise hs.PendingError("无法核实浏览器会话")
-        try:
-            creation, end, kernel, user = (ctypes.c_ulonglong() for _ in range(4))
-            if not hs.Win32.kernel32.GetProcessTimes(handle, ctypes.byref(creation), ctypes.byref(end),
-                                                      ctypes.byref(kernel), ctypes.byref(user)):
-                raise hs.PendingError("无法读取浏览器会话起点")
-        finally:
-            hs.Win32.kernel32.CloseHandle(handle)
-        directory = self.shared_state_directory / f"window_{pid}_{self.hwnd}_{creation.value:x}"
-        self.session_token = f'{pid}:{self.hwnd}:{creation.value:x}'
+        from hyol_accounts import game_session_token
+        self.session_token = game_session_token(self, browser=True)
+        directory = self.shared_state_directory / ("window_" + self.session_token.replace(":", "_"))
         self.state = hs.StateStore([a.name for a in self.accounts], directory=directory)
         self.account_logs = {a.name: hs.JsonlLogger(hs.LOGS / "accounts" / f"{hs.slug(a.name)}.jsonl")
                              for a in self.accounts}
@@ -479,8 +464,7 @@ class SixTabScheduler(hs.Scheduler):
                 joint_names = first
                 for slot in self._session_identity:
                     account = self.accounts[slot-1]
-                    if account.name in aliases and aliases[account.name] != first[slot]:
-                        raise hs.PendingError('严格单帧身份与联合身份冲突，未关联断点')
+                    pending_if(account.name in aliases and aliases[account.name] != first[slot], '严格单帧身份与联合身份冲突，未关联断点')
                     aliases[account.name] = first[slot]
                 self.event('generic_team_joint_identity_verified', mapping=first,
                            matrix=matrix, second_matrix=second_matrix,
@@ -504,8 +488,7 @@ class SixTabScheduler(hs.Scheduler):
             raise hs.PendingError("队长和另外两个可核对标签不足；未发送邀请")
         selected_names = [self.accounts[slot-1].name for slot in self._session_identity]
         if all(name in aliases for name in selected_names):
-            if len(set(aliases.values())) != len(aliases):
-                raise hs.PendingError('组队标签身份重复，未关联断点')
+            pending_if(len(set(aliases.values())) != len(aliases), '组队标签身份重复，未关联断点')
             previous_state = self.state
             self.state = hs.StateStore(selected_names, directory=self.shared_state_directory, aliases=aliases)
             for name in selected_names:
@@ -547,8 +530,7 @@ class SixTabScheduler(hs.Scheduler):
         else:
             centers, observations, frames, unavailable = observe_accounts(self)
             mapping, refs = register_observations(self, observations)
-        if any(slot > len(centers) for slot in slots):
-            raise hs.PendingError('所选账号标签已不存在，原断点保留')
+        pending_if(any(slot > len(centers) for slot in slots), '所选账号标签已不存在，原断点保留')
         if tab_positions is not None and (set(tab_positions) != set(range(1,len(centers)+1))
                                          or set(tab_positions.values()) != set(centers)):
             raise hs.PendingError('恢复映射不是当前位置的完整排列')
@@ -610,8 +592,7 @@ class SixTabScheduler(hs.Scheduler):
             if not self.click_template(leader,'mail_close.bmp',(1301,249,1401,349),20,20,
                     'generic_friends_close_mail',['mail_ready_anchor.bmp'],threshold=.98):
                 raise hs.PendingError('好友入口前邮件面板关闭未确认')
-            if not self.wait_absent('mail_ready_anchor.bmp',(500,200,1420,850),5):
-                raise hs.PendingError('邮件面板尚未关闭，未点击好友')
+            require_verified(self.wait_absent('mail_ready_anchor.bmp',(500,200,1420,850),5), '邮件面板尚未关闭，未点击好友')
         if self.template('friends_panel_close.bmp',(1870,260,1920,350))[0]:
             return self.capture()
         core = self.click_template(leader, 'friends_toolbar_core_20261030.bmp', (1710,70,1740,125),
@@ -619,8 +600,7 @@ class SixTabScheduler(hs.Scheduler):
         if not core and not self.click_template(leader, "friends_toolbar.bmp", (1715,70,1770,120),
                                    12, 11, "generic_open_friends", ["anchor_top_menu.bmp"], threshold=.88):
             raise hs.PendingError("队长好友按钮未确认")
-        if not self.wait_template("friends_panel_close.bmp", (1870,260,1920,350), 5):
-            raise hs.PendingError("队长好友列表未打开")
+        require_verified(self.wait_template("friends_panel_close.bmp", (1870,260,1920,350), 5), "队长好友列表未打开")
         self.clear_transient_notifications(leader, self.capture())
         return self.capture()
 
@@ -628,8 +608,7 @@ class SixTabScheduler(hs.Scheduler):
         if not self.click_template(leader, "friends_panel_close.bmp", (1870,260,1920,350),
                                    10, 10, "generic_close_friends", ["friends_panel_close.bmp"]):
             raise hs.PendingError("好友列表关闭按钮未确认")
-        if not self.wait_absent("friends_panel_close.bmp", (1870,260,1920,350), 5):
-            raise hs.PendingError("好友列表未关闭")
+        require_verified(self.wait_absent("friends_panel_close.bmp", (1870,260,1920,350), 5), "好友列表未关闭")
 
     def _scroll_friends(self, leader: hs.Account, delta: int) -> None:
         self.content_guard(leader, ["friends_panel_close.bmp"])
@@ -677,8 +656,7 @@ class SixTabScheduler(hs.Scheduler):
             if requested is None:
                 frame = self._friends_top(leader)
                 yellow = yellow_friend_rows(frame)
-                if len(yellow) < 2 or not 35 <= yellow[1] - yellow[0] <= 65:
-                    raise hs.PendingError("好友列表顶部两个黄色高亮项未稳定确认；未发送邀请")
+                pending_if(len(yellow) < 2 or not 35 <= yellow[1] - yellow[0] <= 65, "好友列表顶部两个黄色高亮项未稳定确认；未发送邀请")
                 rows = {y: frame.crop((FRIEND_ROW_X, y, FRIEND_ROW_X+FRIEND_ROW_WIDTH, y+36))
                         for y in yellow[:2]}
                 mapping = assign_friend_rows(self._session_identity, rows,
@@ -699,8 +677,7 @@ class SixTabScheduler(hs.Scheduler):
 
     def _find_member_friend_row(self, frame: Image.Image, slot: int) -> int:
         leader = self.active
-        if leader is None:
-            raise hs.PendingError("队长标签未绑定")
+        pending_if(leader is None, "队长标签未绑定")
         return self._scan_member_row(leader, slot)
 
     def invite_member(self, team: hs.Team, leader: hs.Account, member: hs.Account) -> None:
@@ -724,8 +701,7 @@ class SixTabScheduler(hs.Scheduler):
                 row_y = self._find_member_friend_row(frame, member.index)
                 self.click_point(leader, FRIEND_ROW_X+55, row_y+18,
                                  f"team{team.index}_select_slot{member.index}", ["friends_panel_close.bmp"])
-                if not self.wait_template("friend_invite_team.bmp", (1760,350,1920,850), 4):
-                    raise hs.PendingError("邀请入队菜单未确认")
+                require_verified(self.wait_template("friend_invite_team.bmp", (1760,350,1920,850), 4), "邀请入队菜单未确认")
                 if not self.click_template(leader, "friend_invite_team.bmp", (1760,350,1920,850),
                                            30, 11, action, ["friend_invite_team.bmp"], irreversible=True):
                     raise hs.PendingError("邀请入队按钮消失")
@@ -750,8 +726,7 @@ class SixTabScheduler(hs.Scheduler):
             if not self.click_template(member, "team_invite_accept_yes.bmp", (751,500,1051,700),
                                        50,16,accepted,[origin,"team_invite_accept_yes.bmp"],irreversible=True):
                 raise hs.PendingError("邀请接受按钮消失")
-            if not self.wait_absent(origin, (601,350,1301,750), 5, threshold=.98):
-                raise hs.PendingError("邀请确认框仍在，接受结果待核实；不重复接受")
+            require_verified(self.wait_absent(origin, (601,350,1301,750), 5, threshold=.98), "邀请确认框仍在，接受结果待核实；不重复接受")
         finally:
             self._approved_invitation = None
             self.expected_invitation_members.discard(member.name)
@@ -763,8 +738,7 @@ class SixTabScheduler(hs.Scheduler):
         assets = {config.get(key.replace("VerifiedLeader", "InviteLeaderTemplate"), "")
                   for key, name in config.items() if key.endswith("VerifiedLeader") and name == canonical_name}
         assets = {name for name in assets if name and (hs.ASSETS/name).is_file()}
-        if len(assets) != 1:
-            raise hs.PendingError("实名队长缺少唯一邀请正文素材，未发送或重复邀请")
+        pending_if(len(assets) != 1, "实名队长缺少唯一邀请正文素材，未发送或重复邀请")
         return assets.pop()
 
     def _inspect_team_room(self, team: hs.Team, member: hs.Account, *, owner=False,
@@ -776,8 +750,7 @@ class SixTabScheduler(hs.Scheduler):
         self.switch_account(member)
         self.prepare_main(member)
         self.open_team_room(member, f"team{team.index}_inspect_member{member.index}")
-        if not self.wait_template("team_room_close.bmp", (1200,260,1280,340), 6):
-            raise hs.PendingError("组队房间未打开")
+        require_verified(self.wait_template("team_room_close.bmp", (1200,260,1280,340), 6), "组队房间未打开")
         result, failure = None, None
         try:
             for sample in range(3):
@@ -785,12 +758,10 @@ class SixTabScheduler(hs.Scheduler):
                 if owner and not self.template("team_dissolve_button.bmp", (1060,315,1160,380), frame, threshold=.98)[0]:
                     raise hs.PendingError("当前实名队长未正向显示解散按钮，原队长身份不能关联")
                 assigned = room_member_assignment(frame, references, tuple(binding.values()))
-                if binding[member.name] not in assigned:
-                    raise hs.PendingError("房间缺少当前实名成员，不能关联原组队动作")
+                pending_if(binding[member.name] not in assigned, "房间缺少当前实名成员，不能关联原组队动作")
                 if not allow_partial and set(assigned) != set(binding.values()):
                     raise MembershipIncomplete("本队已识别成员尚不齐全；原邀请/接受继续待处理")
-                if result is not None and result != assigned:
-                    raise hs.PendingError("组队房间成员三帧不一致，保留原邀请")
+                pending_if(result is not None and result != assigned, "组队房间成员三帧不一致，保留原邀请")
                 result = assigned
                 if sample < 2:
                     self.wait_interruptible(.35)
@@ -802,8 +773,7 @@ class SixTabScheduler(hs.Scheduler):
             if not self.click_template(member, "team_room_close.bmp", (1200,260,1280,340), 20,20,
                                        "generic_close_verified_room", ["team_room_close.bmp"]):
                 raise hs.PendingError("队伍房间无法安全关闭")
-            if not self.wait_until_main(6):
-                raise hs.PendingError("队伍房间关闭后未回村")
+            require_verified(self.wait_until_main(6), "队伍房间关闭后未回村")
         if failure:
             raise failure
         event = "generic_team_partial_members_verified" if allow_partial else "generic_team_members_verified"
@@ -830,8 +800,7 @@ class SixTabScheduler(hs.Scheduler):
             if name == leader.name:
                 continue
             _evidence, observed = self._inspect_team_room(team, self.by_name[name], allow_partial=True)
-            if observed != present:
-                raise hs.PendingError("部分队伍在已入队标签上不一致，未发送余下邀请")
+            pending_if(observed != present, "部分队伍在已入队标签上不一致，未发送余下邀请")
         for member in missing:
             self.invite_member(team, leader, member)
 
@@ -1128,12 +1097,9 @@ class TeamRunner:
             "base_index": team.index % 10000, "identity_binding": binding,
             "managed_enabled": getattr(self, "managed_enabled", True),
         })
-        if record.get("members") != list(team.members):
-            raise hs.PendingError("队伍收尾断点成员与当前身份不一致，保留原记录")
-        if record.get("identity_binding") and record["identity_binding"] != binding:
-            raise hs.PendingError("队伍收尾断点角色身份与当前绑定不一致")
-        if record.get("selected_tasks") != list(self.selection.tasks):
-            raise hs.PendingError("本队已有其他任务选择的断点，须先核实原队伍收尾，不能覆盖")
+        pending_if(record.get("members") != list(team.members), "队伍收尾断点成员与当前身份不一致，保留原记录")
+        pending_if(record.get("identity_binding") and record["identity_binding"] != binding, "队伍收尾断点角色身份与当前绑定不一致")
+        pending_if(record.get("selected_tasks") != list(self.selection.tasks), "本队已有其他任务选择的断点，须先核实原队伍收尾，不能覆盖")
         return record
 
     def _save_run(self, team: hs.Team) -> None:
@@ -1149,8 +1115,7 @@ class TeamRunner:
             if not self.selection.friend_shortcut and sorted(record.get("member_slots", [])) != sorted(self.selection.members):
                 continue
             if record.get("selected_tasks") != list(self.selection.tasks):
-                if record.get("phase") != "done":
-                    raise hs.PendingError("原队伍尚未完成；须先恢复原任务选择，不能覆盖未决周期")
+                pending_if(record.get("phase") != "done", "原队伍尚未完成；须先恢复原任务选择，不能覆盖未决周期")
                 continue
             if record.get("phase") not in ("dissolve", "managed", "done"):
                 continue
@@ -1160,8 +1125,7 @@ class TeamRunner:
             if len(members) not in (2, 3) or any(name not in self.scheduler.by_name for name in members):
                 raise hs.PendingError("组队收尾断点成员无效")
             candidates.append(hs.Team(int(key), members))
-        if len(candidates) > 1:
-            raise hs.PendingError("存在多个同队长收尾断点，不能猜测队员")
+        pending_if(len(candidates) > 1, "存在多个同队长收尾断点，不能猜测队员")
         return candidates[0] if candidates else None
 
     def _restore_finishing_runs(self) -> None:
@@ -1305,8 +1269,7 @@ class TeamRunner:
     def _check_selection_record(self, team: hs.Team) -> None:
         s = self.scheduler
         active = s.state.global_state.get("generic_active_team")
-        if active is not None and active != team.index:
-            raise hs.PendingError("另一组标签仍有未解散的组队断点，先对账")
+        pending_if(active is not None and active != team.index, "另一组标签仍有未解散的组队断点，先对账")
         s.state.global_state["generic_active_team"] = team.index
         s.state.global_state.setdefault("generic_team_selections", {})[str(team.index)] = {
             "leader": self.selection.leader,
@@ -1338,8 +1301,7 @@ class TeamRunner:
             return
         s.switch_account(leader)
         frame = s.capture()
-        if not s.main_ready(frame) or not hs.wanted_task_list_is_empty(frame):
-            raise hs.PendingError("旧通缉记录已结算但未核实回村；先对账，不重新点击自动完成")
+        pending_if(not s.main_ready(frame) or not hs.wanted_task_list_is_empty(frame), "旧通缉记录已结算但未核实回村；先对账，不重新点击自动完成")
         if not rec.get("home_returned"):
             rec["home_returned"] = True
             rec["status"] = "done"
@@ -1421,8 +1383,7 @@ class TeamRunner:
             self._migrate_legacy_strong_attempt(team, leader)
             if s._team_activity_completion_verified(team, leader, spec):
                 # A saved done flag is insufficient for this new request.
-                if not s._strong_all_member_rewards_zero(team, leader, spec):
-                    raise hs.PendingError("强者旧完成记录与全队真实剩余次数不一致，保留待处理")
+                require_verified(s._strong_all_member_rewards_zero(team, leader, spec), "强者旧完成记录与全队真实剩余次数不一致，保留待处理")
             else:
                 s.run_verified_strong_approach(team, leader, spec, target_count=None)
         elif task == "sealed":
@@ -1469,11 +1430,9 @@ class TeamRunner:
         result, detail = 2, ""
         try:
             pause = manual_pause_status(hs.ROOT)
-            if pause.get("paused"):
-                raise hs.PendingError("F12人工暂停仍在；须先经审计恢复入口恢复")
+            pending_if(pause.get("paused"), "F12人工暂停仍在；须先经审计恢复入口恢复")
             owned = lease.acquire()
-            if not owned:
-                raise hs.PendingError("已有脚本占用游戏窗口")
+            require_verified(owned, "已有脚本占用游戏窗口")
             s.start_f12_monitor()
             slots = (self.selection.leader, *self.selection.members) if not self.selection.friend_shortcut else tuple(range(1,7))
             s.bind_session(tuple(dict.fromkeys(slots)), allow_unavailable=self.selection.friend_shortcut)
@@ -1574,19 +1533,16 @@ class TeamRunner:
 
     def _dissolve_after_tasks(self, team: hs.Team, leader: hs.Account) -> None:
         s = self.scheduler
-        if not self._selected_tasks_complete(team):
-            raise hs.PendingError("所选任务及全队回村未核实，不能解散后托管")
+        require_verified(self._selected_tasks_complete(team), "所选任务及全队回村未核实，不能解散后托管")
         action = f"team{team.index}_dissolve_after_tasks"
         self._assert_no_unresolved(team, {leader.name: {action}})
         if s.state.action_status(leader.name, action) == "new":
             for name in team.members:
                 s.return_member_to_leaf(team, s.by_name[name], "before_dissolve")
             s.switch_account(leader)
-            if not s.main_ready():
-                raise hs.PendingError("解散队伍前未确认队长回村")
+            require_verified(s.main_ready(), "解散队伍前未确认队长回村")
             s.open_team_room(leader, f"team{team.index}_open_dissolve_room")
-            if not s.wait_template("team_room_close.bmp", (1200,260,1280,340), 6):
-                raise hs.PendingError("解散前组队房间未打开")
+            require_verified(s.wait_template("team_room_close.bmp", (1200,260,1280,340), 6), "解散前组队房间未打开")
             if not s.click_template(leader, "team_dissolve_button.bmp", (1060,315,1160,380),
                                     25, 10, action, ["team_room_close.bmp"], irreversible=True):
                 raise hs.PendingError("队长解散按钮未确认")
@@ -1703,7 +1659,7 @@ class TeamRunner:
                              detail="本次未勾选最后托管，全队任务、解散及木叶回村已核实")
 
 
-class TeamClient(tk.Tk):
+class TeamClient(TaskWindow):
     def __init__(self):
         super().__init__()
         self.title("火影OL 六标签通用组队任务 " + VERSION)
@@ -1748,18 +1704,7 @@ class TeamClient(tk.Tk):
         ttk.Label(body, text="所选任务完成 → 全队回木叶 → 逐成员核实解散 → 按选项进入托管。\n"
                             "任何任务未决或成员掉线均保留断点，不进入成功收尾。",
                   wraplength=740).pack(anchor="w", pady=(0,8))
-        controls = ttk.Frame(body)
-        controls.pack(fill="x")
-        self.start_button = ttk.Button(controls, text="开始 / 继续", command=self.start)
-        self.start_button.pack(side="left")
-        ttk.Button(controls, text="停止", command=self.stop).pack(side="left", padx=12)
-        ttk.Label(body, textvariable=self.status, wraplength=740).pack(anchor="w", pady=8)
-        from hyol_client_tools import add_diagnostic_controls
-        add_diagnostic_controls(body, hs.ROOT, lambda: self.runner.scheduler if self.runner else None)
-        self.log = tk.Text(body, state="disabled", wrap="word")
-        self.log.pack(fill="both", expand=True)
-        self.protocol("WM_DELETE_WINDOW", self.close)
-        self.after(150, self.drain)
+        self.add_runner_controls(body, hs.ROOT, 740)
 
     def _mode_changed(self):
         state = "disabled" if self.mode.get().startswith("好友列表") else "normal"
@@ -1779,46 +1724,20 @@ class TeamClient(tk.Tk):
         except (ValueError, tk.TclError) as exc:
             self.status.set(str(exc))
             return
-        self.start_button.configure(state="disabled")
-        self.status.set("运行中：请保持游戏窗口可见")
-        self.iconify()
-        self.worker = threading.Thread(target=self.runner.run, daemon=False)
-        self.worker.start()
+        self.launch("运行中：请保持游戏窗口可见")
 
-    def stop(self):
-        if self.runner:
-            self.runner.scheduler.stop.set()
+    def log_event(self, name):
+        return name in ("generic_team_pending", "generic_team_task_pending", "generic_team_task_done",
+                        "generic_team_task_started", "generic_team_finish_resumed", "generic_team_dissolved",
+                        "generic_team_managed_started", "generic_team_managed_complete", "generic_team_managed_pending",
+                        "generic_team_account_offline_skipped", "daily_summary")
 
-    def close(self):
-        if self.worker and self.worker.is_alive():
-            self.stop()
-            self.after(200, self.close)
-        else:
-            self.destroy()
-
-    def drain(self):
-        try:
-            while True:
-                event = self.events.get_nowait()
-                name = event.get("event", "")
-                if name in ("generic_team_pending", "generic_team_task_pending", "generic_team_task_done",
-                            "generic_team_task_started", "generic_team_finish_resumed", "generic_team_dissolved",
-                            "generic_team_managed_started", "generic_team_managed_complete", "generic_team_managed_pending",
-                            "generic_team_account_offline_skipped", "daily_summary"):
-                    self.log.configure(state="normal")
-                    self.log.insert("end", f"{datetime.now():%H:%M:%S} {event.get('detail') or name}\n")
-                    self.log.see("end")
-                    self.log.configure(state="disabled")
-                if name in ("generic_team_dissolved", "generic_team_managed_started", "generic_team_managed_pending"):
-                    self.status.set(str(event.get("detail", name)))
-                if name == "daily_summary":
-                    self.status.set("完成："+str(event.get('detail') or '所选任务、全队回木叶及解散均已核实') if event.get("result") == 0 else
-                                    "未完成：" + str(event.get("detail", "")))
-                    self.start_button.configure(state="normal")
-                    self.deiconify()
-        except queue.Empty:
-            pass
-        self.after(150, self.drain)
+    def update_status(self, name, event):
+        if name in ("generic_team_dissolved", "generic_team_managed_started", "generic_team_managed_pending"):
+            self.status.set(str(event.get("detail", name)))
+        if name == "daily_summary":
+            self.status.set("完成：" + str(event.get("detail") or "所选任务、全队回木叶及解散均已核实")
+                            if event.get("result") == 0 else "未完成：" + str(event.get("detail", "")))
 
 
 def main() -> int:

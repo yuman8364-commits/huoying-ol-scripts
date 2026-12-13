@@ -4,8 +4,9 @@ import time
 import uuid
 import json
 from functools import lru_cache
+from hyol_checkpoints import save_fields
 import hyol_scheduler as hs
-from hyol_errors import TaskUnavailable
+from hyol_errors import TaskUnavailable, pending_if, require_verified
 
 ITEMS = {
     'practice_potion': ('修行药水', 200), 'secret_pages': ('秘卷残页', 300),
@@ -96,8 +97,7 @@ class Grocery:
 
     def check(self):
         self.s.check_stop()
-        if time.monotonic()>getattr(self,'deadline',float('inf')):
-            raise hs.PendingError('杂货屋本次处理已到10分钟上限，保留当前报价与原操作')
+        pending_if(time.monotonic()>getattr(self,'deadline',float('inf')), '杂货屋本次处理已到10分钟上限，保留当前报价与原操作')
 
     def save(self):
         if self.ledger is not None:
@@ -140,8 +140,7 @@ class Grocery:
     def open(self):
         frame = self.s.capture()
         if not self.ready(frame):
-            if not self.s.main_ready(frame):
-                raise hs.PendingError('杂货屋入口前尚未确认主界面')
+            require_verified(self.s.main_ready(frame), '杂货屋入口前尚未确认主界面')
             ok,_,tx,ty=self.s.template('grocery_toolbar.bmp',(1400,890,1910,1030),frame,threshold=.96)
             if ok:
                 self.s.click_point(self.account,tx+28,ty+25,'grocery_entry',['anchor_top_menu.bmp'],
@@ -160,11 +159,9 @@ class Grocery:
                     x = min(w['x'] for w in words) + box[0]
                     y = min(w['y'] for w in words) + box[1]
                     found.append((int(x+20), int(y+5)))
-            if len(found) != 1:
-                raise hs.PendingError('主界面杂货屋按钮未唯一识别')
+            pending_if(len(found) != 1, '主界面杂货屋按钮未唯一识别')
             self.s.click_point(self.account, *found[0], 'grocery_entry', ['anchor_top_menu.bmp'])
-            if not self.s.wait_template(TITLE, (800,80,1110,190), 12):
-                raise hs.PendingError('杂货屋页面未打开')
+            require_verified(self.s.wait_template(TITLE, (800,80,1110,190), 12), '杂货屋页面未打开')
         self.click_asset('grocery_moon_tab.bmp', (1310,110,1470,205), 'grocery_moon_tab')
         self.s.wait_interruptible(.4)
 
@@ -215,15 +212,13 @@ class Grocery:
         x, y = offer['x'], offer['y']
         box = (x-25,y+69,x+29,y+105)
         current = number(self.s.capture().crop(box))
-        if current is None or not 1 <= current <= 999:
-            raise hs.PendingError('购买数量框未识别，未点击购买')
+        pending_if(current is None or not 1 <= current <= 999, '购买数量框未识别，未点击购买')
         direction = 'up' if current < quantity else 'down'
         for _ in range(abs(quantity-current)):
             self.click_asset('grocery_quantity_'+direction+'.bmp', (x+24,y+60,x+65,y+112),
                              'grocery_quantity_'+direction,
                              predicate=lambda f: self.offer(offer['code'], f) is not None)
-        if number(self.s.capture().crop(box)) != quantity:
-            raise hs.PendingError('购买数量未达到所选库存，未提交购买')
+        pending_if(number(self.s.capture().crop(box)) != quantity, '购买数量未达到所选库存，未提交购买')
 
     def confirmation(self, frame, quote):
         from hyol_ocr import recognize
@@ -306,16 +301,14 @@ class Grocery:
         self.rec['unavailable_items'] = {}
         self.rec['selected_items'] = list(self.selected)
         self.rec['evaluated_items'] = {}
-        self.rec['budget_skipped_items'] = {}
-        self.save()
+        save_fields(self, self.rec, budget_skipped_items={})
         pending = [tx for tx in self.rec['transactions'] if tx.get('phase') not in ('done','not_sent')]
         if len(pending)>1:raise hs.PendingError('存在多项原购买未决，保留全部凭据并停止购买')
         if pending:
             tx=pending[0]
             if (self.s.state.action_status(self.account.name,tx['action'])=='new'
                     and self.s.state.action_status(self.account.name,tx['action']+'_confirm')=='new'):
-                tx.update(phase='not_sent',reason='原意图保存后没有发送购买输入，重新核对当前报价')
-                self.save()
+                save_fields(self, tx, phase='not_sent', reason='原意图保存后没有发送购买输入，重新核对当前报价')
             else:
                 frame=self.s.capture()
                 if not self.ready(frame) and self.s.main_ready(frame):
@@ -376,12 +369,10 @@ class Grocery:
                 self.r.event('grocery_item_unavailable', task='grocery', item=code, detail=str(exc))
         self.click_asset('grocery_close_current.bmp', (1570,110,1660,205), 'grocery_close')
         self.r.return_to_main()
-        self.rec.update(home_returned=True, phase='ready')
-        self.save()
+        save_fields(self, self.rec, home_returned=True, phase='ready')
         if self.rec['unavailable_items']:
             raise TaskUnavailable('；'.join(self.rec['unavailable_items'].values()))
-        if set(self.rec['evaluated_items'])!=set(self.selected):
-            raise hs.PendingError('所选商品尚未逐项核实，保留待处理')
+        pending_if(set(self.rec['evaluated_items'])!=set(self.selected), '所选商品尚未逐项核实，保留待处理')
 
 
 def run(runner):
