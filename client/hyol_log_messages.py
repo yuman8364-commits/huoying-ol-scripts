@@ -47,6 +47,10 @@ _ERRORS = (
      '磁盘空间不足，记录未能保存。', '请释放客户端所在磁盘的可用空间，保留原文件后重新保存。'),
     (r'身份发生变化|identity mismatch|identity.*changed|identity.*ambiguous|identity.*gap|identity.*conflict',
      '当前标签与已核实账号身份不一致，已停止当前操作。', '请恢复原账号及标签位置，再核实原任务；不要重新发送未决操作。'),
+    (r'窗口已最小化|window_minimized',
+     '游戏窗口已最小化，启动检查已暂停。', '请恢复原游戏窗口，保持正常游戏画面可见后重新检查。'),
+    (r'game content surface|game surface is not contained|当前标签没有可确认的游戏内容|游戏渲染区域',
+     '未能识别游戏画面区域，启动检查已暂停。', '请确认游戏画面已加载并保持可见；画面正常时可用本轮截图和原始诊断核查客户端兼容性。'),
     (r'lost foreground|失去前台|失焦|foreground',
      '游戏窗口失去前台，当前操作已暂停。', '请将原游戏窗口恢复到前台，再检查原任务状态。'),
     (r'daruma_weekend_menu_core|达摩.*入口|周末.*入口',
@@ -108,12 +112,22 @@ def error_message(value, fallback='当前操作未完成。'):
 def present_event(event):
     name = str(event.get('event', ''))
     raw = str(event.get('detail') or event.get('reason') or event.get('message') or '')
+    if event.get('selection_mode') == 'current_tab' and name in (
+            'account_bound', 'account_verified', 'identity_bound', 'prepared_current_identity_reused'):
+        raw = '当前游戏标签已确认'
     if name == 'daily_status_observed':
         raw = raw or event.get('observation',{}).get('label','日常状态检查结束')
     task = str(event.get('task') or event.get('mode') or '')
     label = task_label(task)
     failure = any(k in name for k in ('error', 'failed', 'failure', 'disconnected', 'offline'))
     pending = any(k in name for k in ('pending', 'skipped', 'stop', 'not_open', 'unavailable'))
+    if name == 'preparation_account_result' and event.get('status') != 'ready':
+        pending = True
+    if name in ('unified_preparation_result', 'unified_window_check'):
+        check = event.get('check', {})
+        if check.get('preparation') and check.get('status') != 'ready':
+            from hyol_preparation import failure_reason
+            raw, pending = failure_reason(check), True
     if name.endswith(('summary', 'finished')) and event.get('result') not in (None, 0):
         pending = True
     diagnostic = json.dumps(event, ensure_ascii=False, default=str, sort_keys=True)

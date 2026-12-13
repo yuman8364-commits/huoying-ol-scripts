@@ -34,6 +34,7 @@ class RunContext:
     probing: bool = False
     execution_day: str | None = None
     preserve_activity_notices: bool = False
+    current_tab_only: bool = False
 
     @classmethod
     def create(cls, root, config=None, **kwargs):
@@ -89,6 +90,10 @@ class RunContext:
         """Transfer observed identities, never authorize an input with an old frame."""
         import hyol_scheduler as hs
         self.check_window(scheduler)
+        if self.binding and self.binding.get('selection_mode') == 'current_tab':
+            from hyol_current_tab import install
+            install(scheduler, self)
+            return
         row = self.binding
         if row is None:
             raise hs.PendingError('本轮尚未完成账号识别')
@@ -138,6 +143,12 @@ class RunContext:
             raise hs.PendingError('准备后的当前标签或木叶主界面已变化，未启动任务')
         self.adopt_solo(scheduler)
         account = scheduler.by_name[owner]
+        if row.get('selection_mode') == 'current_tab':
+            from hyol_current_tab import verify
+            if not verify(scheduler, account, frame)[0]:
+                raise hs.PendingError('准备后的当前窗口或标签已变化')
+            scheduler.event('current_tab_selected', account, detail='复用当前标签的准备结果，直接执行任务')
+            return account
         if not scheduler.verify_identity(account, frame)[0]:
             raise hs.PendingError('准备后的账号身份已变化或不明确，未启动任务')
         scheduler.current_account_only = account.name
@@ -297,6 +308,9 @@ class RunContext:
         import hyol_scheduler as hs
         from hyol_checkpoints import current_identity_mask, identity_mask_scores
         account = self.resolve(scheduler,account)
+        if self.binding and self.binding.get('selection_mode') == 'current_tab':
+            from hyol_current_tab import select
+            return select(scheduler, account)
         scheduler.check_stop()
         try:
             frame = scheduler.capture()

@@ -88,26 +88,76 @@ class Win32:
         return int(cls.user32.GetForegroundWindow())
 
     @classmethod
-    def game_content_rect(cls, hwnd: int) -> tuple[int, int, int, int]:
-        candidates = set()
+    def visible_child_regions(cls, hwnd: int) -> list[dict]:
+        """Read native child bounds, retaining inspection failures for diagnosis."""
+        children = []
         callback_type = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
         def callback(child, _):
-            # Same as game_windows: never let one failing child window abort
-            # the enumeration and masquerade as "no content surface".
+            row = dict(hwnd=int(child))
             try:
-                if cls.user32.IsWindowVisible(child):
-                    name = ctypes.create_unicode_buffer(256)
-                    cls.user32.GetClassNameW(child, name, len(name))
-                    if name.value == "CefBrowserWindow":
-                        candidates.add(cls.rect(child))
-            except Exception:
-                pass
+                if not cls.user32.IsWindowVisible(child):
+                    return True
+                name = ctypes.create_unicode_buffer(256)
+                if not cls.user32.GetClassNameW(child, name, len(name)):
+                    raise SafetyError('GetClassNameW failed')
+                row['class_name'] = name.value
+                row['rect'] = cls.rect(child)
+            except Exception as exc:
+                # A failed read must neither abort the callback nor silently
+                # hide a possible second renderer and authorize the first.
+                row.update(error_type=type(exc).__name__, error=str(exc))
+            children.append(row)
             return True
         callback_ref = callback_type(callback)
         cls.user32.EnumChildWindows(hwnd, callback_ref, 0)
+        return children
+
+    @classmethod
+    def game_content_rect(cls, hwnd: int) -> tuple[int, int, int, int]:
+        from hyol_geometry import GameGeometry
+        children = cls.visible_child_regions(hwnd)
+        browser_classes = {'CefBrowserWindow', 'Internet Explorer_Server'}
+        supported = browser_classes | {'Chrome_RenderWidgetHostHWND'}
+        failed = [row for row in children if row.get('error') and
+                  (not row.get('class_name') or row['class_name'] in supported)]
+        if failed:
+            raise SafetyError('game content surface inspection failed: ' + str(failed))
+        browsers = {row['rect'] for row in children if row.get('class_name') in browser_classes}
+        renderers = {row['rect'] for row in children
+                     if row.get('class_name') == 'Chrome_RenderWidgetHostHWND'}
+        candidates = set(browsers)
+        for region in renderers:
+            # Some microclients expose Chromium's web-content HWND without
+            # the legacy CEF wrapper. Basic mode instead embeds an IE document
+            # with Flash ActiveX: use the document bounds, never guess from a
+            # shell wrapper or the plugin's possibly letterboxed rectangle.
+            # Nested Chromium keeps its browser bounds; other regions conflict.
+            if not any(a <= region[0] < region[2] <= c and b <= region[1] < region[3] <= d
+                       for a, b, c, d in browsers):
+                candidates.add(region)
         if len(candidates) != 1:
             raise SafetyError(f"game content surface is ambiguous: {len(candidates)} visible regions")
-        return candidates.pop()
+        content = candidates.pop()
+        try:
+            GameGeometry(cls.rect(hwnd), content)
+        except ValueError as exc:
+            raise SafetyError('game content surface geometry is invalid: ' + str(exc)) from exc
+        return content
+
+    @classmethod
+    def window_snapshot(cls, hwnd: int) -> dict:
+        """Diagnostics only: no focus changes, screenshots, titles or input."""
+        result = dict(hwnd=hwnd)
+        for key, read in (
+                ('rect', lambda: cls.rect(hwnd)),
+                ('minimized', lambda: bool(cls.user32.IsIconic(hwnd))),
+                ('foreground_hwnd', cls.foreground),
+                ('children', lambda: cls.visible_child_regions(hwnd))):
+            try:
+                result[key] = read()
+            except Exception as exc:
+                result[key + '_error'] = f'{type(exc).__name__}: {exc}'
+        return result
 
     @classmethod
     def hit_test(cls, hwnd: int, x: int, y: int) -> int:

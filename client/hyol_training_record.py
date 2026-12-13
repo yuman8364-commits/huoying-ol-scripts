@@ -674,10 +674,20 @@ def entry_text_match(s, frame):
     from PIL import Image
     if not s.template('training_record_sidebar_title.bmp',(1700,335,1900,385),frame,threshold=.98)[0]:
         return False,0.,0,0
-    rgb=np.asarray(frame.convert('RGB'),dtype=np.int16)
-    ink=(rgb.min(axis=2)>=200)&(rgb.max(axis=2)-rgb.min(axis=2)<=35)
-    mask=Image.fromarray((ink.astype(np.uint8)*255)).convert('RGB')
-    return s.templates.match(mask,hs.ASSETS/'training_record_entry_textmask.bmp',(1690,340,1919,450),threshold=.98)
+    roi = (1690, 340, 1919, 450)
+    # Scaled matching may widen its search outside the usual sidebar rectangle.
+    native_size = type(s.templates) is hs.TemplateStore and s.templates.resize_scale == (1., 1.)
+    region = roi if native_size else (0, 0, *frame.size)
+    pixels = frame if frame.mode == 'RGB' else frame.convert('RGB')
+    rgb = np.asarray(pixels.crop(region), dtype=np.int16)
+    minimum = rgb.min(axis=2)
+    ink = (minimum >= 200) & (rgb.max(axis=2) - minimum <= 35)
+    mask = Image.fromarray(ink.astype(np.uint8) * 255).convert('RGB')
+    if native_size:
+        canvas = Image.new('RGB', frame.size)
+        canvas.paste(mask, region[:2])
+        mask = canvas
+    return s.templates.match(mask, hs.ASSETS/'training_record_entry_textmask.bmp', roi, threshold=.98)
 
 
 def open_record(r):
@@ -696,10 +706,14 @@ def open_record(r):
         else:
             ok,_score,x,y=entry_text_match(s,frame)
             if not ok:raise TrainingPending('修行录侧栏标题和入口文字未同时确认')
+            def same_entry(fresh):
+                if not s.main_ready(fresh):
+                    return False
+                found, _, left, top = entry_text_match(s, fresh)
+                return found and (left, top) == (x, y)
             s.click_point(r.account,x+45,y+7,'training_open_record',
                           ['training_record_sidebar_title.bmp'],anchor_threshold=.98,
-                          frame_predicate=lambda fresh: s.main_ready(fresh)
-                              and entry_text_match(s,fresh)[0] and entry_text_match(s,fresh)[2:]==(x,y))
+                          frame_predicate=same_entry)
     deadline=time.monotonic()+8
     while time.monotonic()<deadline:
         frame=s.capture();found=layout(r,frame)

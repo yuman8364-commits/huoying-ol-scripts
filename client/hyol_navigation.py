@@ -99,12 +99,15 @@ def preparation_blocked(s, frame):
 
 def preparation_panel(s, frame):
     for anchor, anchor_roi, close, roi in PREPARE_CLOSE_CONTROLS:
+        # The small X usually rules out the entire pair. Keep the same
+        # priority, title fallback and both independent positive matches.
+        if not s.template(close,roi,frame,threshold=.98)[0]:
+            continue
         fast_roi = PREPARE_FAST_ANCHOR_ROIS.get(anchor)
-        anchor_ok = bool(fast_roi and s.template(anchor,fast_roi,frame,threshold=.98)[0])
-        if ((anchor_ok or s.template(anchor,anchor_roi,frame,threshold=.98)[0])
-                and s.template(close,roi,frame,threshold=.98)[0]):
-            if (anchor == 'arena_ready_anchor.bmp' and not s._combat_ready_visible('arena', frame)):
-                continue
+        if not ((fast_roi and s.template(anchor,fast_roi,frame,threshold=.98)[0])
+                or s.template(anchor,anchor_roi,frame,threshold=.98)[0]):
+            continue
+        if anchor != 'arena_ready_anchor.bmp' or s._combat_ready_visible('arena', frame):
             return anchor, anchor_roi, close, roi
     return None
 

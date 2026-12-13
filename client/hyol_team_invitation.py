@@ -11,13 +11,16 @@ ROI = (780, 480, 1140, 630)
 
 def inspect(frame, templates):
     import hyol_scheduler as hs
-    def match(asset):
-        path = hs.ASSETS / asset
-        return templates.match(frame, path, ROI, threshold=.98) if path.exists() else (False,0,0,0)
-    join, question, yes, no = (match(name) for name in (JOIN, QUESTION, YES, NO))
-    if not all(row[0] for row in (join, question, yes, no)):
-        return None
-    jx,jy = join[2:]; qx,qy = question[2:]; yx,yy = yes[2:]; nx,ny = no[2:]
+    positions = []
+    for name in (JOIN, QUESTION, YES, NO):
+        path = hs.ASSETS / name
+        if not path.exists():
+            return None
+        found, _, x, y = templates.match(frame, path, ROI, threshold=.98)
+        if not found:
+            return None
+        positions.append((x, y))
+    (jx, jy), (qx, qy), (yx, yy), (nx, ny) = positions
     if (abs(qx-jx-1)>3 or abs(qy-jy-19)>3 or abs(yx-jx+106)>3
             or abs(yy-jy-50)>3 or abs(nx-yx-169)>3 or abs(ny-yy)>3):
         return None

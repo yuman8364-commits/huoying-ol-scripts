@@ -31,12 +31,11 @@ def read_counter(frame: Image.Image, x: int, y: int, assets: Path) -> int | None
     region = np.asarray(frame.crop((x - 3, y - 3, x + 10, y + 12)).convert("L")) > 180
     candidates = []
     for digit, glyph in glyphs:
-        height, width = glyph.shape
         best = 0.
-        for top in range(region.shape[0] - height + 1):
-            for left in range(region.shape[1] - width + 1):
-                best = max(best, float(np.mean(region[top:top + height, left:left + width] == glyph)))
-        candidates.append((best, int(digit)))
+        if all(n >= k for n, k in zip(region.shape, glyph.shape)):
+            windows = np.lib.stride_tricks.sliding_window_view(region, glyph.shape)
+            best = float((windows == glyph).sum(axis=(-1, -2)).max()) / glyph.size
+        candidates.append((best, digit))
     candidates.sort(reverse=True)
     if candidates[0][0] >= .96 and candidates[0][0] - candidates[1][0] >= .07:
         return candidates[0][1]
@@ -45,30 +44,37 @@ def read_counter(frame: Image.Image, x: int, y: int, assets: Path) -> int | None
 
 def grade_candidates(frame: Image.Image, templates, assets: Path) -> list[dict]:
     from hyol_scheduler import ncc_map
+    from hyol_opencv import NUMERIC_MARGIN, exact_patch_score
     result = []
     roi = (650, 180, 1350, 760)
-    canvas = np.asarray(frame.crop(roi).convert('L'), dtype=np.float64)
+    backend = getattr(templates, 'backend', 'numpy')
+    canvas = np.asarray(frame.crop(roi).convert('L'), dtype=np.uint8 if backend == 'opencv' else np.float64)
     prepared = {}
     spectra = getattr(templates, '_template_spectra', None)
     for rank, (grade, name, dx, dy) in enumerate(GRADES):
         badge = templates.load(assets / name)
-        scores = ncc_map(canvas, badge, prepared=prepared, template_cache=spectra)
-        matches = []
+        scores = ncc_map(canvas, badge, prepared=prepared, template_cache=spectra, backend=backend)
+        fast = backend == 'opencv'
+        if fast and (abs(float(scores.max()) - .95) <= NUMERIC_MARGIN
+                     or np.count_nonzero(scores >= .95 - NUMERIC_MARGIN) > 1):
+            # Resolve cutoffs and overlapping peaks using the original
+            # float64 ordering before suppressing neighbours or capping hits.
+            scores = ncc_map(canvas, badge, template_cache=spectra)
+            fast = False
         for _ in range(12):
             py, px = np.unravel_index(np.argmax(scores), scores.shape)
             score = float(scores[py, px])
             if score < .95:
                 break
-            matches.append((score, roi[0] + int(px), roi[1] + int(py)))
-            scores[max(0, py - 25):py + 26, max(0, px - 25):px + 26] = -1
-        accepted = []
-        for score, x, y in sorted(matches, key=lambda item: -item[0]):
-            if any(abs(x - px) < 25 and abs(y - py) < 25 for px, py in accepted):
-                continue
-            accepted.append((x, y))
+            if fast:
+                score = exact_patch_score(canvas, badge, int(px), int(py))
+                if score < .95:
+                    break
+            x, y = roi[0] + int(px), roi[1] + int(py)
             remaining = read_counter(frame, x + dx, y + dy, assets)
             result.append(dict(grade=grade, rank=rank, template=name, x=x, y=y,
                                remaining=remaining, match_score=round(score, 4)))
+            scores[max(0, py - 25):py + 26, max(0, px - 25):px + 26] = -1
     return sorted(result, key=lambda item: (item["rank"], item["x"], item["y"]))
 
 

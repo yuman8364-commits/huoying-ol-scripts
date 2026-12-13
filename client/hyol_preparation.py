@@ -34,6 +34,23 @@ def scope_for_request(request):
     return validate_scope(dict(scope='tabs' if slots else 'current', slots=slots))
 
 
+def failure_reason(check):
+    """Carry the per-tab cause into both the UI and the final run receipt."""
+    reasons = []
+    for row in check.get('accounts', ()):
+        if row.get('status') == 'ready':
+            continue
+        reason = str(row.get('reason') or '启动检查尚未完成')
+        label = f"标签{row['tab_index']}" if row.get('tab_index') else '当前账号'
+        reasons.append(label + '：' + reason)
+    overall = str(check.get('reason') or '')
+    if overall:
+        if reasons and all(reason in overall for reason in reasons):
+            return overall
+        reasons.insert(0, overall)
+    return '；'.join(dict.fromkeys(reasons)) or '未取得可用账号的启动检查结果'
+
+
 def expose_identity(s, account, frame):
     """Close known shells through the persistent, guarded overlay journal."""
     import hyol_scheduler as hs
@@ -140,6 +157,9 @@ def prepare_accounts(s, scope):
     from hyol_multi_solo import tab_close_positions, active_tab_centers
     from hyol_navigation import return_to_leaf, preparation_blocked
     scope = validate_scope(scope)
+    from hyol_current_tab import enabled, prepare
+    if enabled(getattr(s, 'run_context', None)):
+        return prepare(s, scope)
     frame = _capture_observed_account(s)
     markers = tab_close_positions(frame)
     s.wait_interruptible(.2)
@@ -164,6 +184,7 @@ def prepare_accounts(s, scope):
             row['reason'] = '所选标签未打开'
             return
         a = hs.Account(slot,f'当前窗口标签{slot}',centers[slot-1])
+        result_account = a
         before = s.content_click_count
         try:
             frame = _capture_observed_account(s)
@@ -171,6 +192,12 @@ def prepare_accounts(s, scope):
                 s.chrome_click(a.tab_x,10,f'observe_account:{slot}',a)
                 s.wait_interruptible(.35)
                 frame = _capture_observed_account(s)
+            # Preserve the guarded raw observation before any early exit.
+            # An absent native surface is exactly when cross-PC evidence is
+            # needed; it must remain observation-only, never a click proof.
+            row['before_evidence'] = str(s.save_raw_evidence(frame,a,'prepare_before','pending'))
+            if getattr(frame,'_hyol_chrome_only',False):
+                row['window_probe'] = hs.Win32.window_snapshot(s.hwnd)
             if getattr(frame,'_hyol_chrome_only',False) or not s.healthy(frame):
                 from hyol_browser_recovery import recover_white_browser
                 if recover_white_browser(s,a):
@@ -179,7 +206,6 @@ def prepare_accounts(s, scope):
                 raise hs.PendingError('当前标签没有可确认的游戏内容')
             if s.offline_dialog_visible(frame):
                 raise hs.AccountOffline(a,'当前标签已确认掉线')
-            row['before_evidence'] = str(s.save_raw_evidence(frame,a,'prepare_before','pending'))
             s.by_name[a.name] = a
             from hyol_arena_3v3 import TASK, page_visible
             request=getattr(getattr(s,'run_context',None),'pipeline_request',None)
@@ -201,6 +227,7 @@ def prepare_accounts(s, scope):
                 if slot not in _mapping:
                     raise hs.PendingError(getattr(s,'_identity_unavailable_reasons',{}).get(slot,'当前账号身份尚未唯一确认'))
                 a=next(item for item in bound if item.index==slot)
+                result_account = a
                 row['account']=a.name;s.active=a;s._capture_binding_probe=False
                 frame=prepare_home_startup(s,a,s.capture(),row)
             frame = expose_identity(s,a,frame)
@@ -211,6 +238,7 @@ def prepare_accounts(s, scope):
             if slot not in mapping:
                 raise hs.PendingError(getattr(s,'_identity_unavailable_reasons',{}).get(slot,'当前账号身份尚未唯一确认'))
             observed=next(bound for bound in accounts if bound.index==slot)
+            result_account = observed
             row['account']=observed.name
             s.active=observed;s._capture_binding_probe=False
             relogin_proof=getattr(s,'_recovered_offline_proofs',{}).get(observed.name)
@@ -227,16 +255,17 @@ def prepare_accounts(s, scope):
             if s.main_ready(fresh) and not preparation_blocked(s,fresh):
                 s.clear_transient_notifications(observed,fresh)
             hide_first_world(s,observed,s.capture(),row)
-            s.event('preparation_account_result',observed,
-                    **{k:v for k,v in row.items() if k not in ('account','tab_index')})
         except hs.AccountOffline as exc:
             row.update(status='offline',reason=str(exc))
-        except hs.SafetyError:
+        except hs.SafetyError as exc:
+            row.update(status='blocked',reason=str(exc))
             raise  # Lost foreground/changed geometry ends all preparation.
         except hs.PendingError as exc:
             row.update(status='pending',reason=str(exc))
         finally:
             row['navigation_clicks'] += s.content_click_count-before
+            s.event('preparation_account_result',result_account,
+                    **{k:v for k,v in row.items() if k not in ('account','tab_index')})
             s.generic_current_tab_x = None
             s.current_account_only = None
             s.active = None
@@ -440,10 +469,14 @@ def run(root, scope=None, *, stop_event=None, event_sink=None, on_scheduler=None
         ready = bool(rows) and all(r['status']=='ready' and (r['leaf_verified'] or r.get('activity_ready')) for r in rows)
         result.update(status='ready' if ready else 'pending',accounts=rows,main_ready=all(r['leaf_verified'] for r in rows),
                       healthy=any(r['status']=='ready' for r in rows))
+        if not ready:
+            result['reason'] = failure_reason(result)
     except KeyboardInterrupt:
         result.update(status='stopped',reason='检查回村已停止，未处理剩余账号')
     except Exception as exc:
         result.update(status='blocked',reason=f'{type(exc).__name__}: {exc}')
+        if getattr(s,'hwnd',0):
+            result['window_probe'] = hs.Win32.window_snapshot(s.hwnd)
     finally:
         if not result['accounts']:
             result['accounts'] = list(getattr(s,'_preparation_rows',{}).values())

@@ -390,98 +390,146 @@ def register_identity_materials(scheduler):
 _identity_templates = None
 
 
-def _identity_layout(frame, templates=None):
-    """Known modal title and X permit dimmed glyphs; identity gates stay strict."""
+def _identity_store(templates):
     import hyol_scheduler as hs
     global _identity_templates
-    if _identity_templates is None:
-        _identity_templates = hs.TemplateStore(.98)
-    templates = templates or _identity_templates
-    def matches(name, roi, threshold=.98):
+    if templates is None:
+        if _identity_templates is None:
+            _identity_templates = hs.TemplateStore(.98)
+        return _identity_templates
+    return templates
+
+
+def _identity_roi(frame, templates):
+    import hyol_scheduler as hs
+    left, top, right, bottom = hs.IDENTITY_ROI
+    for name in ('identity_team_badge_core_current.bmp', 'identity_team_badge_core_forest_current.bmp'):
         path = hs.ASSETS / name
-        return path.exists() and templates.match(frame, path, roi, threshold=threshold)[0]
-    spring = (matches('hot_spring_title_current.bmp', (780, 230, 1100, 430))
-              and matches('hot_spring_panel_close.bmp', (550, 70, 1650, 450)))
-    managed = (matches('managed_settings_title_current.bmp', (750, 190, 1170, 290))
-               and matches('managed_settings_close_current.bmp', (1320, 230, 1450, 330)))
-    managed_card = (managed
-                    and matches('managed_first_card_prompt_current.bmp', (800,490,1120,570))
-                    and matches('managed_first_card_confirm_current.bmp', (800,565,950,625)))
-    welfare = (matches('welfare_title_current.bmp', (1120,230,1320,380))
-               and matches('welfare_close_current.bmp', (1320,250,1450,350)))
-    # Mail dims the role strip to the same 77/255 white peak as the daily
-    # panel. Require the known title and its own X before compensating; an
-    # arbitrary dark dialog must still fail the original identity gates.
-    mail = ((matches('mail_ready_anchor.bmp', (801,199,1101,369))
-             and matches('mail_close.bmp', (1300,230,1420,350)))
-            or (matches('mail_warehouse_anchor.bmp', (801,199,1101,389))
-                and matches('mail_warehouse_close.bmp', (1174,259,1275,359))))
-    anniversary = (matches('anniversary_deadline_20261105.bmp', (735,325,940,355))
-                   and (matches('anniversary_title_20261105.bmp', (880,210,1180,310))
-                        or matches('anniversary_catalogue_title_20261105.bmp', (880,210,1180,310)))
-                   and matches('anniversary_close_20261105.bmp', (1325,280,1370,325)))
-    weekend = ((matches('daruma_weekend_page.bmp', (850,230,1180,360))
-                and matches('daruma_weekend_close.bmp', (1290,260,1420,370)))
-               or (matches('daruma_game_page.bmp', (920,220,1300,325))
-                   and matches('daruma_game_close_core_20261109.bmp',(1340,300,1380,340))))
-    puzzle = ((matches('puzzle_select_title.bmp', hs.VIEW)
-               and matches('puzzle_select_close.bmp', hs.VIEW))
-              or (matches('puzzle_game_anchor.bmp', hs.VIEW)
-                  and matches('puzzle_game_close.bmp', hs.VIEW)))
-    transformation = (matches('treasure_transformation_seal_current.bmp', (760,470,1170,640))
-                      and matches('treasure_transformation_duration_current.bmp', (760,470,1170,640)))
-    group = (matches('group_title_current.bmp', (850,210,1100,290))
-             and matches('team_instance_close.bmp', (1370,240,1460,330)))
-    wanted = (matches('wanted_team_anchor.bmp', (500,200,1450,850))
-              and matches('wanted_close_current.bmp', (1310,290,1400,390)))
-    strong = (matches('strong_reward_label_core_current.bmp', (700,800,960,850))
-              and matches('team_activity_close.bmp', (1300,280,1420,390), .95))
-    daily = ((matches('daily_practice_anchor.bmp', (951,119,1501,369))
-              or matches('daily_practice_title_core_current.bmp',(1190,140,1420,275)))
-             and matches('daily_practice_close.bmp', (1370,200,1460,280)))
-    recharge = (matches('interference_recharge_title_20261022.bmp',(900,235,1250,325))
-                and matches('interference_recharge_close_20261022.bmp',(1290,285,1350,350)))
-    public_room = (matches('team_public_room_title_current.bmp',(900,230,1100,315))
-                   and matches('team_room_close.bmp',(1360,250,1450,340)))
-    quiz_close = matches('quiz_close.bmp', (1250,325,1350,410), .95)
-    quiz = (quiz_close and (matches('quiz_page.bmp', (820,380,1060,450))
-            or (matches('quiz_zero.bmp',(1150,413,1250,445))
-                and matches('quiz_solo_layout.bmp',(0,160,300,300)))))
-    treasure = (matches('treasure_page_anchor.bmp', (560,250,1380,810))
-                and matches('treasure_close.bmp', (1290,295,1370,375)))
-    treasure_result = ((matches('treasure_result_anchor.bmp',(760,440,1170,670),.96)
-                        and matches('treasure_result_confirm.bmp',(880,570,1040,650),.96))
-                       or (matches('treasure_reward_title_20261030.bmp',(850,480,1080,535))
-                           and matches('treasure_reward_left_corner_20261030.bmp',(760,450,1170,510))
-                           and matches('treasure_reward_right_corner_20261030.bmp',(760,450,1170,510))
-                           and matches('treasure_result_confirm.bmp',(880,570,1040,650))))
-    from hyol_treasure_recognition import trap_layout
-    treasure_trap = trap_layout(frame, templates) is not None
-    training_record = (matches('training_record_title.bmp',(390,120,770,280))
-                       and matches('training_record_close.bmp',(1350,215,1420,290),.95))
-    escort = (matches('escort_page_title.bmp',hs.VIEW,.97)
-              and matches('escort_close.bmp',hs.VIEW,.97))
-    escort_support = (matches('escort_support_title.bmp',hs.VIEW,.98)
-                      and matches('escort_depart.bmp',hs.VIEW,.98))
-    escort_delivery = (matches('escort_delivery_title.bmp',hs.VIEW,.98)
-                       and matches('escort_delivery_task.bmp',hs.VIEW,.98)
-                       and matches('escort_delivery_reward.bmp',hs.VIEW,.98))
-    from hyol_team_invitation import inspect as inspect_invitation
-    invitation = inspect_invitation(frame,templates) is not None
-    canyon = matches('identity_wanted_canyon_map_title_current.bmp',(1700,110,1850,145))
-    roi = hs.IDENTITY_ROI
-    if any(matches(name, (106,75,139,105)) for name in (
-            'identity_team_badge_core_current.bmp', 'identity_team_badge_core_forest_current.bmp')):
-        roi = (roi[0]+15, roi[1], roi[2]+15, roi[3])
-    return roi, 25 if managed_card or escort_support else 56 if welfare or mail or anniversary or weekend or puzzle or group or wanted or strong or daily or public_room or recharge or quiz or treasure or treasure_result or treasure_trap or training_record or escort or escort_delivery or invitation else 50 if spring or managed or transformation else 145 if canyon else hs.IDENTITY_TEXT_THRESHOLD
+        if path.exists() and templates.match(frame, path, (106,75,139,105), threshold=.98)[0]:
+            return left + 15, top, right + 15, bottom
+    return hs.IDENTITY_ROI
 
 
 def current_identity_crop(frame, templates=None):
-    roi, _threshold = _identity_layout(frame, templates)
-    return frame.crop(roi)
+    """Only the team badge changes the location of the name strip."""
+    return frame.crop(_identity_roi(frame, _identity_store(templates)))
 
 
-def _bright_identity_mask(frame, templates=None):
+# Each tuple is an independent, sufficient set of anchors for a dimmed panel.
+# An omitted search area (None) is the full game view.
+# For conjunctive pairs, try the small control before the large panel.
+_BOUNDED_IDENTITY_PANELS = (
+    (('daily_practice_close.bmp', (1370, 200, 1460, 280)),
+     ('daily_practice_anchor.bmp', (951, 119, 1501, 369))),
+    (('daily_practice_close.bmp', (1370, 200, 1460, 280)),
+     ('daily_practice_title_core_current.bmp', (1190, 140, 1420, 275))),
+    (('training_record_close.bmp', (1350, 215, 1420, 290), 0.95),
+     ('training_record_title.bmp', (390, 120, 770, 280))),
+    (('welfare_close_current.bmp', (1320, 250, 1450, 350)),
+     ('welfare_title_current.bmp', (1120, 230, 1320, 380))),
+    (('mail_close.bmp', (1300, 230, 1420, 350)),
+     ('mail_ready_anchor.bmp', (801, 199, 1101, 369))),
+    (('mail_warehouse_close.bmp', (1174, 259, 1275, 359)),
+     ('mail_warehouse_anchor.bmp', (801, 199, 1101, 389))),
+    (('anniversary_deadline_20261105.bmp', (735, 325, 940, 355)),
+     ('anniversary_title_20261105.bmp', (880, 210, 1180, 310)),
+     ('anniversary_close_20261105.bmp', (1325, 280, 1370, 325))),
+    (('anniversary_deadline_20261105.bmp', (735, 325, 940, 355)),
+     ('anniversary_catalogue_title_20261105.bmp', (880, 210, 1180, 310)),
+     ('anniversary_close_20261105.bmp', (1325, 280, 1370, 325))),
+    (('daruma_weekend_close.bmp', (1290, 260, 1420, 370)),
+     ('daruma_weekend_page.bmp', (850, 230, 1180, 360))),
+    (('daruma_game_close_core_20261109.bmp', (1340, 300, 1380, 340)),
+     ('daruma_game_page.bmp', (920, 220, 1300, 325))),
+    (('team_instance_close.bmp', (1370, 240, 1460, 330)),
+     ('group_title_current.bmp', (850, 210, 1100, 290))),
+    (('team_activity_close.bmp', (1300, 280, 1420, 390), 0.95),
+     ('strong_reward_label_core_current.bmp', (700, 800, 960, 850))),
+    (('interference_recharge_close_20261022.bmp', (1290, 285, 1350, 350)),
+     ('interference_recharge_title_20261022.bmp', (900, 235, 1250, 325))),
+    (('team_room_close.bmp', (1360, 250, 1450, 340)),
+     ('team_public_room_title_current.bmp', (900, 230, 1100, 315))),
+    (('quiz_close.bmp', (1250, 325, 1350, 410), 0.95),
+     ('quiz_page.bmp', (820, 380, 1060, 450))),
+    (('quiz_close.bmp', (1250, 325, 1350, 410), 0.95),
+     ('quiz_zero.bmp', (1150, 413, 1250, 445)),
+     ('quiz_solo_layout.bmp', (0, 160, 300, 300))),
+    (('treasure_close.bmp', (1290, 295, 1370, 375)),
+     ('treasure_page_anchor.bmp', (560, 250, 1380, 810))),
+    (('treasure_result_confirm.bmp', (880, 570, 1040, 650), 0.96),
+     ('treasure_result_anchor.bmp', (760, 440, 1170, 670), 0.96)),
+    (('treasure_reward_title_20261030.bmp', (850, 480, 1080, 535)),
+     ('treasure_reward_left_corner_20261030.bmp', (760, 450, 1170, 510)),
+     ('treasure_reward_right_corner_20261030.bmp', (760, 450, 1170, 510)),
+     ('treasure_result_confirm.bmp', (880, 570, 1040, 650))),
+    (('wanted_close_current.bmp', (1310, 290, 1400, 390)),
+     ('wanted_team_anchor.bmp', (500, 200, 1450, 850))),
+)
+
+_FULL_VIEW_IDENTITY_PANELS = (
+    (('puzzle_select_title.bmp', None),
+     ('puzzle_select_close.bmp', None)),
+    (('puzzle_game_anchor.bmp', None),
+     ('puzzle_game_close.bmp', None)),
+    (('escort_page_title.bmp', None, 0.97),
+     ('escort_close.bmp', None, 0.97)),
+    (('escort_delivery_title.bmp', None, 0.98),
+     ('escort_delivery_task.bmp', None, 0.98),
+     ('escort_delivery_reward.bmp', None, 0.98)),
+)
+
+
+def _identity_layout(frame, templates=None, *, roi=None, equivalent_dim_masks=False):
+    """Classify a name strip using the original modal priority and independent anchors."""
+    import hyol_scheduler as hs
+    from hyol_team_invitation import inspect as inspect_invitation
+    from hyol_treasure_recognition import trap_layout
+
+    templates = _identity_store(templates)
+    if roi is None:
+        roi = _identity_roi(frame, templates)
+
+    def matches(name, roi, threshold=.98):
+        path = hs.ASSETS / name
+        return path.exists() and templates.match(frame, path, roi or hs.VIEW, threshold=threshold)[0]
+
+    managed = (matches('managed_settings_title_current.bmp', (750,190,1170,290))
+               and matches('managed_settings_close_current.bmp', (1320,230,1450,330)))
+
+    def deeply_dimmed():
+        return ((managed and matches('managed_first_card_prompt_current.bmp', (800,490,1120,570))
+                 and matches('managed_first_card_confirm_current.bmp', (800,565,950,625)))
+                or (matches('escort_support_title.bmp', hs.VIEW)
+                    and matches('escort_depart.bmp', hs.VIEW)))
+
+    if equivalent_dim_masks and managed:
+        return roi, 50
+    if not equivalent_dim_masks and deeply_dimmed():
+        return roi, 25
+
+    def panel_visible(panels):
+        if panels is _FULL_VIEW_IDENTITY_PANELS:
+            from hyol_vision import prepare_matches
+            prepare_matches(templates, frame, ((hs.ASSETS / name, hs.VIEW, *cutoff)
+                             for (name, _, *cutoff), *_ in panels), .98)
+        return any(all(matches(*anchor) for anchor in anchors) for anchors in panels)
+
+    if (panel_visible(_BOUNDED_IDENTITY_PANELS) or trap_layout(frame, templates) is not None
+            or inspect_invitation(frame, templates) is not None or panel_visible(_FULL_VIEW_IDENTITY_PANELS)):
+        return roi, 56
+    if (managed
+        or (matches('hot_spring_title_current.bmp', (780,230,1100,430))
+            and matches('hot_spring_panel_close.bmp', (550,70,1650,450)))
+        or (matches('treasure_transformation_seal_current.bmp', (760,470,1170,640))
+            and matches('treasure_transformation_duration_current.bmp', (760,470,1170,640)))):
+        return roi, 50
+    if equivalent_dim_masks and deeply_dimmed():
+        return roi, 25
+    canyon = matches('identity_wanted_canyon_map_title_current.bmp', (1700,110,1850,145))
+    return roi, 145 if canyon else hs.IDENTITY_TEXT_THRESHOLD
+
+
+def _bright_identity_mask(frame, templates=None, *, crop=None):
     """Skip modal searches only when every existing path gives the same mask.
 
     With a 255 white peak the dim-compensation factor is exactly one. The
@@ -490,19 +538,9 @@ def _bright_identity_mask(frame, templates=None):
     """
     import hyol_scheduler as hs
     import numpy as np
-    global _identity_templates
-    if templates is None:
-        if _identity_templates is None:
-            _identity_templates = hs.TemplateStore(.98)
-        templates = _identity_templates
-    def matches(name, roi):
-        path = hs.ASSETS/name
-        return path.exists() and templates.match(frame,path,roi,threshold=.98)[0]
-    roi = hs.IDENTITY_ROI
-    if any(matches(name,(106,75,139,105)) for name in (
-            'identity_team_badge_core_current.bmp','identity_team_badge_core_forest_current.bmp')):
-        roi = (roi[0]+15,roi[1],roi[2]+15,roi[3])
-    crop = frame.crop(roi)
+    templates = _identity_store(templates)
+    if crop is None:
+        crop = current_identity_crop(frame, templates)
     rgb = np.asarray(crop.convert('RGB'),dtype=np.int16)
     minimum = rgb[12:].min(axis=2)
     if int(minimum.max()) != 255:
@@ -511,7 +549,8 @@ def _bright_identity_mask(frame, templates=None):
     if ((minimum >= hs.IDENTITY_TEXT_THRESHOLD)
             & (saturation == hs.IDENTITY_TEXT_SATURATION+1)).any():
         return None
-    if matches('identity_wanted_canyon_map_title_current.bmp',(1700,110,1850,145)):
+    canyon = hs.ASSETS/'identity_wanted_canyon_map_title_current.bmp'
+    if canyon.exists() and templates.match(frame, canyon, (1700,110,1850,145), threshold=.98)[0]:
         return None
     mask = hs.identity_text_mask(crop,threshold=hs.IDENTITY_TEXT_THRESHOLD)
     mask[:12,:] = 0
@@ -525,19 +564,25 @@ def current_identity_mask(frame, templates=None):
         from hyol_arena_3v3 import identity_mask
         activity_mask=identity_mask(frame,templates)
         if activity_mask is not None:return activity_mask
-    bright = _bright_identity_mask(frame,templates)
+    templates = _identity_store(templates)
+    roi = _identity_roi(frame, templates)
+    crop = frame.crop(roi)
+    bright = _bright_identity_mask(frame, templates, crop=crop)
     if bright is not None:
         return bright
-    roi, threshold = _identity_layout(frame, templates)
-    crop = frame.crop(roi)
+    rgb = np.asarray(crop.convert('RGB'), dtype=np.int16)
+    peak = int(rgb[12:].min(axis=2).max())
+    if peak < 16:
+        return np.zeros(rgb.shape[:2], dtype=np.uint8)
+    # At peak >= 32 every recognized dim overlay uses the same compensation.
+    # A bounded positive pair then proves the mask even if another modal overlaps.
+    _, threshold = _identity_layout(frame, templates, roi=roi, equivalent_dim_masks=peak >= 32)
     if threshold in (25, 50, 56):
         # Only positively identified modal pages authorize dim compensation.
         # Their overlay opacity varies (today's daily page has a white peak
         # of 77/255). Scale brightness and saturation together so the original
         # glyph definition survives the overlay without admitting colored map
         # pixels. Account score and ambiguity thresholds remain unchanged.
-        rgb = np.asarray(crop.convert('RGB'), dtype=np.int16)
-        peak = int(rgb[12:].min(axis=2).max())
         # The enrolled card confirmation adds a second dim layer (23/255
         # white peak live). Its complete text, panel and button authorize the
         # same proportional compensation; arbitrary dark dialogs do not.

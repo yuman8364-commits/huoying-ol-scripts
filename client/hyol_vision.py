@@ -1,8 +1,11 @@
 """Pure image recognition and bounded caches. No window or ledger access."""
 from __future__ import annotations
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 import functools
 import hashlib
+from io import BytesIO
+import os
 from pathlib import Path
 import sys
 from typing import Iterable
@@ -143,7 +146,8 @@ def wanted_task_list_is_empty(image: Image.Image) -> bool:
     # The translucent left border at x=1715..1724 exposes map vegetation.
     # Actual task text starts to its right; including that border can keep an
     # already empty list pending solely because the map behind it is green.
-    roi = np.asarray(image.convert("RGB"), dtype=np.int16)[480:590, 1725:1910]
+    image = image if image.mode == "RGB" else image.convert("RGB")
+    roi = np.asarray(image.crop((1725, 480, 1910, 590)), dtype=np.int16)
     green = (roi[:, :, 1] > 110) & (roi[:, :, 1] * 100 > roi[:, :, 0] * 135) & (roi[:, :, 1] * 100 > roi[:, :, 2] * 115)
     # The panel is translucent.  Once its task row disappears, grass, rocks,
     # NPCs, or animation can still produce arbitrarily many image edges.  Edge
@@ -156,7 +160,8 @@ def wanted_task_list_is_empty(image: Image.Image) -> bool:
 
 
 def image_hash(image: Image.Image) -> str:
-    return hashlib.sha256(image.convert("RGB").tobytes()).hexdigest()
+    rgb = image if image.mode == "RGB" else image.convert("RGB")
+    return hashlib.sha256(rgb.tobytes()).hexdigest()
 
 
 @functools.lru_cache(maxsize=256)
@@ -274,8 +279,12 @@ def ncc_map(image: np.ndarray, template: np.ndarray, *, prepared: dict | None = 
 def ncc(image: np.ndarray, template: np.ndarray, *, prepared: dict | None = None,
         template_cache: TemplateSpectra | None = None, backend: str = 'numpy',
         cutoff: float | None = None) -> tuple[float, int, int]:
-    scores = ncc_map(image, template, prepared=prepared, template_cache=template_cache,
-                     backend=backend)
+    if backend == 'opencv':
+        scores = correlation_map(image, template, prepared=prepared, peak_only=True)
+        if scores is None:
+            scores = ncc_map(image, template, prepared=prepared, template_cache=template_cache)
+    else:
+        scores = ncc_map(image, template, prepared=prepared, template_cache=template_cache, backend=backend)
     if not scores.size:
         return -1.0, -1, -1
     y, x = np.unravel_index(np.argmax(scores), scores.shape)
@@ -285,12 +294,62 @@ def ncc(image: np.ndarray, template: np.ndarray, *, prepared: dict | None = None
         # peak need not trigger a full-frame FFT merely because two negative
         # peaks are close; positive/threshold-adjacent ties remain exact.
         ambiguous = ((cutoff is None or score >= cutoff-NUMERIC_MARGIN)
-                     and np.count_nonzero(scores >= score-NUMERIC_MARGIN) > 1)
+                     and np.count_nonzero(scores >= np.float64(score-NUMERIC_MARGIN)) > 1)
         boundary = cutoff is not None and abs(score-cutoff) <= NUMERIC_MARGIN
         if ambiguous or boundary:
             return ncc(image, template, prepared=prepared, template_cache=template_cache)
         score = exact_patch_score(image, template, int(x), int(y))
     return score, int(x), int(y)
+
+
+# Only immutable grayscale arrays enter the pool. No thread may operate a
+# window, publish a match, modify a ledger or dispatch input.
+_CORRELATIONS = ThreadPoolExecutor(max_workers=4, thread_name_prefix="hyol-ncc")
+
+
+def prepare_matches(store, frame, probes, threshold=None):
+    """Compute independent, expensive correlations on one registered capture.
+
+    The normal match() call still reads the asset and validates its version,
+    scale, threshold and ROI before consuming any result.
+    """
+    if (type(store) is not TemplateStore or frame is not store._frame or frame is None
+            or getattr(frame, '_hyol_chrome_only', False)
+            or store.backend != 'opencv' or store.resize_scale != (1., 1.)
+            or store.max_frame_bytes < 8 * 1024 * 1024):
+        return
+    work = {}
+    for path, roi, *custom in probes:
+        if path.name in store.variants:
+            continue
+        try:
+            snapshot = store._asset_snapshot(path)
+            cutoff = custom[0] if custom else (store.threshold if threshold is None else threshold)
+            key = (path, snapshot[0], (), roi, cutoff, store.resize_scale)
+            if key in store._frame_matches or key in work:
+                continue
+            target = store._load_asset(path, snapshot)
+        except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
+            continue  # Defer errors until this asset is actually requested.
+        image = store._crop(frame, roi)
+        try:
+            work[key] = _CORRELATIONS.submit(ncc, image, target, backend=store.backend, cutoff=cutoff)
+        except RuntimeError:  # Thread creation unavailable. Let match() compute the rest.
+            break
+    if work:
+        store._trim_frame_cache()
+    for key, job in work.items():
+        try:
+            score, x, y = job.result()
+        except Exception:
+            # Never cache an error as a negative. If requested, the normal
+            # synchronous match retries the same work and propagates errors.
+            continue
+        if frame is not store._frame:
+            return
+        _, _, _, roi, cutoff, _ = key
+        result = (score >= cutoff, score, roi[0] + x, roi[1] + y)
+        store._frame_matches[key] = result, None, "template"
 
 
 class TemplateStore:
@@ -360,70 +419,76 @@ class TemplateStore:
         return self._frame_crops[roi]
 
     @staticmethod
-    def _asset_version(path):
-        try:
-            stat = path.stat()
-            # Windows can coalesce rapid, same-size writes to one timestamp.
-            # Input-authorizing templates must also identify their contents.
-            digest = hashlib.blake2b(path.read_bytes(), digest_size=16).digest()
-            return stat.st_mtime_ns, stat.st_size, digest
-        except OSError:
-            return None
+    def _asset_snapshot(path):
+        with path.open('rb') as stream:
+            content = stream.read()
+            stat = os.fstat(stream.fileno())
+        # Hash the same bytes that will be decoded. Windows timestamps can
+        # miss a same-size rewrite, and an atomic replacement can race a read.
+        return (stat.st_mtime_ns, stat.st_size, hashlib.blake2b(content, digest_size=16).digest()), content
 
-    def load(self, path: Path) -> np.ndarray:
-        version = self._asset_version(path)
+    def _load_asset(self, path, snapshot):
+        version, data = snapshot
         if path not in self.cache or self._asset_versions.get(path) != version:
             dtype = np.uint8 if self.backend == 'opencv' else np.float64
-            self.cache[path] = np.asarray(Image.open(path).convert("L"), dtype=dtype)
+            with Image.open(BytesIO(data)) as asset:
+                self.cache[path] = np.asarray(asset.convert("L"), dtype=dtype)
             self.cache[path].setflags(write=False)
             self._asset_versions[path] = version
         return self.cache[path]
 
+    def load(self, path: Path) -> np.ndarray:
+        return self._load_asset(path, self._asset_snapshot(path))
+
     def match(self, frame: Image.Image, path: Path, roi: tuple[int, int, int, int], threshold: float | None = None) -> tuple[bool, float, int, int]:
         self.last_match_size = None
         self.last_match_source = "template"
-        version = self._asset_version(path)
-        if version is None:
+        try:
+            primary = self._asset_snapshot(path)
+        except OSError:
             return False, -1.0, -1, -1
-        variants = tuple((name, self._asset_version(path.with_name(name)))
-                         for name in self.variants.get(path.name, ()))
+        variants = {}
+        for name in self.variants.get(path.name, ()):
+            variant = path.with_name(name)
+            try:
+                variants[variant] = self._asset_snapshot(variant)
+            except OSError:
+                variants[variant] = None
         cutoff = self.threshold if threshold is None else threshold
-        key = (path, version, variants, roi, cutoff, self.resize_scale)
+        versions = tuple((variant, data[0] if data else None) for variant, data in variants.items())
+        key = (path, primary[0], versions, roi, cutoff, self.resize_scale)
         cacheable = frame is self._frame
         if cacheable and key in self._frame_matches:
             result, self.last_match_size, self.last_match_source = self._frame_matches[key]
             return result
-        result = self._match(frame, path, roi, cutoff)
+        result = self._match(frame, path, roi, cutoff, primary, variants)
         self._trim_frame_cache()
         if cacheable:
             self._frame_matches[key] = result, self.last_match_size, self.last_match_source
         return result
 
-    def _match(self, frame, path, roi, cutoff):
+    def _match(self, frame, path, roi, cutoff, primary, variants):
         x1, y1, x2, y2 = roi
         crop = self._crop(frame, roi)
         prepared = self._frame_correlation.setdefault(roi, {}) if frame is self._frame else None
-        hit_variant = None
-        score, x, y = _matcher('ncc')(crop, self.load(path), prepared=prepared,
-                          template_cache=self._template_spectra, backend=self.backend, cutoff=cutoff)
+        original = self._load_asset(path, primary)
+        def correlate(template):
+            return _matcher('ncc')(crop, template, prepared=prepared,
+                                   template_cache=self._template_spectra, backend=self.backend, cutoff=cutoff)
+        score, x, y = correlate(original)
         if score < cutoff:
-            for name in self.variants.get(path.name, ()):
-                variant = path.with_name(name)
-                if variant.exists():
-                    candidate = _matcher('ncc')(crop, self.load(variant), prepared=prepared,
-                                    template_cache=self._template_spectra, backend=self.backend, cutoff=cutoff)
-                    if candidate[0] > score:
-                        score, x, y = candidate
-                        hit_variant = variant
-        if hit_variant is not None:
-            # Fusion consumers size the box from last_match_size; a variant
-            # hit must report the variant's own shape, not the master's.
-            self.last_match_size = self.load(hit_variant).shape
+            for variant_path, snapshot in variants.items():
+                if snapshot is None and not variant_path.exists():
+                    continue
+                variant = self._load_asset(variant_path, snapshot) if snapshot else self.load(variant_path)
+                candidate = correlate(variant)
+                if candidate[0] > score:
+                    score, x, y = candidate
+                    self.last_match_size = variant.shape
         sx, sy = self.resize_scale
         # Canonical game captures can enlarge/shrink native UI independently
         # of browser chrome. Keep the original cutoff, and reject duplicates.
         if score < cutoff and (abs(sx-1) > .01 or abs(sy-1) > .01):
-            original = self.load(path)
             width, height = max(2,round(original.shape[1]*sx)), max(2,round(original.shape[0]*sy))
             pad_x, pad_y = round(abs(sx-1)*frame.width), round(abs(sy-1)*frame.height)
             expanded = (max(1,x1-pad_x), max(69,y1-pad_y), min(frame.width-1,x2+pad_x), min(frame.height-1,y2+pad_y))
@@ -504,10 +569,11 @@ class TemplateStore:
                 self._frame_edges[edge_key] = image
         else:
             image = edge_binary(frame.crop(roi), threshold=edge_threshold).astype(np.float64)
-        template_key = (path, self._asset_version(path), edge_threshold)
+        version, data = self._asset_snapshot(path)
+        template_key = (path, version, edge_threshold)
         template = self._edge_templates.get(template_key)
         if template is None:
-            with Image.open(path) as asset:
+            with Image.open(BytesIO(data)) as asset:
                 template = edge_binary(asset.convert("L"), threshold=edge_threshold).astype(np.float64)
             template.setflags(write=False)
             self._edge_templates[template_key] = template

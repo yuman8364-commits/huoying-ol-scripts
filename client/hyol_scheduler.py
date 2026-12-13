@@ -31,7 +31,7 @@ from hyol_errors import SafetyError, PendingError, LeaseBlocked
 from hyol_platform import Win32, VK_F12
 from hyol_storage import JsonlLogger, StateStore
 from hyol_vision import (
-    read_template_digits, edge_binary, edge_f1,
+    read_template_digits, edge_binary, edge_f1, prepare_matches,
     identity_text_mask, mask_f1, wanted_task_list_is_empty, image_hash,
     _fast_fft_length, TemplateSpectra, ncc_map, ncc, TemplateStore,
     IDENTITY_SERVER_WIDTH, IDENTITY_TEXT_THRESHOLD, IDENTITY_TEXT_SATURATION,
@@ -58,6 +58,14 @@ MARKET_NOTICE_ROI = (1550, 600, 1919, 950)
 # nothing when the map is already in South Konoha.
 MARKET_NPC_ROI = (200, 100, 1919, 600)
 BATTLE_AUTO_ROI = (1120, 820, 1320, 980)
+BATTLE_AUTO_PROBES = tuple((name, BATTLE_AUTO_ROI) for name in (
+    "battle_auto_off.bmp", "battle_auto_on.bmp", "battle_auto_on_current.bmp", "battle_auto_on_current_core.bmp"))
+# Offsets return from the opaque part of an animated toolbar icon to the
+# original full icon. The full bounds still have to fit the search area.
+TOOLBAR_CORES = {
+    "ranking_toolbar.bmp": ("ranking_toolbar_core_20261109.bmp", 6, 6),
+    "grocery_toolbar.bmp": ("grocery_toolbar_label_core_20261109.bmp", 6, 48),
+}
 # A live team battle can remain on the shared leader tab after the activity
 # catalogue has already closed.  This is the fixed-client blue ``开战(2)``
 # control captured from the Team2 battle evidence.  Keep its ROI narrow and
@@ -760,6 +768,8 @@ class Scheduler:
 
     def event(self, event: str, account: Account | None = None, **fields: object) -> None:
         payload = {"hwnd": self.hwnd, **fields}
+        if isinstance(getattr(self, '_current_tab_selection', None), dict):
+            payload.update(selection_mode='current_tab', identity_verification=False)
         diagnostics = getattr(self, "diagnostics", None)
         if diagnostics is not None:
             payload["run_id"] = diagnostics.identifier
@@ -1064,7 +1074,7 @@ class Scheduler:
             if not recover_white_browser(self):
                 raise
             geometry = GameGeometry(Win32.rect(self.hwnd), Win32.game_content_rect(self.hwnd))
-        raw = ImageGrab.grab(bbox=geometry.window, all_screens=True).convert("RGB")
+        raw = ImageGrab.grab(bbox=geometry.window, all_screens=True)
         captured_foreground = Win32.foreground()
         if captured_foreground != self.hwnd:
             self.event("capture_rejected", reason="game_not_foreground_during_capture",
@@ -1072,7 +1082,7 @@ class Scheduler:
             raise SafetyError("game lost foreground during capture; discard stale frame")
         if Win32.rect(self.hwnd) != geometry.window or (adaptive and Win32.game_content_rect(self.hwnd) != geometry.content):
             raise SafetyError("game geometry changed during capture; discard stale frame")
-        frame = geometry.normalize(raw)
+        frame = geometry.normalize(raw, owned=True)
         frame._hyol_captured_at = time.monotonic()
         frame._hyol_observations = {}
         self._capture_geometry = geometry
@@ -1116,12 +1126,16 @@ class Scheduler:
     def offline_dialog_visible(self, frame: Image.Image) -> bool:
         # Templates identify the dialog or its exact text, never a dimmed
         # background, a missing role name or an unhealthy screen.
-        ordinary=any(self.templates.match(frame, ASSETS/name, (650,350,1300,780), .98)[0]
-                   for name in ('offline_login_prompt.bmp', 'offline_login_prompt_current.bmp',
-                                'offline_login_text_current.bmp', 'offline_health_login_prompt_current.bmp') if (ASSETS/name).exists())
-        quick_login=all((ASSETS/name).is_file() and self.templates.match(frame,ASSETS/name,(550,300,1370,780),.98)[0]
-                        for name in ('qq_quick_login_title.bmp','qq_quick_login_scope.bmp'))
-        return ordinary or quick_login
+        roi, qq_roi = (650,350,1300,780), (550,300,1370,780)
+        prompts = [(ASSETS / name, roi) for name in (
+            'offline_login_prompt.bmp', 'offline_login_prompt_current.bmp',
+            'offline_login_text_current.bmp', 'offline_health_login_prompt_current.bmp')]
+        title = ASSETS / 'qq_quick_login_title.bmp'
+        prepare_matches(self.templates, frame, [*prompts, (title, qq_roi)], .98)
+        return any(path.exists() and self.templates.match(frame, path, bounds, .98)[0]
+                   for path, bounds in prompts) or all(
+            path.is_file() and self.templates.match(frame, path, qq_roi, .98)[0]
+            for path in (title, ASSETS / 'qq_quick_login_scope.bmp'))
 
     def check_offline_frame(self, frame: Image.Image) -> bool:
         if not self.offline_dialog_visible(frame):
@@ -1176,6 +1190,10 @@ class Scheduler:
         if getattr(frame, '_hyol_chrome_only', False):
             raise SafetyError('browser-only discovery frame cannot authorize a content template')
         result = self.templates.match(frame, ASSETS / name, roi, threshold)
+        if name == 'leaf_village_name_current.bmp' and not result[0]:
+            basic = ASSETS / 'leaf_village_south_basic_20261111.bmp'
+            if basic.is_file():
+                result = self.templates.match(frame, basic, roi, threshold=.98)
         if name == TEAM_REWARD_RESULT_TEMPLATE and self._strong_score_result_visible(frame):
             # The following score page has a separate acknowledgement.
             result = (False, 0., -1, -1)
@@ -1193,26 +1211,16 @@ class Scheduler:
                     if roi[0] <= x and roi[1] <= y and x + shape[1] <= roi[2] and y + shape[0] <= roi[3]:
                         result = (True, found[1], x, y)
                         self.templates.last_match_size = shape
-        if name == 'ranking_toolbar.bmp' and not result[0]:
-            # The outer ring is translucent over the village. The approved
-            # opaque building interior preserves the old target coordinates.
-            core=ASSETS/'ranking_toolbar_core_20261109.bmp'
+        if name in TOOLBAR_CORES and not result[0]:
+            asset, dx, dy = TOOLBAR_CORES[name]
+            core = ASSETS / asset
             if core.is_file():
-                matched,score,x,y=self.templates.match(frame,core,roi,threshold=.98)
-                shape=self.templates.load(ASSETS/name).shape[:2]
-                if matched and roi[0]<=x-6 and roi[1]<=y-6 and x-6+shape[1]<=roi[2] and y-6+shape[0]<=roi[3]:
-                    result=(True,score,x-6,y-6)
-                    self.templates.last_match_size=shape
-        if name == 'grocery_toolbar.bmp' and not result[0]:
-            # The horse artwork animates; its opaque 杂货屋 caption is stable.
-            core = ASSETS/'grocery_toolbar_label_core_20261109.bmp'
-            if core.is_file():
-                matched,score,x,y = self.templates.match(frame,core,roi,threshold=.98)
-                shape = self.templates.load(ASSETS/name).shape[:2]
-                x,y = x-6,y-48
-                if matched and roi[0]<=x and roi[1]<=y and x+shape[1]<=roi[2] and y+shape[0]<=roi[3]:
-                    result = (True,score,x,y)
-                    self.templates.last_match_size = shape
+                matched, score, x, y = self.templates.match(frame, core, roi, threshold=.98)
+                height, width = self.templates.load(ASSETS / name).shape[:2]
+                x, y = x - dx, y - dy
+                if matched and roi[0] <= x and roi[1] <= y and x+width <= roi[2] and y+height <= roi[3]:
+                    result = (True, score, x, y)
+                    self.templates.last_match_size = (height, width)
         # The reconnect dialog has multiple live skins with identical safety
         # meaning.  Either positive template classifies the tab as offline;
         # neither path authorizes clicking the dialog.
@@ -1316,6 +1324,9 @@ class Scheduler:
         return scores
 
     def verify_identity(self, account: Account, frame: Image.Image | None = None) -> tuple[bool, dict[str, float]]:
+        if isinstance(getattr(self, '_current_tab_selection', None), dict):
+            from hyol_current_tab import verify
+            return verify(self, account, frame if frame is not None else self.capture())
         if getattr(self, 'run_context', None):
             account = self.run_context.resolve(self, account)
         frame = frame or self.capture()
@@ -2626,11 +2637,12 @@ class Scheduler:
                     before_down=self.check_input_pause)
         self.click_count += 1
         self.content_click_count += 1
+        before_hash = image_hash(before) if irreversible else None
         if irreversible:
             # The following capture can fail on focus loss after mouse-up.
             # Preserve positive send evidence first; the outcome stays pending.
             self.event('content_input_dispatched',account,target=label,x=x,y=y,
-                       before_hash=image_hash(before),irreversible=True,
+                       before_hash=before_hash,irreversible=True,
                        evidence=str(evidence),outcome='pending')
         time.sleep(0.35)
         after = self.capture()
@@ -2640,7 +2652,7 @@ class Scheduler:
             target=label,
             x=x,
             y=y,
-            before_hash=image_hash(before),
+            before_hash=before_hash or image_hash(before),
             after_hash=image_hash(after),
             irreversible=irreversible,
             evidence=str(evidence) if evidence else "",
@@ -2710,14 +2722,17 @@ class Scheduler:
             return False
         return True
 
-    def wait_template(self, name: str, roi: tuple[int, int, int, int], seconds: float, threshold: float | None = None) -> bool:
+    def _wait_for_match(self, seconds, condition):
         deadline = time.monotonic() + seconds
         while time.monotonic() < deadline:
             self.check_stop()
-            if self.template(name, roi, threshold=threshold)[0]:
+            if condition():
                 return True
             time.sleep(0.2)
         return False
+
+    def wait_template(self, name: str, roi: tuple[int, int, int, int], seconds: float, threshold: float | None = None) -> bool:
+        return self._wait_for_match(seconds, lambda: self.template(name, roi, threshold=threshold)[0])
 
     def _battle_auto_on_visible(self, frame: Image.Image | None = None) -> bool:
         """Accept both known live skins for an already-enabled auto battle."""
@@ -2729,22 +2744,10 @@ class Scheduler:
         )
 
     def _wait_battle_auto_on(self, seconds: float = 5) -> bool:
-        deadline = time.monotonic() + seconds
-        while time.monotonic() < deadline:
-            self.check_stop()
-            if self._battle_auto_on_visible():
-                return True
-            time.sleep(0.2)
-        return False
+        return self._wait_for_match(seconds, self._battle_auto_on_visible)
 
     def wait_absent(self, name: str, roi: tuple[int, int, int, int], seconds: float, threshold: float | None = None) -> bool:
-        deadline = time.monotonic() + seconds
-        while time.monotonic() < deadline:
-            self.check_stop()
-            if not self.template(name, roi, threshold=threshold)[0]:
-                return True
-            time.sleep(0.2)
-        return False
+        return self._wait_for_match(seconds, lambda: not self.template(name, roi, threshold=threshold)[0])
 
     def main_ready(self, frame: Image.Image | None = None) -> bool:
         frame = frame or self.capture()
@@ -2759,9 +2762,8 @@ class Scheduler:
         # anchor_bottom_menu.bmp contains one account's character portrait and is
         # deliberately excluded from the shared-tab gate. These two anchors are
         # account-neutral and live in independent parts of the main page.
-        top = self.template("anchor_top_menu.bmp", (500, 69, 1500, 189), frame)[0]
-        right = self.template("anchor_right_panel.bmp", (1569, 289, 1919, 489), frame)[0]
-        if not top or not right:
+        if not (self.template("anchor_top_menu.bmp", (500, 69, 1500, 189), frame)[0]
+                and self.template("anchor_right_panel.bmp", (1569, 289, 1919, 489), frame)[0]):
             return False
         from hyol_navigation import group_card_result_visible
         if group_card_result_visible(self, frame):
@@ -2771,10 +2773,7 @@ class Scheduler:
             ("arena_matching_anchor.bmp", (601, 349, 1201, 751)),
             ("arena_rankup_confirm.bmp", (801, 600, 1101, 760)),
             ("arena_defeat_confirm.bmp", (801, 580, 1101, 760)),
-            ("battle_auto_off.bmp", BATTLE_AUTO_ROI),
-            ("battle_auto_on.bmp", BATTLE_AUTO_ROI),
-            ("battle_auto_on_current.bmp", BATTLE_AUTO_ROI),
-            ("battle_auto_on_current_core.bmp", BATTLE_AUTO_ROI),
+            *BATTLE_AUTO_PROBES,
             ("arena_ready_anchor.bmp", (851, 199, 1451, 449)),
             ("mail_ready_anchor.bmp", (801, 199, 1101, 369)),
             ("mail_warehouse_anchor.bmp", (801, 199, 1101, 389)),
@@ -2806,9 +2805,18 @@ class Scheduler:
             ("hot_spring_title_current.bmp", (780, 230, 1100, 430)),
             ("managed_settings_title_current.bmp", (750,190,1170,290)),
         ]
-        overlay_visible = any(self.template(name, roi, frame)[0] for name, roi in overlays)
+        # Load the large team-page probes only after common blockers fail.
+        large = (250, 80, 1720, 950)
+        prepared = False
+        for name, roi in overlays:
+            if roi == large and not prepared:
+                prepare_matches(getattr(self, 'templates', None), frame,
+                                ((ASSETS / n, r) for n, r in overlays if r == large))
+                prepared = True
+            if self.template(name, roi, frame)[0]:
+                return False
         from hyol_navigation import home_visible
-        return top and right and not overlay_visible and not home_visible(self, frame)
+        return not home_visible(self, frame)
 
     def _activity_notice_close_match(
         self, frame: Image.Image | None = None
@@ -3312,9 +3320,11 @@ class Scheduler:
             f"welfare_claim_{index}.bmp", WELFARE_CLAIM_ROIS[index-1], frame)
         if not ok:
             return False
-        center = np.asarray(frame.convert("RGB"))[y+7:y+25, x+18:x+82]
-        if center.shape[:2] != (18, 64):
+        left, right, _ = slice(x+18, x+82).indices(frame.width)
+        top, bottom, _ = slice(y+7, y+25).indices(frame.height)
+        if (right-left, bottom-top) != (64, 18):
             return False
+        center = np.asarray(frame.crop((left, top, right, bottom)).convert("RGB"))
         rgb = center.astype(np.float64).mean(axis=(0, 1))
         return bool(rgb[0] - rgb[1] >= 25 and rgb[1] - rgb[2] >= 10)
 
@@ -3977,15 +3987,8 @@ class Scheduler:
         """
         if self._arena_attempt_victory_confirmed(account, battle_index):
             return True
-        folder = EVIDENCE_DIR / date.today().isoformat() / slug(account.name)
-        pattern = f"*_before_arena_result_confirm_{battle_index}_*.jpg"
-        for path in sorted(folder.glob(pattern), key=lambda item: item.stat().st_mtime, reverse=True):
-            try:
-                with Image.open(path) as evidence:
-                    if not self._arena_victory_visible(evidence):
-                        continue
-            except (OSError, ValueError):
-                continue
+        path = self._arena_evidence(account, battle_index, self._arena_victory_visible)
+        if path is not None:
             detail = f"已保存的结果页明确显示胜利：{path.name}"
             self._record_arena_victory(account, battle_index, detail)
             self.event(
@@ -4001,20 +4004,26 @@ class Scheduler:
     def _recover_arena_defeat_from_evidence(self, account: Account, battle_index: int) -> bool:
         if self._arena_attempt_defeat_confirmed(account, battle_index):
             return True
-        folder = EVIDENCE_DIR / date.today().isoformat() / slug(account.name)
-        pattern = f"*_before_arena_result_confirm_{battle_index}_*.jpg"
-        for path in sorted(folder.glob(pattern), key=lambda item: item.stat().st_mtime, reverse=True):
-            try:
-                with Image.open(path) as evidence:
-                    if not self._arena_defeat_visible(evidence):
-                        continue
-            except (OSError, ValueError):
-                continue
+        path = self._arena_evidence(account, battle_index, self._arena_defeat_visible)
+        if path is not None:
             action = f"arena_attempt_defeat_{battle_index}"
             self.state.set_action(account.name, action, "done", f"已保存的结果页明确显示失败：{path.name}")
             self.event("arena_defeat_recovered", account, index=battle_index, target=action, evidence=str(path))
             return True
         return False
+
+    @staticmethod
+    def _arena_evidence(account, battle_index, visible):
+        folder = EVIDENCE_DIR / date.today().isoformat() / slug(account.name)
+        pattern = f"*_before_arena_result_confirm_{battle_index}_*.jpg"
+        for path in sorted(folder.glob(pattern), key=lambda item: item.stat().st_mtime, reverse=True):
+            try:
+                with Image.open(path) as evidence:
+                    if visible(evidence):
+                        return path
+            except (OSError, ValueError):
+                continue
+        return None
 
     def _next_combat_index(self, account: Account, mode: str) -> int:
         limit = self._combat_limit(mode, account)
@@ -4105,10 +4114,7 @@ class Scheduler:
                 ("arena_matching_anchor.bmp", (601, 349, 1201, 751)),
                 ("arena_loading_anchor.bmp", ARENA_LOADING_ROI),
                 ("arena_battle_frame_anchor.bmp", (250, 80, 500, 300)),
-                ("battle_auto_off.bmp", BATTLE_AUTO_ROI),
-                ("battle_auto_on.bmp", BATTLE_AUTO_ROI),
-                ("battle_auto_on_current.bmp", BATTLE_AUTO_ROI),
-                ("battle_auto_on_current_core.bmp", BATTLE_AUTO_ROI),
+                *BATTLE_AUTO_PROBES,
                 ("arena_victory_banner.bmp", ARENA_VICTORY_ROI),
                 ("arena_defeat_banner.bmp", (780, 300, 1150, 650)),
                 ("arena_result_confirm.bmp", (651, 449, 1151, 829)),
@@ -4133,10 +4139,7 @@ class Scheduler:
             probes = (
                 ("survival_fight_start.bmp", (751, 169, 1151, 419)),
                 ("survival_fight_start_core.bmp", (751, 169, 1151, 419)),
-                ("battle_auto_off.bmp", BATTLE_AUTO_ROI),
-                ("battle_auto_on.bmp", BATTLE_AUTO_ROI),
-                ("battle_auto_on_current.bmp", BATTLE_AUTO_ROI),
-                ("battle_auto_on_current_core.bmp", BATTLE_AUTO_ROI),
+                *BATTLE_AUTO_PROBES,
                 ("survival_result_confirm.bmp", (701, 519, 1151, 819)),
                 ("survival_reward_result_confirm.bmp", (701, 569, 1151, 819)),
             )
@@ -4156,12 +4159,15 @@ class Scheduler:
         """Recognize the dark '等待战斗中' queue overlay without clicking it."""
         if frame.width != 1920 or frame.height < 1032:
             return False
-        rgb = np.asarray(frame.convert('RGB'), dtype=np.float32)
-        title = rgb[460:530, 800:1100]
+        title = np.asarray(frame.crop((800,460,1100,530)).convert('RGB'), dtype=np.float32)
         green = ((title[:, :, 1] > title[:, :, 0] * 1.15)
                  & (title[:, :, 1] > title[:, :, 2] * 1.10)
                  & (title[:, :, 1] > 85)).sum()
-        if not (green >= 900 and rgb[150:900, 300:1600].mean() < 80):
+        if green < 900:
+            return False
+        region = frame.crop((300, 150, 1600, 900))
+        rgb = np.asarray(region if region.mode == 'RGB' else region.convert('RGB'))
+        if rgb.mean(dtype=np.float32) >= 80:
             return False
         # Dark forest maps also satisfy the color heuristic. Require the
         # independent fixed queue title before blocking navigation.
@@ -6194,58 +6200,65 @@ class Scheduler:
                 # same completion a second time.
                 slot.complete = True
         self.event("combat_interleaved_start", mode=mode, accounts=[slot.account.name for slot in slots])
-        for slot in slots:
-            try:
-                if slot.complete:
-                    continue
-                self.event('combat_slot_prepare_started', slot.account, mode=mode)
+
+        def prepare_and_start(slot, *, initial=False):
+            if initial or slot.needs_prepare:
                 if mode == "arena":
                     self._prepare_arena_slot(slot)
                 else:
                     self._prepare_survival_slot(slot)
-                # For arena, the guarded start click is journaled and the slot
-                # becomes pollable immediately. This lets the next account start
-                # without waiting for the first account's full transition.
-                if not slot.complete and not slot.running:
-                    if mode == "arena":
-                        self._start_arena_slot(slot)
-                    else:
-                        self._start_survival_slot(slot)
-                if slot.running:
-                    slot.next_poll_at = time.monotonic() + (
-                        arena_poll_interval(slot) if mode == 'arena' else 0.4)
-            except AccountOffline as exc:
+                if not initial:
+                    slot.needs_prepare = False
+            if not slot.complete and not slot.running:
+                if mode == "arena":
+                    self._start_arena_slot(slot)
+                else:
+                    self._start_survival_slot(slot)
+
+        def schedule_poll(slot):
+            if slot.running:
+                slot.next_poll_at = time.monotonic() + (arena_poll_interval(slot) if mode == 'arena' else .4)
+
+        def offline(slot, exc):
+            slot.unavailable = True
+            self.state.set_module(slot.account.name, mode, 'pending', str(exc))
+            self.event('combat_account_offline_skipped', slot.account, mode=mode)
+
+        def pending(slot, exc, *, initial=False):
+            account = slot.account
+            self.state.set_module(account.name, mode, "pending", str(exc))
+            self.state.add_pending(account.name, mode, str(exc))
+            fields = {} if initial else {"running": slot.running}
+            self.event("combat_slot_pending", account, mode=mode, detail=str(exc), **fields)
+            action = self._combat_action_name(mode, slot.next_index)
+            if self.state.action_status(account.name, action) == 'pending':
+                slot.running = True
+                if mode == 'arena' and slot.start_requested_at is None:
+                    slot.start_requested_at = time.monotonic()
+            if not slot.running:
+                if self.active == account and not self.ensure_account_main_before_release(account, mode):
+                    phase = "preparation" if initial else "slot"
+                    raise LeaseBlocked(f"{mode} {phase} did not return through a verified main page") from exc
+                slot.needs_prepare = True
+            slot.pending_checks += 1
+            slot.next_poll_at = time.monotonic() + (ARENA_POLL_INTERVAL_SECONDS if mode == 'arena' else .4)
+            limit = ARENA_SLOT_PENDING_LIMIT if mode == 'arena' else SURVIVAL_SLOT_PENDING_LIMIT
+            if slot.pending_checks >= limit:
                 slot.unavailable = True
-                self.state.set_module(slot.account.name, mode, 'pending', str(exc))
-                self.event('combat_account_offline_skipped', slot.account, mode=mode)
+                self.event('combat_slot_quarantined_after_pending', account, mode=mode,
+                           checks=slot.pending_checks, detail=str(exc))
+
+        for slot in slots:
+            if slot.complete:
                 continue
+            try:
+                self.event('combat_slot_prepare_started', slot.account, mode=mode)
+                prepare_and_start(slot, initial=True)
+                schedule_poll(slot)
+            except AccountOffline as exc:
+                offline(slot, exc)
             except (PendingError, SafetyError) as exc:
-                self.state.set_module(slot.account.name, mode, "pending", str(exc))
-                self.state.add_pending(slot.account.name, mode, str(exc))
-                self.event("combat_slot_pending", slot.account, mode=mode, detail=str(exc))
-                if mode in ('arena', 'survival'):
-                    action = self._combat_action_name(mode, slot.next_index)
-                    if self.state.action_status(slot.account.name, action) == 'pending':
-                        slot.running = True
-                        if mode == 'arena' and slot.start_requested_at is None:
-                            slot.start_requested_at = time.monotonic()
-                    if not slot.running:
-                        if (self.active == slot.account
-                                and not self.ensure_account_main_before_release(slot.account, mode)):
-                            raise LeaseBlocked(f"{mode} preparation did not return through a verified main page") from exc
-                        slot.needs_prepare = True
-                    slot.pending_checks += 1
-                    slot.next_poll_at = time.monotonic() + (
-                        ARENA_POLL_INTERVAL_SECONDS if mode == 'arena' else 0.4)
-                    limit = ARENA_SLOT_PENDING_LIMIT if mode == 'arena' else SURVIVAL_SLOT_PENDING_LIMIT
-                    if slot.pending_checks >= limit:
-                        slot.unavailable = True
-                        self.event('combat_slot_quarantined_after_pending', slot.account, mode=mode,
-                                   checks=slot.pending_checks, detail=str(exc))
-                    continue
-                if self.active == slot.account and not slot.running and not self.ensure_account_main_before_release(slot.account, mode):
-                    raise LeaseBlocked(f"{mode} preparation did not return through a verified main page") from exc
-                raise
+                pending(slot, exc, initial=True)
         pause_requested = False
         while any(not slot.complete and not slot.unavailable for slot in slots):
             self.check_stop()
@@ -6272,33 +6285,17 @@ class Scheduler:
                         else:
                             self._poll_survival_slot(slot)
                     else:
-                        if mode == "arena":
-                            if slot.needs_prepare:
-                                self._prepare_arena_slot(slot)
-                                slot.needs_prepare = False
-                            if not slot.complete and not slot.running:
-                                self._start_arena_slot(slot)
-                        else:
-                            if slot.needs_prepare:
-                                self._prepare_survival_slot(slot)
-                                slot.needs_prepare = False
-                            if not slot.complete and not slot.running:
-                                self._start_survival_slot(slot)
+                        prepare_and_start(slot)
                     if not slot.running and slot.next_index > self._combat_limit(mode, slot.account):
                         if mode == "arena":
                             self._finish_arena_slot(slot)
                         else:
                             self._finish_survival_slot(slot)
                     slot.pending_checks = 0
-                    if slot.running:
-                        slot.next_poll_at = time.monotonic() + (
-                            arena_poll_interval(slot) if mode == 'arena' else 0.4)
+                    schedule_poll(slot)
                     progress = True
                 except AccountOffline as exc:
-                    slot.unavailable = True
-                    self.state.set_module(slot.account.name, mode, 'pending', str(exc))
-                    self.event('combat_account_offline_skipped', slot.account, mode=mode)
-                    continue
+                    offline(slot, exc)
                 except BattleStalled as exc:
                     slot.unavailable = True
                     self.state.set_module(slot.account.name, mode, 'pending', str(exc))
@@ -6308,33 +6305,7 @@ class Scheduler:
                         raise  # The multi-solo owner excludes this label and releases its observation.
                     continue
                 except (PendingError, SafetyError) as exc:
-                    self.state.set_module(slot.account.name, mode, "pending", str(exc))
-                    self.state.add_pending(slot.account.name, mode, str(exc))
-                    self.event("combat_slot_pending", slot.account, mode=mode, detail=str(exc), running=slot.running)
-                    if mode in ('arena', 'survival'):
-                        action = self._combat_action_name(mode, slot.next_index)
-                        if self.state.action_status(slot.account.name, action) == 'pending':
-                            slot.running = True
-                            if mode == 'arena' and slot.start_requested_at is None:
-                                slot.start_requested_at = time.monotonic()
-                        slot.pending_checks += 1
-                        interval = ARENA_POLL_INTERVAL_SECONDS if mode == 'arena' else 0.4
-                        if slot.running:
-                            slot.next_poll_at = time.monotonic() + interval
-                        else:
-                            if self.active == slot.account and not self.ensure_account_main_before_release(slot.account, mode):
-                                raise LeaseBlocked(f"{mode} slot did not return through a verified main page") from exc
-                            slot.needs_prepare = True
-                            slot.next_poll_at = time.monotonic() + interval
-                        limit = ARENA_SLOT_PENDING_LIMIT if mode == 'arena' else SURVIVAL_SLOT_PENDING_LIMIT
-                        if slot.pending_checks >= limit:
-                            slot.unavailable = True
-                            self.event('combat_slot_quarantined_after_pending', slot.account, mode=mode,
-                                       checks=slot.pending_checks, detail=str(exc))
-                        continue
-                    if self.active == slot.account and not slot.running and not self.ensure_account_main_before_release(slot.account, mode):
-                        raise LeaseBlocked(f"{mode} slot did not return through a verified main page") from exc
-                    raise
+                    pending(slot, exc)
             if pause_requested and not any(slot.running and not slot.unavailable for slot in slots):
                 raise PendingError(f"{mode} interleaved stage paused before completion")
             if not progress:
@@ -6685,7 +6656,6 @@ class Scheduler:
         """
         from hyol_page_recognition import identify
         return identify(getattr(self, 'detector', None), frame or self.capture())
-        return False
 
     def run_independent(self) -> None:
         modules: list[tuple[str, Callable[[Account], None]]] = [
@@ -6718,7 +6688,8 @@ class Scheduler:
 
     def run_accounts_module(self, name: str, fn: Callable[[Account], None]) -> None:
         eligible = self.available_accounts()
-        skipped = [account.name for account in self.accounts if account.name not in {item.name for item in eligible}]
+        enabled = {item.name for item in eligible}
+        skipped = [account.name for account in self.accounts if account.name not in enabled]
         if skipped:
             self.event("module_unavailable_accounts_skipped", module=name, accounts=skipped, eligible=[item.name for item in eligible])
         for account in eligible:
@@ -7524,6 +7495,48 @@ class Scheduler:
             for member_name in team.members
         )
 
+    def _record_team_activity_return(self, team, leader, spec, attempt_index, base, start_action, detail):
+        status = self.state.action_status(leader.name, start_action)
+        if status == "pending":
+            self.commit_action(leader, start_action, "leader activity returned after verified result")
+        elif status != "done":
+            raise PendingError(f"{base} returned without a recorded start")
+        if spec.reward_counter_prefix:
+            if spec.require_all_member_auto and not self._team_members_auto_complete(team, spec, attempt_index):
+                raise PendingError(f"{base} returned without all members showing 取消")
+            self.state.set_action(leader.name, f"{base}_complete", "done", detail)
+            self._set_team_activity_status(team, leader, spec, "running", f"第{attempt_index}场完成，等待奖励次数归零")
+            self.event("team_activity_attempt_completed", leader, team=team.index, activity=spec.key,
+                       attempt=attempt_index, member_count=team.member_count)
+        else:
+            self._set_team_activity_status(team, leader, spec, "done", f"{spec.label} leader activity completed")
+            self.event("team_activity_done", leader, team=team.index, activity=spec.key, leader_only=True)
+
+    def _confirm_team_result(self, leader, base, action, template, roi, offset, *, after_click=False):
+        status = self.state.action_status(leader.name, action)
+        if status == "pending":
+            raise PendingError(f"{base} result confirmation outcome unknown; refusing duplicate")
+        if status != "done":
+            if not self.click_template(leader, template, roi, *offset, action, [template], irreversible=True):
+                raise PendingError(f"{base} result confirmation disappeared")
+            if not self.wait_absent(template, roi, 5):
+                suffix = " after click" if after_click else ""
+                raise PendingError(f"{base} result confirmation remained{suffix}")
+            self.commit_action(leader, action, "team result confirmation disappeared")
+
+    def _confirm_team_reward(self, leader, base, action):
+        status = self.state.action_status(leader.name, action)
+        if status == "pending":
+            raise PendingError(f"{base} reward confirmation outcome unknown; refusing duplicate")
+        if status == "done":
+            raise PendingError(f"{base} reward confirmation remained after the recorded click")
+        name, roi = TEAM_REWARD_RESULT_TEMPLATE, TEAM_REWARD_RESULT_ROI
+        if not self.click_template(leader, name, roi, 64, 19, action, [name], irreversible=True, threshold=0.90):
+            raise PendingError(f"{base} reward confirmation disappeared")
+        if not self.wait_absent(name, roi, 8, threshold=0.90):
+            raise PendingError(f"{base} reward confirmation remained after click")
+        self.commit_action(leader, action, "post-result team reward confirmation disappeared")
+
     def _resume_team_instance_battle(
         self,
         team: Team,
@@ -7532,135 +7545,143 @@ class Scheduler:
         start_action: str | None = None,
         attempt_index: int | None = None,
     ) -> None:
-        """Resume a verified leader battle left on the shared Team tab.
+        """Resume the existing instance. Its start receipt belongs to the battle itself."""
+        self._run_team_battle(team, leader, TEAM_ACTIVITY_BY_KEY["group_instance"],
+                              frame, start_action, attempt_index, instance=True)
 
-        A delayed Flash transition can leave the leader in a battle scene
-        after the activity catalogue was closed.  The old runner treated that
-        scene as a missing main page and could never resume it.  This helper
-        accepts only the enrolled ``开战(2)`` control, enables auto battle once,
-        acknowledges a positively rendered result, and waits for the known
-        group-instance selection page before marking the activity complete.
-        Every configured member is switched once after battle start so the
-        visible ``取消`` state is positively verified before result polling.
-        """
-        spec = TEAM_ACTIVITY_BY_KEY["group_instance"]
-        attempt_index = attempt_index or self._next_team_attempt_index(team, leader, spec)
-        base = self._team_attempt_base(team, spec, attempt_index)
-        start_action = start_action or f"{base}_battle_start"
-        result_action = f"{base}_result_confirm"
-        reward_action = f"{base}_reward_confirm"
-        complete_action = f"{base}_complete"
-        frame = frame or self.capture()
-        if self._team_battle_start_visible(frame):
-            start_status = self.state.action_status(leader.name, start_action)
-            if start_status == "pending":
+    def _start_team_battle(self, team, leader, frame, base, action, instance):
+        status = self.state.action_status(leader.name, action)
+        if status == "pending":
+            if instance:
                 evidence = self.save_raw_evidence(frame, leader, f"{base}_start_outcome_unknown", "pending")
                 self.event("team_battle_start_pending", leader, team=team.index, evidence=str(evidence))
-                raise PendingError(f"{base} battle-start outcome unknown; refusing duplicate")
-            if start_status != "done":
-                if not self.click_template(
-                    leader,
-                    TEAM_BATTLE_START_TEMPLATE,
-                    TEAM_BATTLE_START_ROI,
-                    65,
-                    23,
-                    start_action,
-                    [TEAM_BATTLE_START_TEMPLATE],
-                    irreversible=True,
-                    threshold=0.90,
-                ):
-                    raise PendingError(f"{base} leader battle-start control disappeared")
-                if not self.wait_absent(TEAM_BATTLE_START_TEMPLATE, TEAM_BATTLE_START_ROI, 12, threshold=0.90):
-                    raise PendingError(f"{base} leader battle-start control remained; outcome is pending")
-                self.commit_action(leader, start_action, "leader battle-start control disappeared")
-        elif self.state.action_status(leader.name, start_action) != "done":
-            raise PendingError(f"{base} has no positively matched battle-start state")
+            raise PendingError(f"{base} battle-start outcome unknown; refusing duplicate")
+        if status == "done":
+            return
+        button, roi = TEAM_BATTLE_START_TEMPLATE, TEAM_BATTLE_START_ROI
+        if not self.click_template(leader, button, roi, 65, 23, action, [button], irreversible=True, threshold=.90):
+            raise PendingError(f"{base} leader battle-start control disappeared")
+        if not self.wait_absent(button, roi, 12, threshold=.90):
+            raise PendingError(f"{base} leader battle-start control remained; outcome is pending")
+        self.commit_action(leader, action, "leader battle-start control disappeared")
 
-        if spec.require_all_member_auto and not self._team_members_auto_complete(team, spec, attempt_index):
-            self._ensure_team_members_auto(team, leader, spec, attempt_index)
-
+    def _team_battle_frames(self, team, leader, spec, attempt, base, *, phase):
+        """Check stop, score, speed and pending confirmations on every new frame."""
         unknown_since = time.monotonic()
         watchdog = BattleWatchdog.from_config(getattr(self, "config", {}), started_at=unknown_since)
         while True:
             self.check_stop()
             frame = self.capture()
+            if phase != "instance" and (self._ack_strong_score_result(team, leader, spec, attempt, frame)
+                    or self._ensure_strong_battle_x2(team, leader, spec, attempt, frame)):
+                continue
             if not (self._team_result_template(frame)
-                    and self.state.action_status(leader.name, result_action) != "done"
+                    and self.state.action_status(leader.name, f"{base}_result_confirm") != "done"
                     or self._team_reward_result_visible(frame)
-                    and self.state.action_status(leader.name, reward_action) != "done"):
+                    and self.state.action_status(leader.name, f"{base}_reward_confirm") != "done"):
                 check_battle_watchdog(self, watchdog, leader, frame, base, mode=spec.key)
             if self._battle_auto_on_visible(frame):
                 unknown_since = time.monotonic()
             elif time.monotonic() - unknown_since >= 60:
                 break
-            if self.template("battle_auto_off.bmp", BATTLE_AUTO_ROI, frame)[0]:
-                raise PendingError(f"{base} leader auto battle became disabled after all-member verification")
-
-            result_template = self._team_result_template(frame)
-            if result_template:
-                result_status = self.state.action_status(leader.name, result_action)
-                if result_status == "pending":
-                    raise PendingError(f"{base} result confirmation outcome unknown; refusing duplicate")
-                if result_status != "done":
-                    if not self.click_template(
-                        leader,
-                        result_template,
-                        TEAM_BATTLE_RESULT_ROI,
-                        55 if result_template.startswith("team_") else 64,
-                        18 if result_template.startswith("team_") else 19,
-                        result_action,
-                        [result_template],
-                        irreversible=True,
-                    ):
-                        raise PendingError(f"{base} result confirmation disappeared")
-                    if not self.wait_absent(result_template, TEAM_BATTLE_RESULT_ROI, 5):
-                        raise PendingError(f"{base} result confirmation remained")
-                    self.commit_action(leader, result_action, "team result confirmation disappeared")
-                continue
-
-            if self._team_reward_result_visible(frame):
-                reward_status = self.state.action_status(leader.name, reward_action)
-                if reward_status == "pending":
-                    raise PendingError(f"{base} reward confirmation outcome unknown; refusing duplicate")
-                if reward_status == "done":
-                    raise PendingError(f"{base} reward confirmation remained after the recorded click")
-                if not self.click_template(
-                    leader,
-                    TEAM_REWARD_RESULT_TEMPLATE,
-                    TEAM_REWARD_RESULT_ROI,
-                    64,
-                    19,
-                    reward_action,
-                    [TEAM_REWARD_RESULT_TEMPLATE],
-                    irreversible=True,
-                    threshold=0.90,
-                ):
-                    raise PendingError(f"{base} reward confirmation disappeared")
-                if not self.wait_absent(TEAM_REWARD_RESULT_TEMPLATE, TEAM_REWARD_RESULT_ROI, 8, threshold=0.90):
-                    raise PendingError(f"{base} reward confirmation remained after click")
-                self.commit_action(leader, reward_action, "post-result team reward confirmation disappeared")
-                continue
-
-            if self.template("team_instance_close.bmp", (1370, 240, 1460, 330), frame)[0]:
-                if self.state.action_status(leader.name, start_action) != "done":
-                    raise PendingError(f"{base} returned without a recorded battle start")
-                if not self._team_members_auto_complete(team, spec, attempt_index):
-                    raise PendingError(f"{base} returned without all members showing 取消")
-                self.state.set_action(leader.name, complete_action, "done", "本场结果已确认并返回副本选择页")
-                self._set_team_activity_status(team, leader, spec, "running", f"第{attempt_index}场完成，等待本日奖励次数归零")
-                self.event(
-                    "team_activity_attempt_completed",
-                    leader,
-                    team=team.index,
-                    activity=spec.key,
-                    attempt=attempt_index,
-                    member_count=team.member_count,
-                )
-                return
-            self.wait_interruptible(0.4)
-        evidence = self.save_raw_evidence(frame, leader, f"{base}_timeout", "pending")
-        self.event("team_battle_timeout", leader, team=team.index, evidence=str(evidence))
+            yield frame
+        if phase != "activity":
+            evidence = self.save_raw_evidence(frame, leader, f"{base}_timeout", "pending")
+            fields = {"activity": spec.key} if phase == "battle" else {}
+            self.event("team_battle_timeout", leader, team=team.index, evidence=str(evidence), **fields)
         raise PendingError(f"{base} battle timeout; activity remains pending")
+
+    def _team_return_verified(self, team, leader, spec, attempt, base, start, frame, *, direct):
+        """A catalogue may still be visible behind a direct start. Require its receipts."""
+        result = self.state.action_status(leader.name, f"{base}_result_confirm") == "done"
+        settled = result and (not spec.require_reward_confirmation
+                              or self.state.action_status(leader.name, f"{base}_reward_confirm") == "done")
+        if settled and self.main_ready(frame):
+            self._record_team_activity_return(team, leader, spec, attempt, base, start, "本场结果已确认并返回")
+            return True
+        if spec.return_anchor and self.template(spec.return_anchor, (250, 80, 1720, 950), frame)[0]:
+            if not result and not direct:
+                raise PendingError(f"{base} returned without a committed result confirmation")
+            if settled:
+                self._record_team_activity_return(team, leader, spec, attempt, base, start, "本场结果已确认并返回活动页")
+                if not spec.reward_counter_prefix:
+                    self._close_team_activity_page(leader, spec)
+                return True
+            if not direct:
+                self.wait_interruptible(.3)
+                return False
+        self.wait_interruptible(.4)
+        return False
+
+    def _run_team_battle(self, team, leader, spec, frame, start_action, attempt_index, *, instance):
+        repeating = bool(spec.reward_counter_prefix)
+        attempt = attempt_index or (self._next_team_attempt_index(team, leader, spec) if repeating else 1)
+        base = self._team_attempt_base(team, spec, attempt) if repeating else f"team{team.index}_{spec.key}"
+        start = start_action or (f"{base}_battle_start" if instance else f"{base}_start")
+        frame = frame or self.capture()
+        if self._team_battle_start_visible(frame):
+            # Generic activities have separate catalogue and leader-lobby actions.
+            if not instance:
+                status = self.state.action_status(leader.name, start)
+                if status == "pending":
+                    self.commit_action(leader, start, "activity start reached the verified leader battle lobby")
+                elif status != "done":
+                    raise PendingError(f"{base} leader battle lobby appeared without a recorded activity start")
+            self._start_team_battle(team, leader, frame, base, start if instance else f"{base}_battle_start", instance)
+        else:
+            status = self.state.action_status(leader.name, start)
+            if (instance and status != "done") or (not instance and status == "new"):
+                raise PendingError(f"{base} has no positively matched battle-start state")
+        if spec.require_all_member_auto and not self._team_members_auto_complete(team, spec, attempt):
+            self._ensure_team_members_auto(team, leader, spec, attempt)
+
+        auto = f"{base}_battle_auto"
+        phase = "instance" if instance else "battle"
+        for frame in self._team_battle_frames(team, leader, spec, attempt, base, phase=phase):
+            if self.template("battle_auto_off.bmp", BATTLE_AUTO_ROI, frame)[0]:
+                if instance or spec.require_all_member_auto:
+                    raise PendingError(f"{base} leader auto battle became disabled after all-member verification")
+                status = self.state.action_status(leader.name, auto)
+                if status == "pending":
+                    raise PendingError(f"{base} auto-battle outcome unknown; refusing duplicate")
+                if status == "done":
+                    raise PendingError(f"{base} auto-battle is still off after the recorded click")
+                if not self.click_template(leader, "battle_auto_off.bmp", BATTLE_AUTO_ROI, 29, 29,
+                                           auto, ["battle_auto_off.bmp"]):
+                    raise PendingError(f"{base} auto-battle control disappeared")
+                if not self._wait_battle_auto_on(5):
+                    raise PendingError(f"{base} auto-battle was not positively enabled")
+                self.state.set_action(leader.name, auto, "done", "leader auto-battle visibly enabled")
+                self.event("team_auto_enabled", leader, team=team.index, activity=spec.key, leader_only=True)
+                continue
+            if (not instance and self._battle_auto_on_visible(frame)
+                    and self.state.action_status(leader.name, auto) != "done"):
+                self.state.set_action(leader.name, auto, "done", "leader auto-battle already visibly enabled")
+                self.event("team_auto_already_enabled", leader, team=team.index, activity=spec.key, leader_only=True)
+                continue
+            result = self._team_result_template(frame)
+            if result:
+                offset = (55, 18) if result.startswith("team_") else (64, 19)
+                self._confirm_team_result(leader, base, f"{base}_result_confirm", result, TEAM_BATTLE_RESULT_ROI, offset)
+                continue
+            if self._team_reward_result_visible(frame):
+                self._confirm_team_reward(leader, base, f"{base}_reward_confirm")
+                continue
+            if not instance:
+                if self._team_return_verified(team, leader, spec, attempt, base, start, frame, direct=False):
+                    return
+            elif self.template("team_instance_close.bmp", (1370, 240, 1460, 330), frame)[0]:
+                if self.state.action_status(leader.name, start) != "done":
+                    raise PendingError(f"{base} returned without a recorded battle start")
+                if not self._team_members_auto_complete(team, spec, attempt):
+                    raise PendingError(f"{base} returned without all members showing 取消")
+                self.state.set_action(leader.name, f"{base}_complete", "done", "本场结果已确认并返回副本选择页")
+                self._set_team_activity_status(team, leader, spec, "running", f"第{attempt}场完成，等待本日奖励次数归零")
+                self.event("team_activity_attempt_completed", leader, team=team.index, activity=spec.key,
+                           attempt=attempt, member_count=team.member_count)
+                return
+            else:
+                self.wait_interruptible(.4)
 
     def _team_activity_visible(self, spec: TeamActivitySpec, frame: Image.Image) -> bool:
         probes: list[tuple[str, tuple[int, int, int, int]]] = []
@@ -7676,7 +7697,7 @@ class Scheduler:
             probes.append((spec.participate_template, (1050, 620, 1350, 740)))
         probes.append((TEAM_BATTLE_START_TEMPLATE, TEAM_BATTLE_START_ROI))
         probes.append((TEAM_REWARD_RESULT_TEMPLATE, TEAM_REWARD_RESULT_ROI))
-        probes.extend((name, BATTLE_AUTO_ROI) for name in ("battle_auto_off.bmp", "battle_auto_on.bmp", "battle_auto_on_current.bmp", "battle_auto_on_current_core.bmp"))
+        probes.extend(BATTLE_AUTO_PROBES)
         return any(
             (self.active_template(name, roi, frame)[0] if name == "daily_participate.bmp" else self.template(name, roi, frame)[0])
             for name, roi in probes
@@ -7710,197 +7731,8 @@ class Scheduler:
         start_action: str | None = None,
         attempt_index: int | None = None,
     ) -> None:
-        """Resume a leader-only battle started by a generic team activity.
-
-        The activity catalogue and the battle lobby are separate Flash
-        scenes. The catalogue start is first recorded as pending, then the
-        positively rendered ``开战(2)`` control proves that the start reached
-        the leader lobby. Only the leader tab is touched after that point.
-        """
-        repeating = bool(spec.reward_counter_prefix)
-        attempt_index = attempt_index or (self._next_team_attempt_index(team, leader, spec) if repeating else 1)
-        base = self._team_attempt_base(team, spec, attempt_index) if repeating else f"team{team.index}_{spec.key}"
-        start_action = start_action or f"{base}_start"
-        battle_start_action = f"{base}_battle_start"
-        auto_action = f"{base}_battle_auto"
-        result_action = f"{base}_result_confirm"
-        reward_action = f"{base}_reward_confirm"
-        complete_action = f"{base}_complete"
-        frame = frame or self.capture()
-
-        if self._team_battle_start_visible(frame):
-            start_status = self.state.action_status(leader.name, start_action)
-            if start_status == "pending":
-                self.commit_action(leader, start_action, "activity start reached the verified leader battle lobby")
-            elif start_status != "done":
-                raise PendingError(f"{base} leader battle lobby appeared without a recorded activity start")
-            battle_status = self.state.action_status(leader.name, battle_start_action)
-            if battle_status == "pending":
-                raise PendingError(f"{base} battle-start outcome unknown; refusing duplicate")
-            if battle_status != "done":
-                if not self.click_template(
-                    leader,
-                    TEAM_BATTLE_START_TEMPLATE,
-                    TEAM_BATTLE_START_ROI,
-                    65,
-                    23,
-                    battle_start_action,
-                    [TEAM_BATTLE_START_TEMPLATE],
-                    irreversible=True,
-                    threshold=0.90,
-                ):
-                    raise PendingError(f"{base} leader battle-start control disappeared")
-                if not self.wait_absent(TEAM_BATTLE_START_TEMPLATE, TEAM_BATTLE_START_ROI, 12, threshold=0.90):
-                    raise PendingError(f"{base} leader battle-start control remained; outcome is pending")
-                self.commit_action(leader, battle_start_action, "leader battle-start control disappeared")
-        elif self.state.action_status(leader.name, start_action) == "new":
-            raise PendingError(f"{base} has no positively matched battle-start state")
-
-        if spec.require_all_member_auto and not self._team_members_auto_complete(team, spec, attempt_index):
-            self._ensure_team_members_auto(team, leader, spec, attempt_index)
-
-        unknown_since = time.monotonic()
-        watchdog = BattleWatchdog.from_config(getattr(self, "config", {}), started_at=unknown_since)
-        while True:
-            self.check_stop()
-            frame = self.capture()
-            if self._ack_strong_score_result(team, leader, spec, attempt_index, frame):
-                continue
-            if self._ensure_strong_battle_x2(team, leader, spec, attempt_index, frame):
-                continue
-            if not (self._team_result_template(frame)
-                    and self.state.action_status(leader.name, result_action) != "done"
-                    or self._team_reward_result_visible(frame)
-                    and self.state.action_status(leader.name, reward_action) != "done"):
-                check_battle_watchdog(self, watchdog, leader, frame, base, mode=spec.key)
-            if self._battle_auto_on_visible(frame):
-                unknown_since = time.monotonic()
-            elif time.monotonic() - unknown_since >= 60:
-                break
-            if self.template("battle_auto_off.bmp", BATTLE_AUTO_ROI, frame)[0]:
-                if spec.require_all_member_auto:
-                    raise PendingError(f"{base} leader auto battle became disabled after all-member verification")
-                if self.state.action_status(leader.name, auto_action) == "pending":
-                    raise PendingError(f"{base} auto-battle outcome unknown; refusing duplicate")
-                if self.state.action_status(leader.name, auto_action) == "done":
-                    raise PendingError(f"{base} auto-battle is still off after the recorded click")
-                if not self.click_template(
-                    leader,
-                    "battle_auto_off.bmp",
-                    BATTLE_AUTO_ROI,
-                    29,
-                    29,
-                    auto_action,
-                    ["battle_auto_off.bmp"],
-                ):
-                    raise PendingError(f"{base} auto-battle control disappeared")
-                if not self._wait_battle_auto_on(5):
-                    raise PendingError(f"{base} auto-battle was not positively enabled")
-                self.state.set_action(leader.name, auto_action, "done", "leader auto-battle visibly enabled")
-                self.event("team_auto_enabled", leader, team=team.index, activity=spec.key, leader_only=True)
-                continue
-            if self._battle_auto_on_visible(frame) and self.state.action_status(leader.name, auto_action) != "done":
-                self.state.set_action(leader.name, auto_action, "done", "leader auto-battle already visibly enabled")
-                self.event("team_auto_already_enabled", leader, team=team.index, activity=spec.key, leader_only=True)
-                continue
-
-            result_template = self._team_result_template(frame)
-            if result_template:
-                result_status = self.state.action_status(leader.name, result_action)
-                if result_status == "pending":
-                    raise PendingError(f"{base} result confirmation outcome unknown; refusing duplicate")
-                if result_status != "done":
-                    if not self.click_template(
-                        leader,
-                        result_template,
-                        TEAM_BATTLE_RESULT_ROI,
-                        55 if result_template.startswith("team_") else 64,
-                        18 if result_template.startswith("team_") else 19,
-                        result_action,
-                        [result_template],
-                        irreversible=True,
-                    ):
-                        raise PendingError(f"{base} result confirmation disappeared")
-                    if not self.wait_absent(result_template, TEAM_BATTLE_RESULT_ROI, 5):
-                        raise PendingError(f"{base} result confirmation remained")
-                    self.commit_action(leader, result_action, "team result confirmation disappeared")
-                continue
-
-            # The team battle result and the richer cooperative reward are
-            # separate Flash dialogs.  The first confirmation can disappear
-            # while the reward dialog is still being painted, so persist a
-            # distinct idempotency record for this second, one-time click.
-            if self._team_reward_result_visible(frame):
-                reward_status = self.state.action_status(leader.name, reward_action)
-                if reward_status == "pending":
-                    raise PendingError(f"{base} reward confirmation outcome unknown; refusing duplicate")
-                if reward_status == "done":
-                    raise PendingError(f"{base} reward confirmation remained after the recorded click")
-                if not self.click_template(
-                    leader,
-                    TEAM_REWARD_RESULT_TEMPLATE,
-                    TEAM_REWARD_RESULT_ROI,
-                    64,
-                    19,
-                    reward_action,
-                    [TEAM_REWARD_RESULT_TEMPLATE],
-                    irreversible=True,
-                    threshold=0.90,
-                ):
-                    raise PendingError(f"{base} reward confirmation disappeared")
-                if not self.wait_absent(TEAM_REWARD_RESULT_TEMPLATE, TEAM_REWARD_RESULT_ROI, 8, threshold=0.90):
-                    raise PendingError(f"{base} reward confirmation remained after click")
-                self.commit_action(leader, reward_action, "post-result team reward confirmation disappeared")
-                continue
-
-            # A reward confirmation may return directly to the shared main
-            # page instead of repainting the activity catalogue.  Treat that
-            # as the verified return only after the battle result has already
-            # been acknowledged; this prevents a failed/ignored start click
-            # from being mistaken for completion.
-            if (self.main_ready(frame) and self.state.action_status(leader.name, result_action) == "done"
-                    and (not spec.require_reward_confirmation
-                         or self.state.action_status(leader.name, reward_action) == "done")):
-                if self.state.action_status(leader.name, start_action) == "pending":
-                    self.commit_action(leader, start_action, "leader activity returned after verified result")
-                elif self.state.action_status(leader.name, start_action) != "done":
-                    raise PendingError(f"{base} returned without a recorded start")
-                if repeating:
-                    if spec.require_all_member_auto and not self._team_members_auto_complete(team, spec, attempt_index):
-                        raise PendingError(f"{base} returned without all members showing 取消")
-                    self.state.set_action(leader.name, complete_action, "done", "本场结果已确认并返回")
-                    self._set_team_activity_status(team, leader, spec, "running", f"第{attempt_index}场完成，等待奖励次数归零")
-                    self.event("team_activity_attempt_completed", leader, team=team.index, activity=spec.key, attempt=attempt_index, member_count=team.member_count)
-                else:
-                    self._set_team_activity_status(team, leader, spec, "done", f"{spec.label} leader activity completed")
-                    self.event("team_activity_done", leader, team=team.index, activity=spec.key, leader_only=True)
-                return
-
-            if spec.return_anchor and self.template(spec.return_anchor, (250, 80, 1720, 950), frame)[0]:
-                if self.state.action_status(leader.name, result_action) != "done":
-                    raise PendingError(f"{base} returned without a committed result confirmation")
-                if spec.require_reward_confirmation and self.state.action_status(leader.name,reward_action) != "done":
-                    self.wait_interruptible(.3)
-                    continue
-                if self.state.action_status(leader.name, start_action) == "pending":
-                    self.commit_action(leader, start_action, "leader activity returned after verified result")
-                elif self.state.action_status(leader.name, start_action) != "done":
-                    raise PendingError(f"{base} returned without a recorded start")
-                if repeating:
-                    if spec.require_all_member_auto and not self._team_members_auto_complete(team, spec, attempt_index):
-                        raise PendingError(f"{base} returned without all members showing 取消")
-                    self.state.set_action(leader.name, complete_action, "done", "本场结果已确认并返回活动页")
-                    self._set_team_activity_status(team, leader, spec, "running", f"第{attempt_index}场完成，等待奖励次数归零")
-                    self.event("team_activity_attempt_completed", leader, team=team.index, activity=spec.key, attempt=attempt_index, member_count=team.member_count)
-                else:
-                    self._set_team_activity_status(team, leader, spec, "done", f"{spec.label} leader activity completed")
-                    self.event("team_activity_done", leader, team=team.index, activity=spec.key, leader_only=True)
-                    self._close_team_activity_page(leader, spec)
-                return
-            self.wait_interruptible(0.4)
-        evidence = self.save_raw_evidence(frame, leader, f"{base}_timeout", "pending")
-        self.event("team_battle_timeout", leader, team=team.index, activity=spec.key, evidence=str(evidence))
-        raise PendingError(f"{base} battle timeout; activity remains pending")
+        """Resume an activity start and the distinct battle-start receipt."""
+        self._run_team_battle(team, leader, spec, frame, start_action, attempt_index, instance=False)
 
     def _retry_generic_start_after_same_page(
         self,
@@ -7931,46 +7763,12 @@ class Scheduler:
         final_start_action = f"{base}_leader_start"
         result_action = f"{base}_result_confirm"
         reward_action = f"{base}_reward_confirm"
-        unknown_since = time.monotonic()
-        watchdog = BattleWatchdog.from_config(getattr(self, "config", {}), started_at=unknown_since)
-        while True:
-            self.check_stop()
-            frame = self.capture()
-            if self._ack_strong_score_result(team, leader, spec, attempt_index, frame):
-                continue
-            if self._ensure_strong_battle_x2(team, leader, spec, attempt_index, frame):
-                continue
-            if not (self._team_result_template(frame)
-                    and self.state.action_status(leader.name, result_action) != "done"
-                    or self._team_reward_result_visible(frame)
-                    and self.state.action_status(leader.name, reward_action) != "done"):
-                check_battle_watchdog(self, watchdog, leader, frame, base, mode=spec.key)
-            if self._battle_auto_on_visible(frame):
-                unknown_since = time.monotonic()
-            elif time.monotonic() - unknown_since >= 60:
-                break
-            if self._team_battle_start_visible(frame):
-                self._resume_generic_team_battle(
-                    team,
-                    leader,
-                    spec,
-                    frame=frame,
-                    start_action=start_action,
-                    attempt_index=attempt_index,
-                )
-                return
-            if spec.require_all_member_auto and (
-                self.template("battle_auto_off.bmp", BATTLE_AUTO_ROI, frame)[0]
-                or self._battle_auto_on_visible(frame)
-            ):
-                self._resume_generic_team_battle(
-                    team,
-                    leader,
-                    spec,
-                    frame=frame,
-                    start_action=start_action,
-                    attempt_index=attempt_index,
-                )
+        for frame in self._team_battle_frames(team, leader, spec, attempt_index, base, phase="activity"):
+            if self._team_battle_start_visible(frame) or (spec.require_all_member_auto and (
+                    self.template("battle_auto_off.bmp", BATTLE_AUTO_ROI, frame)[0]
+                    or self._battle_auto_on_visible(frame))):
+                self._resume_generic_team_battle(team, leader, spec, frame=frame, start_action=start_action,
+                                                 attempt_index=attempt_index)
                 return
             if spec.leader_start_template and self.template(spec.leader_start_template, (650, 400, 1250, 850), frame)[0]:
                 if self.state.action_status(leader.name, final_start_action) == "pending":
@@ -8009,94 +7807,18 @@ class Scheduler:
                 continue
 
             if spec.result_confirm and self.template(spec.result_confirm, (650, 400, 1250, 850), frame)[0]:
-                result_status = self.state.action_status(leader.name, result_action)
-                if result_status == "pending":
-                    raise PendingError(f"{base} result confirmation outcome unknown; refusing duplicate")
-                if result_status != "done":
-                    if not self.click_template(
-                        leader,
-                        spec.result_confirm,
-                        (650, 400, 1250, 850),
-                        55,
-                        18,
-                        result_action,
-                        [spec.result_confirm],
-                        irreversible=True,
-                    ):
-                        raise PendingError(f"{base} result confirmation disappeared")
-                    if not self.wait_absent(spec.result_confirm, (650, 400, 1250, 850), 5):
-                        raise PendingError(f"{base} result confirmation remained after click")
-                    self.commit_action(leader, result_action, "team result confirmation disappeared")
+                self._confirm_team_result(leader, base, result_action, spec.result_confirm,
+                                          (650, 400, 1250, 850), (55, 18), after_click=True)
                 self.wait_interruptible(0.3)
                 continue
 
             if self._team_reward_result_visible(frame):
-                reward_status = self.state.action_status(leader.name, reward_action)
-                if reward_status == "pending":
-                    raise PendingError(f"{base} reward confirmation outcome unknown; refusing duplicate")
-                if reward_status == "done":
-                    raise PendingError(f"{base} reward confirmation remained after the recorded click")
-                if not self.click_template(
-                    leader,
-                    TEAM_REWARD_RESULT_TEMPLATE,
-                    TEAM_REWARD_RESULT_ROI,
-                    64,
-                    19,
-                    reward_action,
-                    [TEAM_REWARD_RESULT_TEMPLATE],
-                    irreversible=True,
-                    threshold=0.90,
-                ):
-                    raise PendingError(f"{base} reward confirmation disappeared")
-                if not self.wait_absent(TEAM_REWARD_RESULT_TEMPLATE, TEAM_REWARD_RESULT_ROI, 8, threshold=0.90):
-                    raise PendingError(f"{base} reward confirmation remained after click")
-                self.commit_action(leader, reward_action, "post-result team reward confirmation disappeared")
+                self._confirm_team_reward(leader, base, reward_action)
                 self.wait_interruptible(0.3)
                 continue
 
-            if (self.main_ready(frame) and self.state.action_status(leader.name, result_action) == "done"
-                    and (not spec.require_reward_confirmation
-                         or self.state.action_status(leader.name, reward_action) == "done")):
-                if self.state.action_status(leader.name, start_action) == "pending":
-                    self.commit_action(leader, start_action, "leader activity returned after verified result")
-                elif self.state.action_status(leader.name, start_action) != "done":
-                    raise PendingError(f"{base} returned without a recorded start")
-                if repeating:
-                    if spec.require_all_member_auto and not self._team_members_auto_complete(team, spec, attempt_index):
-                        raise PendingError(f"{base} returned without all members showing 取消")
-                    self.state.set_action(leader.name, f"{base}_complete", "done", "本场结果已确认并返回")
-                    self._set_team_activity_status(team, leader, spec, "running", f"第{attempt_index}场完成，等待奖励次数归零")
-                    self.event("team_activity_attempt_completed", leader, team=team.index, activity=spec.key, attempt=attempt_index, member_count=team.member_count)
-                else:
-                    self._set_team_activity_status(team, leader, spec, "done", f"{spec.label} leader activity completed")
-                    self.event("team_activity_done", leader, team=team.index, activity=spec.key, leader_only=True)
+            if self._team_return_verified(team, leader, spec, attempt_index, base, start_action, frame, direct=True):
                 return
-
-            if spec.return_anchor and self.template(spec.return_anchor, (250, 80, 1720, 950), frame)[0]:
-                if (self.state.action_status(leader.name, result_action) != "done"
-                        or spec.require_reward_confirmation and self.state.action_status(leader.name,reward_action) != "done"):
-                    # The direct-start activity may keep its catalogue anchor
-                    # visible for several repaint frames. It is not a return
-                    # proof until a result acknowledgement has been recorded.
-                    self.wait_interruptible(0.4)
-                    continue
-                if self.state.action_status(leader.name, start_action) == "pending":
-                    self.commit_action(leader, start_action, "leader activity returned after verified result")
-                elif self.state.action_status(leader.name, start_action) != "done":
-                    raise PendingError(f"{base} returned without a recorded start")
-                if repeating:
-                    if spec.require_all_member_auto and not self._team_members_auto_complete(team, spec, attempt_index):
-                        raise PendingError(f"{base} returned without all members showing 取消")
-                    self.state.set_action(leader.name, f"{base}_complete", "done", "本场结果已确认并返回活动页")
-                    self._set_team_activity_status(team, leader, spec, "running", f"第{attempt_index}场完成，等待奖励次数归零")
-                    self.event("team_activity_attempt_completed", leader, team=team.index, activity=spec.key, attempt=attempt_index, member_count=team.member_count)
-                else:
-                    self._set_team_activity_status(team, leader, spec, "done", f"{spec.label} leader activity completed")
-                    self.event("team_activity_done", leader, team=team.index, activity=spec.key, leader_only=True)
-                    self._close_team_activity_page(leader, spec)
-                return
-            self.wait_interruptible(0.4)
-        raise PendingError(f"{base} battle timeout; activity remains pending")
 
     def open_strong_approach(self, team: Team, leader: Account, spec: TeamActivitySpec) -> None:
         if self.template(spec.page_anchor, (250, 80, 1720, 950))[0]:
@@ -8919,6 +8641,25 @@ class Scheduler:
         ):
             self.state.resolve_pending(scope, module)
 
+    def _save_team_daily_status(self, team, leader, deferred=()):
+        record = {
+            "members": list(team.members),
+            "member_count": team.member_count,
+            "leader": leader.name,
+            "status": "deferred_activities",
+        }
+        if deferred:
+            record["deferred"] = [spec.key for spec in deferred]
+        else:
+            record["status"] = "dissolved_after_activities"
+        record["updated_at"] = now_iso()
+        record["activities"] = {
+            spec.key: {"status": self._team_activity_status(team, leader, spec), "updated_at": now_iso()}
+            for spec in TEAM_ACTIVITY_SPECS
+        }
+        self.state.global_state.setdefault("teams", {})[str(team.index)] = record
+        self.state.save_global()
+
     def run_verified_team_daily(self, team: Team) -> None:
         leader, invitees, row_templates, invite_leader_template, three_member_template = self.verified_team_profile(team)
         selected_mode = self.team_battle_targets is not None
@@ -8930,22 +8671,7 @@ class Scheduler:
             self.resolve_team_pending(team.index)
             deferred_specs = self._deferred_team_activity_specs()
             if deferred_specs:
-                self.state.global_state.setdefault("teams", {})[str(team.index)] = {
-                    "members": list(team.members),
-                    "member_count": team.member_count,
-                    "leader": leader.name,
-                    "status": "deferred_activities",
-                    "deferred": [spec.key for spec in deferred_specs],
-                    "updated_at": now_iso(),
-                    "activities": {
-                        spec.key: {
-                            "status": self._team_activity_status(team, leader, spec),
-                            "updated_at": now_iso(),
-                        }
-                        for spec in TEAM_ACTIVITY_SPECS
-                    },
-                }
-                self.state.save_global()
+                self._save_team_daily_status(team, leader, deferred_specs)
                 self.event(
                     "team_verified_daily_deferred",
                     team=team.index,
@@ -9079,22 +8805,7 @@ class Scheduler:
             self.event("team_selected_battles_complete", leader, team=team.index, targets=dict(self.team_battle_targets), team_preserved=True)
             return
         if deferred_specs:
-            self.state.global_state.setdefault("teams", {})[str(team.index)] = {
-                "members": list(team.members),
-                "member_count": team.member_count,
-                "leader": leader.name,
-                "status": "deferred_activities",
-                "deferred": [spec.key for spec in deferred_specs],
-                "updated_at": now_iso(),
-                "activities": {
-                    spec.key: {
-                        "status": self._team_activity_status(team, leader, spec),
-                        "updated_at": now_iso(),
-                    }
-                    for spec in TEAM_ACTIVITY_SPECS
-                },
-            }
-            self.state.save_global()
+            self._save_team_daily_status(team, leader, deferred_specs)
             self.resolve_team_pending(team.index)
             self.event(
                 "team_verified_daily_deferred",
@@ -9108,21 +8819,7 @@ class Scheduler:
         self.dissolve_team_after_activities(leader)
         if self.state.action_status(leader.name, "dissolve_team_after_activities") != "done":
             raise PendingError(f"Team{team.index} dissolution was not positively verified")
-        self.state.global_state.setdefault("teams", {})[str(team.index)] = {
-            "members": list(team.members),
-            "member_count": team.member_count,
-            "leader": leader.name,
-            "status": "dissolved_after_activities",
-            "updated_at": now_iso(),
-            "activities": {
-                spec.key: {
-                    "status": self._team_activity_status(team, leader, spec),
-                    "updated_at": now_iso(),
-                }
-                for spec in TEAM_ACTIVITY_SPECS
-            },
-        }
-        self.state.save_global()
+        self._save_team_daily_status(team, leader)
         self.resolve_team_pending(team.index)
         self.event("team_verified_daily_complete", team=team.index, leader=leader.name, member_count=team.member_count)
 
@@ -9437,25 +9134,11 @@ class Scheduler:
         # swallowed before a charge could occur.
         if status == "pending" and pending_quote is None and not known_no_click_pending:
             if self.template("market_sold_out.bmp", slot, frame)[0]:
-                self.record_market_offer(
-                    account,
-                    cycle,
-                    slot_index,
-                    "pending_unknown_sold_out",
-                    frame,
-                    item="体力药水（小）",
-                    currency="coupon",
-                )
+                self.record_market_offer(account, cycle, slot_index, "pending_unknown_sold_out", frame,
+                                         item="体力药水（小）", currency="coupon")
             elif not self.template("market_stamina_potion.bmp", (x1, y1, x2, y1 + 85), frame)[0]:
-                self.record_market_offer(
-                    account,
-                    cycle,
-                    slot_index,
-                    "pending_unknown_offer_missing",
-                    frame,
-                    item="体力药水（小）",
-                    currency="coupon",
-                )
+                self.record_market_offer(account, cycle, slot_index, "pending_unknown_offer_missing", frame,
+                                         item="体力药水（小）", currency="coupon")
             raise PendingError(f"market offer {action} has unknown prior outcome; refusing duplicate")
         dialog_retry_count = 0
         if pending_quote is not None:
@@ -9507,26 +9190,19 @@ class Scheduler:
             self.record_market_offer(account, cycle, slot_index, "pending_insufficient_coupon", frame, item="体力药水（小）", currency="coupon", price=price, coupon_before=coupon_before, ingot_before=ingot_before)
             self.event("market_offer_skip_insufficient_coupon", account, cycle=cycle, slot=slot_index, price=price, coupon=coupon_before)
             raise PendingError(detail)
-        quote_evidence = self.record_market_offer(account, cycle, slot_index, "pending", frame, item="体力药水（小）", currency="coupon", price=price, coupon_before=coupon_before, ingot_before=ingot_before)
-        self.state.set_action(
-            account.name,
-            action,
-            "pending",
-            json.dumps(
-                {
-                    "phase": "awaiting_confirm",
-                    "cycle": cycle,
-                    "slot": slot_index,
-                    "item": "体力药水（小）",
-                    "price": price,
-                    "currency": "coupon",
-                    "coupon_before": coupon_before,
-                    "ingot_before": ingot_before,
-                    "dialog_retry_count": dialog_retry_count,
-                },
-                ensure_ascii=False,
-            ),
-        )
+        quote = dict(price=price, coupon_before=coupon_before, ingot_before=ingot_before)
+        product = dict(item="体力药水（小）", currency="coupon", **quote)
+        quote_evidence = self.record_market_offer(account, cycle, slot_index, "pending", frame, **product)
+
+        receipt = {"phase": "awaiting_confirm", "cycle": cycle, "slot": slot_index, "item": product["item"],
+                   "price": price, "currency": product["currency"], "coupon_before": coupon_before,
+                   "ingot_before": ingot_before}
+
+        def save_pending():
+            receipt["dialog_retry_count"] = dialog_retry_count
+            self.state.set_action(account.name, action, "pending", json.dumps(receipt, ensure_ascii=False))
+
+        save_pending()
         # The Flash confirmation button has a pulsing highlight and the whole
         # modal is dimmed by a translucent overlay.  Keep the match bounded to
         # the confirmation-modal ROI but allow the enrolled live button to
@@ -9551,72 +9227,21 @@ class Scheduler:
                 confirmation_seen = True
                 break
             current = self.capture()
-            quote = {
-                "price": price,
-                "coupon_before": coupon_before,
-                "ingot_before": ingot_before,
-            }
             unchanged, reason = self.market_preconfirm_is_uncharged(current, slot, quote)
             if not unchanged:
                 self.event("market_buy_confirmation_missing", account, cycle=cycle, slot=slot_index, detail=reason)
                 raise PendingError(f"coupon purchase confirmation outcome unknown; {reason}")
             dialog_retry_count += 1
-            self.state.set_action(
-                account.name,
-                action,
-                "pending",
-                json.dumps(
-                    {
-                        "phase": "awaiting_confirm",
-                        "cycle": cycle,
-                        "slot": slot_index,
-                        "item": "体力药水（小）",
-                        "price": price,
-                        "currency": "coupon",
-                        "coupon_before": coupon_before,
-                        "ingot_before": ingot_before,
-                        "dialog_retry_count": dialog_retry_count,
-                    },
-                    ensure_ascii=False,
-                ),
-            )
-            self.record_market_offer(
-                account,
-                cycle,
-                slot_index,
-                "pending_confirmation_missing",
-                current,
-                item="体力药水（小）",
-                currency="coupon",
-                price=price,
-                coupon_before=coupon_before,
-                ingot_before=ingot_before,
-                dialog_retry_count=dialog_retry_count,
-            )
+            save_pending()
+            self.record_market_offer(account, cycle, slot_index, "pending_confirmation_missing", current,
+                                     dialog_retry_count=dialog_retry_count, **product)
             self.event("market_buy_confirmation_missing", account, cycle=cycle, slot=slot_index, retry=dialog_retry_count, detail="已确认余额未变化，允许有限重试")
             if attempt_index + 1 < remaining_attempts:
                 self.wait_interruptible(0.4)
         if not confirmation_seen:
             raise PendingError("coupon purchase confirmation did not appear; balance unchanged and bounded retries exhausted")
-        self.state.set_action(
-            account.name,
-            action,
-            "pending",
-            json.dumps(
-                {
-                    "phase": "awaiting_settlement",
-                    "cycle": cycle,
-                    "slot": slot_index,
-                    "item": "体力药水（小）",
-                    "price": price,
-                    "currency": "coupon",
-                    "coupon_before": coupon_before,
-                    "ingot_before": ingot_before,
-                    "dialog_retry_count": dialog_retry_count,
-                },
-                ensure_ascii=False,
-            ),
-        )
+        receipt.update({"phase": "awaiting_settlement"})
+        save_pending()
         if not self.click_template(
             account,
             "market_purchase_confirm_coupon.bmp",
@@ -9790,36 +9415,28 @@ class Scheduler:
         )
 
     def managed_active_score(self, frame: Image.Image | None = None) -> float:
-        """Return an edge-only score for the fixed ``托管中`` toolbar badge.
-
-        A grayscale NCC against ``managed_active.bmp`` is overly dependent on
-        the map pixels behind the badge.  The badge glyphs themselves are
-        stable, so compare their edge masks in a small fixed search window.
-        """
+        """Search all 9 by 7 offsets of the toolbar badge in a single crop."""
         path = ASSETS / "managed_active.bmp"
         if not path.exists():
             return 0.0
         frame = frame or self.capture()
-        with Image.open(path) as reference_image:
-            reference = reference_image.convert("L")
-        ref_edge = edge_binary(reference)
-        rh, rw = ref_edge.shape
-        # The asset was enrolled from the game at its fixed 1920x1032 origin.
-        # Search a few pixels around that origin to tolerate Flash antialiasing.
-        best = 0.0
-        for dx in range(-4, 5):
-            for dy in range(-3, 4):
-                x1, y1 = 895 + dx, 145 + dy
-                crop = frame.crop((x1, y1, x1 + rw, y1 + rh))
-                got_edge = edge_binary(crop)
-                ref_count = int(ref_edge.sum())
-                got_count = int(got_edge.sum())
-                if not ref_count or not got_count:
-                    continue
-                intersection = int((ref_edge & got_edge).sum())
-                score = 2.0 * intersection / (ref_count + got_count)
-                best = max(best, score)
-        return best
+        with Image.open(path) as reference:
+            ref = edge_binary(reference)
+        h, w = ref.shape
+        if not ref.any():
+            return 0.0
+        gray = np.asarray(frame.crop((891, 142, 899+w, 148+h)).convert("L"), dtype=np.int16)
+        # The upper and left edges are local to each crop in edge_binary.
+        # Compute gradients once, then correct each window's borders.
+        dx = np.abs(np.diff(gray, axis=1, prepend=gray[:, :1]))
+        dy = np.abs(np.diff(gray, axis=0, prepend=gray[:1, :]))
+        windows = np.lib.stride_tricks.sliding_window_view
+        got = windows(dx + dy > 70, (h, w)).copy()
+        got[:, :, 0, :] = windows(dx[:7] > 70, w, axis=1)
+        got[:, :, :, 0] = windows(dy[:, :9] > 70, h, axis=0)
+        got[:, :, 0, 0] = False
+        overlaps = (got & ref).sum(axis=(-2, -1))
+        return float((2.0 * overlaps / (ref.sum() + got.sum(axis=(-2, -1)))).max())
 
     def run_managed_gate(self, account: Account) -> None:
         from hyol_managed import (CARD_ACTION, first_card_prompt_visible,

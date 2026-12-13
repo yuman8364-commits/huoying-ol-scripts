@@ -1,8 +1,16 @@
 # 火影OL 全自动客户端
 
-Windows 10/11 64 位 · OpenCV · 当前版本 **2026.11.09.24-opencv**
+Windows 10/11 64 位 · OpenCV · 分支源码 **2026.12.13.1-opencv**
 
-## 下载
+## 性能候选版
+
+本分支更新了截图处理、掉线识别、生存次数判读和组队结算。查看[性能实测和适用范围](CHANGELOG.md)或使用下方的[源码运行方式](#从源码修改和运行)。当前标签模式核对选中标签、窗口进程和页面，角色名被遮挡时也能完成标签检查。运行中请勿换号。
+
+从仓库根目录运行 `python -B check.py` 可执行公开回归，`python -B benchmark.py` 可对四张合成画面计时。两项都无需打开游戏。
+
+## 已发布版下载（2026.11.09.24-opencv）
+
+下方下载链接和 `ACCEPTANCE_REPORT.json` 对应 v24。要使用本分支的性能改动，请从源码运行或[自行构建](DEVELOPMENT.md)。
 
 | 版本 | 适合谁 | 使用方式 |
 | --- | --- | --- |
@@ -11,7 +19,7 @@ Windows 10/11 64 位 · OpenCV · 当前版本 **2026.11.09.24-opencv**
 
 两版无需安装 Python，均需系统 Microsoft Edge WebView2 Runtime 与 .NET Framework 4.8。首次打开保持空闲；登录自己的游戏、选择账号和任务后开始，按 F12 或“停止本轮”结束。完整下载与 SHA256 见[发布页](https://github.com/yuman8364-commits/huoying-ol-scripts/releases/tag/2026.11.09.24-opencv)。
 
-## 相比上一发布版的改进
+## v24 相比上一发布版的改进
 
 对比 GitHub 上一版 **2026.11.05.1-opencv**，详见[更新记录](CHANGELOG.md)。
 
@@ -57,7 +65,7 @@ py -3.12 -m venv .venv
 
 本项目自有脚本源码采用 [MIT 许可](LICENSE)，允许在保留许可声明的前提下修改和分发。游戏素材、原拼图二进制组件及依赖各适用自己的权利声明，见[第三方说明](THIRD_PARTY_NOTICES.md)。
 
-## 验证范围
+## v24 验证范围
 
 v24 原最终源码完成 19 阶段、2539 次离线测试执行，0 失败、2 项既有跳过；界面专项 33 项，两包内嵌项目模块各 82 个。发布前另在本次独立公开源码和实际下载包上验证，结果见 `ACCEPTANCE_REPORT.json`。
 

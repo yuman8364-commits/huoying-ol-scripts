@@ -24,7 +24,7 @@ def backend_info():
                 threads=1, opencl=False)
 
 
-def correlation_map(image, template, *, prepared=None):
+def correlation_map(image, template, *, prepared=None, peak_only=False):
     """Return OpenCV scores, or None when float64 evaluation is necessary.
 
     OpenCV returns ones for a constant template and zeros for constant image
@@ -51,28 +51,37 @@ def correlation_map(image, template, *, prepared=None):
         return np.full(shape, -1., dtype=np.float64)
     if variance < max(1., float(np.sum(target64*target64)))*1e-6:
         return None
-    if prepared is not None:
-        if prepared.get('image') is not image:
-            prepared.clear()
-            prepared['image'] = image
-        pixels = prepared.get('opencv_pixels')
-        if pixels is None:
-            dtype = np.uint8 if image.dtype == np.uint8 and template.dtype == np.uint8 else np.float32
-            pixels = np.ascontiguousarray(image, dtype=dtype)
-            prepared['opencv_pixels'] = pixels
-        integrals = prepared.get('opencv_integrals')
-    else:
-        dtype = np.uint8 if image.dtype == np.uint8 and template.dtype == np.uint8 else np.float32
-        pixels = np.ascontiguousarray(image, dtype=dtype)
-        integrals = None
-    target = np.ascontiguousarray(template, dtype=pixels.dtype)
-    if not np.isfinite(pixels).all() or not np.isfinite(target).all():
+    dtype = np.uint8 if image.dtype == template.dtype == np.uint8 else np.float32
+    if prepared is None:
+        prepared = {}
+    if prepared.get('image') is not image:
+        prepared.clear()
+        prepared['image'] = image
+    pixels = prepared.get('opencv_pixels')
+    if pixels is None or pixels.dtype != dtype:
+        pixels = prepared['opencv_pixels'] = np.ascontiguousarray(image, dtype=dtype)
+        prepared.pop('opencv_integrals', None)
+    target = np.ascontiguousarray(template, dtype=dtype)
+    if dtype == np.float32 and (not np.isfinite(pixels).all() or not np.isfinite(target).all()):
         return None
-    scores = cv2.matchTemplate(pixels, target, cv2.TM_CCOEFF_NORMED).astype(np.float64)
+    scores = cv2.matchTemplate(pixels, target, cv2.TM_CCOEFF_NORMED)
+    # TM_CCOEFF_NORMED returns zero on a flat byte window. Such a window
+    # cannot affect a positive peak or a near-tie above the numeric margin.
+    # Full maps, nonpositive peaks and float images retain every correction.
+    if peak_only and dtype == np.uint8 and scores.max() > NUMERIC_MARGIN:
+        return scores
+    scores = scores.astype(np.float64)
+    if dtype == np.uint8:
+        # The range of a byte window is zero exactly when its variance is zero.
+        # Anchor at the top-left to align even-sized kernels with matchTemplate.
+        kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (tw, th))
+        ranges = cv2.morphologyEx(pixels, cv2.MORPH_GRADIENT, kernel, anchor=(0, 0))
+        scores[(ranges[:shape[0], :shape[1]] == 0) | ~np.isfinite(scores)] = -1.
+        return scores
+    integrals = prepared.get('opencv_integrals')
     if integrals is None:
         integrals = cv2.integral2(pixels, sdepth=cv2.CV_64F, sqdepth=cv2.CV_64F)
-        if prepared is not None:
-            prepared['opencv_integrals'] = integrals
+        prepared['opencv_integrals'] = integrals
     integral, integral2 = integrals
     sums = integral[th:,tw:]-integral[:-th,tw:]-integral[th:,:-tw]+integral[:-th,:-tw]
     sums2 = integral2[th:,tw:]-integral2[:-th,tw:]-integral2[th:,:-tw]+integral2[:-th,:-tw]

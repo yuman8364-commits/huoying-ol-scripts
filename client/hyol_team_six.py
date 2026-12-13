@@ -71,6 +71,10 @@ def _visible_name_mask(image: Image.Image) -> np.ndarray | None:
 
 def friend_room_name_score(friend: Image.Image, room: Image.Image) -> float:
     left, right = _visible_name_mask(friend), _visible_name_mask(room)
+    return _name_mask_score(left, right)
+
+
+def _name_mask_score(left, right):
     if left is None or right is None or left.shape[1] < 25 or right.shape[1] < 25:
         return 0.0
     scaled = Image.fromarray(right * 255).resize((left.shape[1], left.shape[0]),
@@ -81,23 +85,15 @@ def friend_room_name_score(friend: Image.Image, room: Image.Image) -> float:
 def name_shape_score(identity: Image.Image, friend_row: Image.Image) -> float:
     """Compare glyph shapes only; neither name text nor a name asset is saved."""
     left = np.asarray(identity.convert("RGB"), dtype=np.int16)[8:28]
-    right = np.asarray(friend_row.convert("RGB"), dtype=np.int16)[5:19]
     left_mask = _trim(((left.min(2) > 180) & (left.max(2) - left.min(2) < 75)).astype(np.uint8))
-    white = (right.min(2) > 175) & (right.max(2) - right.min(2) < 75)
-    yellow = ((right[:, :, 0] > 140) & (right[:, :, 1] > 125)
-              & (right[:, :, 2] < 145) & (right[:, :, 0] > right[:, :, 2] + 40))
-    right_mask = _trim((white | yellow).astype(np.uint8))
-    if left_mask is None or right_mask is None or left_mask.shape[1] < 25 or right_mask.shape[1] < 25:
-        return 0.0
-    scaled = Image.fromarray(right_mask * 255).resize(
-        (left_mask.shape[1], left_mask.shape[0]), Image.Resampling.NEAREST)
-    return hs.mask_f1(left_mask, (np.asarray(scaled) > 0).astype(np.uint8))
+    band = friend_row.crop((0, 5, friend_row.width, max(5, min(19, friend_row.height))))
+    return _name_mask_score(left_mask, _visible_name_mask(band))
 
 
 def yellow_friend_rows(frame: Image.Image) -> tuple[int, ...]:
     """Find the first two yellow name bands in the visible friends list."""
-    rgb = np.asarray(frame.convert("RGB"), dtype=np.int16)
-    crop = rgb[380:780, 1755:1858]
+    frame = frame if frame.mode == "RGB" else frame.convert("RGB")
+    crop = np.asarray(frame.crop((1755, 380, 1858, 780)), dtype=np.int16)
     yellow = ((crop[:, :, 0] > 130) & (crop[:, :, 1] > 110)
               & (crop[:, :, 2] < 150) & (crop[:, :, 0] > crop[:, :, 2] + 40))
     totals = yellow.sum(axis=1)

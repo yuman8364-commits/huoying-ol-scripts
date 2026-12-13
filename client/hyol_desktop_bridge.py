@@ -260,8 +260,11 @@ class DesktopBridge:
                               and bool(self._last_check.get('accounts'))
                               and all(r.get('leaf_verified') is True for r in self._last_check['accounts'])
                               or not self._last_check.get('preparation') and self._last_check.get('content_clicks') == 0))
+                from hyol_preparation import failure_reason
                 self._detail = ('所选账号已检查并确认回木叶村。' if self._last_check.get('preparation')
                                 else '窗口只读检查通过。') if ready else str(self._last_check.get('reason') or '部分账号待处理，请查看逐号回村结果。')
+                if not ready and self._last_check.get('preparation'):
+                    self._detail = failure_reason(self._last_check)
             elif name == 'unified_leaders_detected':
                 self._leaders = plain(event.get('check', {}))
                 self._detail = '队长识别已结束，请核对标签。'

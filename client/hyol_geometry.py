@@ -27,11 +27,21 @@ class GameGeometry:
             raise ValueError('content point outside game surface')
         return min(x2-1,round(x1+(x-1)*(x2-x1)/1918)), min(y2-1,round(y1+(y-69)*(y2-y1)/962))
 
-    def normalize(self, raw):
+    def normalize(self, raw, *, owned=False):
+        """Only a freshly grabbed, exclusively owned RGB buffer may be reused."""
         l,t,r,b = self.window
         x1,y1,x2,y2 = self.content
         if raw.size != (r-l,b-t):
             raise ValueError('capture size changed while reading game surface')
+        if owned and raw.mode != 'RGB':
+            raw = raw.convert('RGB')
+        if owned and raw.size == (1920, 1032) and (x1-l, y1-t, x2-l, y2-t) == REFERENCE_VIEW:
+            # Keep the chrome and content untouched. The blank canvas used
+            # by the resampler has a one-pixel black rim below the chrome.
+            raw.paste(0, (0, 69, 1, 1031))
+            raw.paste(0, (1919, 69, 1920, 1031))
+            raw.paste(0, (0, 1031, 1920, 1032))
+            return raw
         result = Image.new('RGB',(1920,1032))
         chrome = raw.crop((0,0,r-l,y1-t)).resize((1920,69),Image.Resampling.BILINEAR)
         content = raw.crop((x1-l,y1-t,x2-l,y2-t)).resize((1918,962),Image.Resampling.BILINEAR)

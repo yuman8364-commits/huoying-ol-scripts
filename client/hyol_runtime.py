@@ -15,8 +15,8 @@ from hyol_bond import BondRunner, BOND_ACCOUNT, MAX_BATTLES, target_reached
 from hyol_diagnostics import manual_pause_status, mark_manual_pause, run_id
 from tools.preflight_live import run as preflight_live
 
-VERSION = '2026.11.09.24-opencv'
-RELEASE_DATE = '2026-11-09'
+VERSION = '2026.12.13.1-opencv'
+RELEASE_DATE = '2026-12-13'
 EDITION = 'OpenCV版'
 BASELINE_VERSION = '2026.10.25.4-opencv'
 # The YOLO fast edition is the same source with a vision-profile package; the
@@ -568,6 +568,7 @@ class RuntimeController:
                 execution_day=candidate['execution_day'] if candidate else local_day() if training or pipeline else None,
                 session_token=candidate['session_token'] if candidate else '')
             self.run_context = context
+            context.current_tab_only = request.mode == 'solo'
             if request.mode == 'solo' and request.team_control == 'current_account':
                 context.current_team_request = request
             if pipeline:
@@ -581,11 +582,12 @@ class RuntimeController:
             context.begin()
             if training:save_cursor(context,request,status='preparing',resumable=True)
             self.emit('unified_run_started',state_directory=str(context.directory))
-            self.emit('unified_status', detail='检查当前羁绊准备页……' if request.mode == 'bond' else
+            self.emit('unified_status', detail='检查当前游戏标签并返回木叶村……' if context.current_tab_only else
+                      '检查当前羁绊准备页……' if request.mode == 'bond' else
                       '检查所选三人队；已在3v3时保留活动页面……' if request.preformed_trio else
                       '检查所选账号并自动回木叶村……')
             with context.activate():
-                from hyol_preparation import scope_for_request
+                from hyol_preparation import scope_for_request, failure_reason
                 from hyol_training_resume import restore_binding, verify_resume_window
                 restored = bool((training or pipeline) and candidate and restore_binding(context,candidate))
                 if pipeline and candidate and not restored:
@@ -612,11 +614,11 @@ class RuntimeController:
                     if check.get('status') == 'stopped':
                         raise KeyboardInterrupt('准备检查已停止')
                     if check.get('status') not in ('ready', 'pending'):
-                        raise hs.SafetyError('准备检查已中止：'+str(check.get('reason', check.get('status'))))
+                        raise hs.SafetyError('准备检查已中止：'+failure_reason(check))
                     if not any(row.get('leaf_verified') is True or
                                request.preformed_trio and row.get('activity_ready')=='arena_3v3'
                                for row in check.get('accounts',())):
-                        raise hs.PendingError('所选账号尚未确认回木叶村：'+str(check.get('reason','请查看逐号原因')))
+                        raise hs.PendingError('所选账号启动检查未通过：'+failure_reason(check))
                     check = preflight_live(stop_event=context.stop)
             if not (check.get('status') == 'ready' and check.get('healthy') is True
                     and check.get('content_clicks') == 0):
