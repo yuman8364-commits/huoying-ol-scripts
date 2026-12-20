@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light">
-  <title>火影 OL · 本轮任务控制台（界面原型）</title>
+  <title>火影 OL · 离线任务计划</title>
   <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="styles.css">
   <script src="demo-data.js" defer></script>
@@ -30,14 +30,14 @@
       <button class="nav-item nav-help" data-action="help"><span data-icon="help"></span><span class="nav-label">使用说明</span></button>
       <div class="connection-card">
         <span class="connection-dot"></span>
-        <div><strong>本地界面原型</strong><span>未连接游戏</span></div>
+        <div><strong>离线任务计划</strong><span>未连接游戏</span></div>
       </div>
-      <div class="sidebar-version">2026.11.05.2-opencv</div>
+      <div class="sidebar-version">2026.12.19-compat.2</div>
     </aside>
 
     <div class="app-frame">
       <header class="demo-strip">
-        <div class="demo-notice"><span class="demo-badge">界面演示数据</span><span class="demo-notice-text">账号、进度、日志与证据均为模拟，不操作真实游戏</span></div>
+        <div class="demo-notice"><span class="demo-badge">离线计划</span><span class="demo-notice-text">可导出计划到 Windows，演示不会操作游戏</span></div>
         <div class="demo-actions">
           <label for="scenario-select">状态预览</label>
           <select id="scenario-select" aria-label="载入演示状态">
@@ -58,9 +58,12 @@
       <header class="topbar">
         <div><div id="page-eyebrow" class="eyebrow">工作台</div><h1 id="page-title">任务计划</h1><p id="page-description">组织本轮账号与任务，确认执行清单后开始。</p></div>
         <div class="topbar-actions">
-          <button class="button button-secondary" data-action="save-settings"><span data-icon="settings"></span>保存设置</button>
-          <button class="button button-secondary" data-action="check-window"><span data-icon="shield"></span>检查并回木叶村</button>
-          <span class="version-chip">V 2026.11.05.2</span>
+          <input type="file" id="plan-file" accept=".json,application/json" hidden>
+          <button class="button button-secondary" data-action="import-plan" title="从文件载入计划，核对后再保存">导入计划</button>
+          <button class="button button-secondary" data-action="export-plan" title="只导出任务设置和顺序">导出计划</button>
+          <button class="button button-secondary" data-action="save-settings" title="保存设置"><span data-icon="settings"></span>保存设置</button>
+          <button class="button button-secondary" data-action="check-window" title="检查并回木叶村"><span data-icon="shield"></span>检查并回木叶村</button>
+          <span class="version-chip">离线版</span>
         </div>
       </header>
 

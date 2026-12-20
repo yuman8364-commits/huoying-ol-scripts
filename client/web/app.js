@@ -1,12 +1,19 @@
 (() => {
   const D = window.HYOL_DEMO;
-  const N = window.HYOL_NATIVE;
+  const N = window.HYOL_NATIVE || { enabled: false };
+  const params = new URLSearchParams(location.search);
   const nativeMode = Boolean(N?.enabled);
+  // One-shot CLI previews must not inherit saved values or overwrite a user's task order.
+  let previewing = nativeMode && params.get('acceptance')==='1';
   if (nativeMode) Object.assign(D.RUN_STATUS, {
     starting: { label: '启动中', title: '已收到开始，正在启动', tone: 'info' },
     checking: { label: '检查中', title: '正在检查并回木叶村', tone: 'info' },
     leaders: { label: '识别中', title: '正在核实队长标签', tone: 'info' },
   });
+  const layout = document.querySelector('.workspace-layout');
+  const navButtons = document.querySelectorAll('.nav-item[data-page]');
+  const checkButton = document.querySelector('[data-action="check-window"]');
+  const saveButton = document.querySelector('[data-action="save-settings"]');
   const main = document.getElementById('main-content');
   const dock = document.getElementById('run-dock');
   const dialog = document.getElementById('app-dialog');
@@ -19,7 +26,6 @@
     snapshot: null,
     autoTimer: null,
     stopTimer: null,
-    userRun: false,
     advancedOpen: false,
     detectedLeaders: '',
     accountFilter: 'all',
@@ -77,7 +83,9 @@
     return `<svg class="icon ${extra}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] || ICONS.info}</svg>`;
   }
   function esc(value) {
-    return String(value ?? '').replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
+    const text = String(value ?? '');
+    if (!/[&<>"']/.test(text)) return text;
+    return text.replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
   }
   function pad(value) { return String(value).padStart(2, '0'); }
   function nowText() {
@@ -106,103 +114,114 @@
     setTimeout(() => item.remove(), 3600);
   }
 
-  function metrics(snapshot = state.snapshot) {
-    const result = { done: 0, running: 0, pending: 0, offline: 0, new: 0, skipped: 0 };
-    if (!snapshot) return result;
-    snapshot.accounts.forEach((account) => snapshot.taskCodes.forEach((code) => {
-      const status = account.tasks[code]?.status || 'new';
-      result[status] = (result[status] || 0) + 1;
-    }));
-    result.attention = result.pending + result.offline + result.skipped;
-    return result;
+  // One traversal supplies both the global task priority and the account filter.
+  function summarize() {
+    const counts = { done: 0, running: 0, pending: 0, offline: 0, new: 0, skipped: 0 };
+    const first = {};
+    const categories = new Map();
+    let offline;
+    for (const account of state.snapshot?.accounts || []) {
+      const statuses = new Set();
+      for (const code of state.snapshot.taskCodes) {
+        const status = account.tasks[code]?.status || 'new';
+        counts[status] = (counts[status] || 0) + 1;
+        first[status] ??= { account, code };
+        statuses.add(status);
+      }
+      if (statuses.has('offline') || /掉线|离线|断开|中断|offline/i.test(account.health || '')) {
+        offline ??= account;
+        categories.set(account, 'offline');
+      } else if (statuses.has('pending') || statuses.has('skipped')) categories.set(account, 'attention');
+      else if (statuses.has('running')) categories.set(account, 'running');
+      else if (!statuses.size || (statuses.size === 1 && statuses.has('done'))) categories.set(account, 'done');
+      else categories.set(account, 'waiting');
+    }
+    if (state.snapshot) counts.attention = counts.pending + counts.offline + counts.skipped;
+    return { counts, categories, offline, first, current: first.running || first.pending || first.offline };
   }
 
+  const headings = {
+    plan: ['工作台', '任务计划', '组织本轮账号与任务，确认执行清单后开始。'],
+    progress: ['仅当前运行', '本轮进度', '查看已核实结果、待处理原因与证据；不显示历史累计。'],
+    logs: ['运行诊断', '运行日志', '按账号、级别或事件检索；长日志完整换行保留。'],
+  };
+  const nativeActive = () => Boolean(state.nativePending || N.info?.busy || N.submitted);
+  let lastPage, lastMain, lastDock, lastSequence;
   function render() {
     const active = document.activeElement;
-    const focus = nativeMode && document.hasFocus() && active?.id === 'log-search'
-      ? { id: active.id, start: active.selectionStart, end: active.selectionEnd } : null;
+    const focus = nativeMode && active?.id === 'log-search' && document.hasFocus();
+    const selection = focus && [active.selectionStart, active.selectionEnd];
     const oldScroll = main.scrollTop;
-    const oldQueueScroll = main.querySelector('.queue-scroll')?.scrollTop || 0;
-    const logSequence=Math.max(0,...allLogs().map(row=>row.id||0));
-    const newLogs=state.renderedLogSequence!==logSequence;state.renderedLogSequence=logSequence;
-    const oldTableScroll = main.querySelector('.table-wrap')?.scrollLeft || 0;
-    renderHeader();
-    renderNav();
-    renderMain();
-    const queueScroll = main.querySelector('.queue-scroll');
-    if (queueScroll) queueScroll.scrollTop = oldQueueScroll;
-    renderDock();
-    renderActivityRail();
-    applyNativeLabels();
+    const summary = summarize();
+    const locked = nativeMode && (!N.ready || nativeActive() || !state.settingsLoaded || state.settingsSaving);
+    const plan = !state.snapshot || state.page === 'plan' || state.nativePending || state.snapshot.status === 'starting' ? D.planFor(state.config) : null;
+    const logs = allLogs();
+    renderHeader(summary.counts.attention, locked);
+    renderMain(summary, plan, locked && (state.page === 'plan' || Boolean(state.tour)), logs);
+    renderDock(summary.current, plan);
+    renderActivityRail(logs);
     scenarioSelect.value = state.scenario;
-    if (nativeMode) {
-      if (state.page === 'plan' && (N.info?.busy || state.nativePending || !state.settingsLoaded || state.settingsSaving)) {
-        main.querySelectorAll('input,select,button,summary').forEach((e) => {
-          if (e.tagName !== 'SUMMARY') e.disabled = true;
-        });
-      }
-      main.scrollTop = state.page==='logs' && state.autoScroll && newLogs ? main.scrollHeight : oldScroll;
-      const table = main.querySelector('.table-wrap');
-      if (table) table.scrollLeft = oldTableScroll;
-      if (focus && document.hasFocus()) {
-        const next = document.getElementById(focus.id);
-        next?.focus({ preventScroll: true });
-        next?.setSelectionRange(focus.start, focus.end);
-      }
+    if (!nativeMode) return;
+    const sequence = logs.reduce((max, row) => Math.max(max, row.id || 0), 0);
+    main.scrollTop = state.page === 'logs' && state.autoScroll && sequence !== lastSequence ? main.scrollHeight : oldScroll;
+    lastSequence = sequence;
+    if (focus && document.hasFocus() && active.isConnected) {
+      active.focus({ preventScroll: true });
+      active.setSelectionRange(...selection);
     }
   }
 
-  function renderHeader() {
-    const content = {
-      plan: ['工作台', '任务计划', '组织本轮账号与任务，确认执行清单后开始。'],
-      progress: ['仅当前运行', '本轮进度', '查看已核实结果、待处理原因与证据；不显示历史累计。'],
-      logs: ['运行诊断', '运行日志', '按账号、级别或事件检索；长日志完整换行保留。'],
-    }[state.page];
-    document.getElementById('page-eyebrow').textContent = content[0];
-    document.getElementById('page-title').textContent = content[1];
-    document.getElementById('page-description').textContent = content[2];
-    const busy = nativeMode ? (!N.ready || N.info?.busy || state.nativePending || !state.settingsLoaded || state.settingsSaving) : ['running', 'stopping'].includes(state.snapshot?.status);
-    document.querySelector('[data-action="check-window"]').disabled = busy;
-    document.querySelector('[data-action="save-settings"]').disabled = busy;
-  }
-
-  function renderNav() {
-    document.querySelectorAll('.nav-item[data-page]').forEach((button) => {
-      const active = button.dataset.page === state.page;
-      button.classList.toggle('is-active', active);
-      if (active) button.setAttribute('aria-current', 'page');
-      else button.removeAttribute('aria-current');
-    });
-    document.querySelectorAll('[data-icon]').forEach((element) => {
-      if (!element.children.length) element.innerHTML = icon(element.dataset.icon);
-    });
-    const count = metrics().attention;
+  function renderHeader(count, locked) {
+    if (lastPage !== state.page) {
+      lastPage = state.page;
+      const [eyebrow, title, description] = headings[state.page];
+      document.getElementById('page-eyebrow').textContent = eyebrow;
+      document.getElementById('page-title').textContent = title;
+      document.getElementById('page-description').textContent = description;
+      navButtons.forEach((button) => {
+        const active = button.dataset.page === state.page;
+        button.classList.toggle('is-active', active);
+        if (active) button.setAttribute('aria-current', 'page');
+        else button.removeAttribute('aria-current');
+      });
+    }
+    checkButton.disabled = saveButton.disabled = nativeMode ? locked : ['running', 'stopping'].includes(state.snapshot?.status);
+    importButton.disabled = exportButton.disabled = saveButton.disabled || Boolean(state.tour) || state.settingsSaving;
     const badge = document.getElementById('nav-attention');
     badge.hidden = !count;
     badge.textContent = count > 99 ? '99+' : String(count);
     badge.title = `${count} 个任务状态需要关注`;
   }
 
-  function renderMain() {
-    if(state.tour){const html=renderTour();if(main.dataset.tourHtml!==html){main.innerHTML=html;main.dataset.tourHtml=html;}delete main.dataset.planHtml;return;}else delete main.dataset.tourHtml;
-    if (state.page === 'plan') { const html=renderPlan(),key=html+Boolean(N?.info?.busy||state.nativePending||!state.settingsLoaded||state.settingsSaving); if(main.dataset.planHtml!==key){main.innerHTML=html;main.dataset.planHtml=key;} }
-    if (state.page === 'progress') {delete main.dataset.planHtml;main.innerHTML = renderProgress();}
-    if (state.page === 'logs') {delete main.dataset.planHtml;const html=renderLogs();if(main.dataset.logsHtml!==html){main.innerHTML=html;main.dataset.logsHtml=html;}} else delete main.dataset.logsHtml;
+  function renderMain(summary, plan, locked, logs) {
+    if (!state.tour && state.page === 'logs') {
+      lastMain = null;
+      return renderLogs(main, logs);
+    }
+    const html = state.tour ? renderTour() : state.page === 'plan' ? renderPlan(plan) : renderProgress(summary);
+    if (lastMain?.html === html && lastMain.locked === locked) return;
+    const scroll = state.page === 'plan' ? '.queue-scroll' : nativeMode && state.page === 'progress' && '.table-wrap';
+    const axis = state.page === 'plan' ? 'scrollTop' : 'scrollLeft';
+    const position = scroll && main.querySelector(scroll)?.[axis];
+    main.innerHTML = html;
+    if (state.page === 'progress' && !state.tour) main.querySelector('.progress-card tbody')?.replaceWith(accountBody);
+    lastMain = { html, locked };
+    if (locked) main.querySelectorAll('input,select,button').forEach(el => el.disabled = true);
+    const target = scroll && main.querySelector(scroll);
+    if (target) target[axis] = position || 0;
   }
 
-  function renderDock() {
+  function renderDock(current, plan) {
     const snapshot = state.snapshot;
     const status = nativeMode && state.nativePending ? 'starting' : nativeMode && N.info?.busy && N.info.operation !== 'run'
       ? (N.info.operation === 'leaders' ? 'leaders' : 'checking') : snapshot?.status || 'idle';
     const meta = runMeta(status);
-    const plan = D.planFor(state.config);
     let title = meta.title;
     let subtitle = !snapshot || state.scenario === 'idle'
       ? `${plan.title} · ${plan.taskCodes.length} 个执行环节`
       : `${snapshot.runId}${nativeMode ? '' : ' · 界面演示数据'}`;
     if (status === 'starting') subtitle = `${plan.title} · 正在交接游戏窗口并核对当前账号`;
     if (status === 'running') {
-      const current = findCurrent('running') || findCurrent('pending') || findCurrent('offline');
       if (current) subtitle = `${current.account.label} · ${D.taskLabel(current.code)} · ${current.account.identity}`;
       else if (nativeMode && N.info?.detail) subtitle = N.info.detail;
       if (snapshot.warning) title = '执行中 · 进度显示待刷新';
@@ -211,17 +230,22 @@
     if (status === 'stopped') subtitle = '未核实内容保留待处理；再次开始将创建新运行。';
     if (status === 'pending') subtitle = '请查看待核实账号与原因；未确认项目不计完成。';
     if (status === 'not_open') subtitle = '活动未开放，未执行且不计完成。';
-    const active = nativeMode ? Boolean(N.info?.busy || state.nativePending) : ['running', 'stopping'].includes(status);
+    const active = nativeMode ? nativeActive() : ['running', 'stopping'].includes(status);
     let controls = active
       ? `${state.page !== 'progress' ? '<button class="button button-secondary" data-page="progress">查看进度</button>' : ''}<span class="key-hint"><kbd>F12</kbd> 紧急停止</span><button class="button button-danger button-large" data-action="stop" ${status === 'stopping' ? 'disabled' : ''}>${icon('stop')}${status === 'stopping' ? '正在停止…' : '停止本轮'}</button>`
       : `${state.page !== 'plan' ? '<button class="button button-secondary" data-page="plan">调整任务</button>' : ''}<button class="button button-primary button-large" data-action="start">${icon('play')}${['stopped', 'pending', 'complete', 'not_open'].includes(status) ? '开始新运行' : '开始本轮'}</button>`;
-    if (nativeMode && !N.ready) controls = '<button class="button button-primary button-large" disabled>连接运行层中…</button>';
-    else if (nativeMode && (!state.settingsLoaded || state.settingsSaving)) controls = '<button class="button button-primary button-large" disabled>'+ (state.settingsSaving ? '正在保存设置…' : '正在读取保存设置…')+'</button>';
+    if (!nativeMode && !active) controls = controls.replace('开始本轮','开始演示').replace('开始新运行','重新演示');
+    if (nativeMode && !N.ready && !active) controls = '<button class="button button-primary button-large" disabled>连接运行层中…</button>';
+    else if (nativeMode && !active && (!state.settingsLoaded || state.settingsSaving)) controls = '<button class="button button-primary button-large" disabled>'+ (state.settingsSaving ? '正在保存设置…' : '正在读取保存设置…')+'</button>';
     if(!active && (state.tour || state.onboarding?.required))controls='<button class="button button-primary button-large" data-action="onboarding">先查看六组设置</button>';
-    dock.innerHTML = `<div class="dock-status"><span class="dock-status-icon tone-${meta.tone}">${icon(active ? 'clock' : status === 'complete' ? 'check' : status === 'idle' ? 'plan' : 'alert')}</span><div class="dock-copy"><strong>${esc(title)}</strong><span>${esc(subtitle)}</span></div></div><div class="dock-actions">${controls}</div>`;
+    const html = `<div class="dock-status"><span class="dock-status-icon tone-${meta.tone}">${icon(active ? 'clock' : status === 'complete' ? 'check' : status === 'idle' ? 'plan' : 'alert')}</span><div class="dock-copy"><strong>${esc(title)}</strong><span>${esc(subtitle)}</span></div></div><div class="dock-actions">${controls}</div>`;
+    if (lastDock !== html) {
+      dock.innerHTML = html;
+      lastDock = html;
+    }
   }
 
-  function renderPlan() {
+  function renderPlan(plan) {
     const section = state.config.section;
     return `<div class="workstation">${renderQueue()}<div class="plan-layout queue-settings"><div class="plan-editor">
       <div class="mode-switch plan-modes" role="tablist" aria-label="任务组织方式">
@@ -231,12 +255,19 @@
         ${modeCard('anniversary', 'weekend', '周年庆活动', '周年庆签到及本期相关内容')}
       </div>
       ${section === 'daily' ? renderDaily() : section === 'team' ? renderTeam() : section === 'anniversary' ? renderAnniversary() : renderIndependent()}
-    </div>${renderSummary()}</div></div>`;
+    </div>${renderSummary(plan)}</div></div>`;
   }
 
-  function modeCard(code, iconName, title, description) {
-    const active = state.config.section === code;
-    return `<button class="mode-card ${active ? 'is-active' : ''}" data-section="${code}" role="tab" aria-selected="${active}"><span class="mode-icon">${icon(iconName)}</span><span class="mode-copy"><strong>${title}</strong><span>${description}</span></span></button>`;
+  function modeCard(code, iconName, title, description, daily = false) {
+    const dailyMode = state.config.dailyMode === 'training_record' ? 'training_record' : 'manual';
+    const active = (daily ? dailyMode : state.config.section) === code;
+    const target = daily ? `data-daily-mode="${code}"` : `data-section="${code}" role="tab" aria-selected="${active}"`;
+    return `<button class="mode-card ${active ? 'is-active' : ''}" ${target}><span class="mode-icon">${icon(iconName)}</span><span class="mode-copy"><strong>${title}</strong><span>${description}</span></span></button>`;
+  }
+
+  function phaseFlow(...steps) {
+    const arrow = `<div class="phase-arrow">${icon('arrow')}</div>`;
+    return `<div class="phase-flow">${steps.map(([title, description]) => `<div class="phase-card"><strong>${title}</strong><span>${description}</span></div>`).join(arrow)}</div>`;
   }
 
   function cardHeader(number, title, description, tools = '') {
@@ -246,10 +277,9 @@
   function renderDaily() {
     const config = state.config;
     const group=config.scope==='current'?'current':'solo';
-    const tools=taskTools(group);
     const training = config.dailyMode === 'training_record';
-    const modes = `<section class="card">${cardHeader('01','单人任务方式','可自选日常，也可按修行录自动识别缺项。')}<div class="card-body"><div class="mode-switch" aria-label="单人任务方式"><button class="mode-card ${!training ? 'is-active' : ''}" data-daily-mode="manual"><span class="mode-icon">${icon('plan')}</span><span class="mode-copy"><strong>自选日常</strong><span>勾选任务，自行安排执行顺序</span></span></button><button class="mode-card ${training ? 'is-active' : ''}" data-daily-mode="training_record"><span class="mode-icon">${icon('check')}</span><span class="mode-copy"><strong>按修行录补任务</strong><span>先领完奖励，再为每个账号安排日常</span></span></button></div></div></section>`;
-    const selection = training ? `<section class="card training-mode-card">${cardHeader('03','修行录自动补任务','每个账号先领完奖励，重新识别当前缺项后安排日常。')}<div class="card-body"><div class="phase-flow"><div class="phase-card"><strong>1 · 领完可领奖励</strong><span>遍历各页，领取已达成的目标奖励</span></div><div class="phase-arrow">${icon('arrow')}</div><div class="phase-card"><strong>2 · 重新识别并安排</strong><span>按本号最新目标与缺口定制日常</span></div><div class="phase-arrow">${icon('arrow')}</div><div class="phase-card"><strong>3 · 逐项执行与更新</strong><span>连续完成可靠目标，仅在解锁边界复核</span></div></div><div class="inline-note">${icon('info')}<span>领奖结果待核实会暂停本号排任务；计数不明、未开放或尚未支持的目标保留原因。进度页显示各账号的日常计划。</span></div>${commonControls()}</div></section>` : `<section class="card">${cardHeader('03', '选择单人任务', '可在下方调整执行顺序；在线福利默认最后领取。', tools)}<div class="card-body">${renderTaskGrid(catalogFor(group), selectionFor(group), group)}${renderSoloParameters()}</div></section>`;
+    const modes = `<section class="card">${cardHeader('01','单人任务方式','可自选日常，也可按修行录自动识别缺项。')}<div class="card-body"><div class="mode-switch" aria-label="单人任务方式">${modeCard('manual', 'plan', '自选日常', '勾选任务，自行安排执行顺序', true)}${modeCard('training_record', 'check', '按修行录补任务', '先领完奖励，再为每个账号安排日常', true)}</div></div></section>`;
+    const selection = training ? `<section class="card training-mode-card">${cardHeader('03','修行录自动补任务','每个账号先领完奖励，重新识别当前缺项后安排日常。')}<div class="card-body">${phaseFlow(['1 · 领完可领奖励', '遍历各页，领取已达成的目标奖励'], ['2 · 重新识别并安排', '按本号最新目标与缺口定制日常'], ['3 · 逐项执行与更新', '连续完成可靠目标，仅在解锁边界复核'])}<div class="inline-note">${icon('info')}<span>领奖结果待核实会暂停本号排任务；计数不明、未开放或尚未支持的目标保留原因。进度页显示各账号的日常计划。</span></div>${commonControls()}</div></section>` : `<section class="card">${cardHeader('03', '选择单人任务', '可在下方调整执行顺序；在线福利默认最后领取。', taskTools(group))}<div class="card-body">${renderTaskGrid(group)}${renderSoloParameters()}</div></section>`;
     return modes + `<section class="card">${cardHeader('02', '账号范围', '标签仅代表窗口位置；账号身份在正式运行时重新核实。')}
       <div class="card-body"><div class="choice-grid">
         ${scopeChoice('current', '当前账号', '只操作当前游戏窗口', 'user')}
@@ -268,40 +298,56 @@
     return `<div class="choice-card"><input id="scope-${value}" type="radio" name="scope" value="${value}" data-config="scope" ${config.scope === value ? 'checked' : ''}><label for="scope-${value}"><strong>${iconName === 'user' ? '当前窗口' : '多标签'} · ${title}</strong><small>${description}</small></label></div>`;
   }
 
+  const accountSlots = [1, 2, 3, 4, 5, 6];
+  const slotLabels = accountSlots.map(slot => [slot, `标签 ${slot}`]);
+  const bondModes = [['battles', '固定场数'], ['kills', '击杀宝箱档位达标'], ['score', '积分降到指定值']];
+  function options(choices, selected) {
+    return choices.map(([value, label]) => `<option value="${value}" ${value === selected ? 'selected' : ''}>${label}</option>`).join('');
+  }
+  function selectField(key, label, choices, disabled = false) {
+    return `<label class="field">${label ? `<span>${label}</span>` : ''}<select data-config="${key}" ${disabled ? 'disabled' : ''}>${options(choices, state.config[key])}</select></label>`;
+  }
+  function switchField(key, label, disabled = false, style = '') {
+    return `<label class="switch-label" ${style}><input type="checkbox" data-config="${key}" ${state.config[key] && !disabled ? 'checked' : ''} ${disabled ? 'disabled' : ''}>${label}</label>`;
+  }
+
   function renderAccountCount() {
     const count = Number(state.config.accountCount);
     return `<div class="account-count-row"><div><strong>本轮最多处理账号数</strong><small>从标签 1 开始，按现有配置顺序执行</small></div><div class="stepper"><button data-action="account-minus" aria-label="减少账号" ${count <= 1 ? 'disabled' : ''}>−</button><output aria-label="账号数量">${count} / 6</output><button data-action="account-plus" aria-label="增加账号" ${count >= 6 ? 'disabled' : ''}>+</button></div></div>
-      <div class="account-slots">${Array.from({ length: 6 }, (_, index) => `<span class="account-slot ${index < count ? 'is-included' : ''}">标签 ${index + 1}${index < count ? ' · 纳入本轮' : ''}</span>`).join('')}</div>`;
+      <div class="account-slots">${accountSlots.map(slot => `<span class="account-slot ${slot <= count ? 'is-included' : ''}">标签 ${slot}${slot <= count ? ' · 纳入本轮' : ''}</span>`).join('')}</div>`;
   }
 
   function taskTools(group) {
     return `<button class="text-button" data-action="clear-tasks" data-task-group="${group}">清空</button><button class="text-button" data-action="default-tasks" data-task-group="${group}">恢复默认</button>`;
   }
 
-  function catalogFor(group) {
-    return group==='current'?D.CURRENT_TASKS:group==='solo'?D.SOLO_TASKS:group==='team'?D.TEAM_TASKS:D.PIPELINE_TASKS;
-  }
-  function selectionFor(group) {
-    return group==='current'?[...state.config.tasks,...state.config.currentTeamTasks]:state.config[group==='solo'?'tasks':group==='team'?'teamTasks':'pipelineTasks'];
-  }
-  function setSelection(group,selected) {
-    if(group==='current') {
-      state.config.tasks=selected.filter(code=>D.SOLO_TASKS.some(task=>task.code===code));
-      state.config.currentTeamTasks=selected.filter(code=>D.CURRENT_TEAM_TASKS.some(task=>task.code===code));
-    } else state.config[group==='solo'?'tasks':group==='team'?'teamTasks':'pipelineTasks']=selected;
-    if(group==='current' && selected.some(code=>['bond','arena_3v3'].includes(code)))state.config.finalManaged=false;
-  }
-  function setOrder(group,order) {
-    if(group==='current'){
-      state.config.currentTaskOrder=order;
-      state.config.taskOrder=state.config.taskOrder||D.defaultOrders();
-      state.config.taskOrder.solo=order.filter(code=>D.SOLO_TASKS.some(task=>task.code===code));
-      persistTaskOrder();
+  const catalogs = { current: D.CURRENT_TASKS, solo: D.SOLO_TASKS, team: D.TEAM_TASKS, pipeline: D.PIPELINE_TASKS };
+  const selections = { solo: 'tasks', team: 'teamTasks', pipeline: 'pipelineTasks' };
+  const keepsTeam = code => code === 'bond' || code === 'arena_3v3';
+  const isSolo = code => D.SOLO_TASKS.some(task => task.code === code);
+  const currentTasks = selected => ({
+    tasks: selected.filter(isSolo),
+    currentTeamTasks: selected.filter(code => D.CURRENT_TEAM_TASKS.some(task => task.code === code)),
+  });
+  const selectionFor = group => group === 'current' ? [...state.config.tasks, ...state.config.currentTeamTasks] : state.config[selections[group]];
+  function setSelection(group, selected) {
+    if (group !== 'current') state.config[selections[group]] = selected;
+    else {
+      Object.assign(state.config, currentTasks(selected));
+      if (selected.some(keepsTeam)) state.config.finalManaged = false;
     }
-    else {state.config.taskOrder=state.config.taskOrder||D.defaultOrders();state.config.taskOrder[group]=order;persistTaskOrder();}
+  }
+  function setOrder(group, order) {
+    const orders = state.config.taskOrder ||= D.defaultOrders();
+    if (group === 'current') {
+      state.config.currentTaskOrder = order;
+      orders.solo = order.filter(isSolo);
+    } else orders[group] = order;
+    persistTaskOrder();
   }
 
-  function renderTaskGrid(tasks, selected, group) {
+  function renderTaskGrid(group) {
+    const tasks = catalogs[group], selected = selectionFor(group);
     const order = D.orderedCatalog(state.config, group, tasks).filter(code => selected.includes(code));
     return `<div class="task-grid">${tasks.map((task) => {
       const checked = selected.includes(task.code);
@@ -316,9 +362,114 @@
   let orderRevision = 0;
   let settingsLoad = null;
   const withTimeout=(promise,ms,label)=>Promise.race([promise,new Promise((_,reject)=>setTimeout(()=>reject(new Error(label)),ms))]);
+  const importButton = document.querySelector('[data-action="import-plan"]');
+  const exportButton = document.querySelector('[data-action="export-plan"]');
+  const planInput = document.getElementById('plan-file');
+
+  function portableConfig(source) {
+    // Only settings travel between machines. An imported confirmation must never
+    // authorize a new round, purchases, or the continuation of an escort.
+    const config = D.freshConfig();
+    if (!source || typeof source !== 'object' || Array.isArray(source)) throw new Error('计划格式错误');
+    const invalid = () => { throw new Error('计划字段无效，请重新导出。'); };
+    const labels = {
+      section: ['daily','team','independent','anniversary'], dailyMode: ['manual','training_record'],
+      scope: ['current','multi'], teamMode: ['auto','pipeline'], formation: ['keep','main','fast'],
+      arenaTargetMode: ['tickets','wins'], bondStopMode: ['endless','battles','wins'],
+      bondTargetMode: ['battles','kills','score'], trainingArenaStopPolicy: ['auto','final_goal','tickets'],
+      independent: ['arena','bond','weekend','treasure','puzzle','training_record'],
+    };
+    const catalog = {tasks:D.SOLO_TASKS, currentTeamTasks:D.CURRENT_TEAM_TASKS, teamTasks:D.TEAM_TASKS,
+      pipelineTasks:D.PIPELINE_TASKS, currentTaskOrder:D.CURRENT_TASKS};
+    const slots = v => Number.isInteger(v) && v > 0 && v <= 6;
+    const unique = list => new Set(list).size === list.length;
+    const ranges = {accountCount:[1,6], leader:[1,6], arenaWins:[1,10], bondCount:[1,99],
+      bondKillTarget:[0,999], bondScoreTarget:[0,99999], escortRemaining:[0,2]};
+    const within = (v, [low,high]) => Number.isInteger(v) && low<=v && v<=high;
+    const slotLimits = {members:2, preformedTrio:3, pipelineLeaders:3};
+    const goals = {battles:ranges.bondCount, kills:ranges.bondKillTarget, score:ranges.bondScoreTarget};
+    if (!Object.keys(source).length) invalid();
+    for (const [key,value] of Object.entries(source)) {
+      if (key === 'taskOrder') {
+        const orders = D.defaultOrders();
+        if (!value || Object.keys(value).length !== Object.keys(orders).length) invalid();
+        for (const [group, allowed] of Object.entries(orders)) {
+          const list = value?.[group];
+          if (!Array.isArray(list) || list.length !== allowed.length || !allowed.every(code=>list.includes(code))) invalid();
+          orders[group] = list;
+        }
+        config.taskOrder = orders;
+        continue;
+      }
+      if (!Object.prototype.hasOwnProperty.call(config,key) || typeof value !== typeof config[key]) invalid();
+      if (labels[key] && !labels[key].includes(value)) invalid();
+      if (typeof value === 'number' && !within(value,ranges[key])) invalid();
+      if (Array.isArray(config[key])) {
+        if (!Array.isArray(value) || value.length > 32) invalid();
+        if (catalog[key] && (new Set(value).size !== value.length || value.some(code=>!catalog[key].some(t=>t.code===code)))) invalid();
+        if (slotLimits[key]) {
+          const chosen = key==='pipelineLeaders' ? value.filter(v=>v!==null && v!=='') : value;
+          if (value.length > slotLimits[key] || !chosen.every(slots) || !unique(chosen)) invalid();
+          if (key==='preformedTrio' && value.length!==3) invalid();
+        }
+        if (key==='preformedPairs' && (value.length>3 || value.some(pair=>!Array.isArray(pair) || pair.length!==2
+            || !pair.every(slots)) || !unique(value.flat()))) invalid();
+        if (key==='bondTeamGoals' && (value.length>3 || value.some(row=>!Array.isArray(row) || row.length!==3
+            || !slots(row[0]) || !labels.bondTargetMode.includes(row[1]) || !within(row[2],goals[row[1]]))
+            || !unique(value.map(row=>row[0])))) invalid();
+      }
+      config[key] = key==='pipelineLeaders' ? value.map(v=>v===''?null:v) : value;
+    }
+    config.tasks = config.tasks.filter(code=>code!=='grocery');
+    config.groceryItems = [];
+    config.newBondRound = config.escortPriorSettled = false;
+    return config;
+  }
+
+  function exportPlan() {
+    let content;
+    try { content = JSON.stringify({version:1, config:portableConfig(state.config)}, null, 2); }
+    catch (_) { toast('计划暂时无法导出，请核对标签是否重复、次数和目标值是否有效。','warning'); return; }
+    const url = URL.createObjectURL(new Blob([content], {type:'application/json'}));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'hyol-plan.json';
+    link.click();
+    setTimeout(()=>URL.revokeObjectURL(url), 1000);
+  }
+
+  planInput.addEventListener('change', async () => {
+    const file = planInput.files[0];
+    planInput.value = '';
+    if (!file || importButton.disabled) return;
+    try {
+      if (file.size > 65536) throw new Error('计划文件过大，请选择客户端导出的 JSON。');
+      const data = JSON.parse((await file.text()).replace(/^\uFEFF/,''));
+      if (data?.version !== 1) throw new Error('不支持此计划文件版本。');
+      let config = portableConfig(data.config);
+      if (nativeMode) {
+        await loadTaskOrder();
+        const checked = await N.call('validate_plan',config);
+        if (!checked.ok) throw new Error(checked.error || '计划校验失败');
+        config = checked.config;
+      }
+      if (importButton.disabled || nativeActive()) return;
+      state.config = config;
+      state.page = 'plan';
+      state.taskSettings = null;
+      state.advancedOpen = false;
+      render();
+      main.scrollTop = 0;
+      toast('已载入计划，请核对任务和账号范围。尚未保存或启动。');
+    } catch (error) {
+      toast(error instanceof SyntaxError ? '无法读取计划，请检查 JSON 文件。' : error.message,'warning');
+    }
+  });
+
   function loadSavedSettings() {
     if (!nativeMode || state.settingsLoaded) return Promise.resolve();
-    if (!settingsLoad) settingsLoad=withTimeout(N.call('get_client_settings'),3000,'读取保存设置超时。').then(result=>{
+    if (!settingsLoad) settingsLoad=withTimeout(previewing ? Promise.resolve({ok:true}) : N.call('get_client_settings'),
+        3000,'读取保存设置超时。').then(result=>{
       if (!result.ok) throw new Error(result.error || '保存设置暂未读取。');
       if (result.saved) state.config={...D.freshConfig(),...D.clone(result.config),newBondRound:false,escortPriorSettled:false};
       if (result.warning) toast(result.warning,'warning');
@@ -330,6 +481,12 @@
     }).catch(error=>toast(error.message,'warning')).finally(()=>{state.settingsLoaded=true;render();});
     return settingsLoad;
   }
+  function saveOffline(config) {
+    const plan = portableConfig(config);
+    try { localStorage.setItem('hyol-desktop-settings', JSON.stringify(plan)); }
+    catch (_) { throw new Error('浏览器无法保存本地设置，请用“导出计划”保留这份配置。'); }
+  }
+
   async function saveSettings() {
     if (state.settingsSaving || (nativeMode && (!N.ready || N.info?.busy || state.nativePending))) return;
     state.settingsSaving=true;render();
@@ -340,8 +497,7 @@
         const result=await withTimeout(N.call('save_client_settings',config),5000,'保存设置超时，请重试。');
         if (!result.ok) throw new Error(result.error || '设置未保存。');
       } else {
-        config.newBondRound=false;config.escortPriorSettled=false;
-        localStorage.setItem('hyol-desktop-settings',JSON.stringify(config));
+        saveOffline(config);
       }
       toast('设置已保存，下次打开会自动恢复。');
     } catch (error) {toast(error.message || String(error),'warning');}
@@ -349,6 +505,7 @@
   }
   function loadTaskOrder() {
     if (!nativeMode) return Promise.resolve();
+    if (previewing) return orderLoad=loadSavedSettings();
     if (!orderLoad) {
       const revision=orderRevision;
       orderLoad=loadSavedSettings().then(()=>withTimeout(N.call('get_task_order'),3000,'读取任务顺序超时，请重试。')).then(result=>{
@@ -361,7 +518,7 @@
   }
   function persistTaskOrder() {
     orderRevision++;
-    if (!nativeMode)return;
+    if (!nativeMode || previewing)return;
     pendingOrder=D.clone(state.config.taskOrder||D.defaultOrders());
     clearTimeout(orderTimer);
     orderTimer=setTimeout(()=>flushTaskOrder().catch(error=>toast(error.message,'warning')),250);
@@ -377,7 +534,8 @@
     return orderSave;
   }
 
-  function queueGroup(group,source,selected,label) {
+  function queueGroup(group, label) {
+    const source = catalogs[group], selected = selectionFor(group);
     const codes=D.orderedCatalog(state.config,group,source);
     return `<section class="queue-group"><h3>${label}</h3>${codes.map((code,index)=>{
       const task=source.find(row=>row.code===code),paused=code==='grocery',chosen=!paused&&selected.includes(code),locked=code==='arena_3v3';
@@ -385,25 +543,24 @@
     }).join('')}</section>`;
   }
   function renderQueue() {
-    const c=state.config;
-    let rows=c.section==='daily'&&c.dailyMode==='training_record'?'<section class="queue-group"><h3>修行录任务系列</h3><div class="queue-hint">先领取奖励，再连续完成当前账号的可靠目标；必要时核实新解锁目标，直到系列最终灰态。</div></section>':c.section==='daily'?queueGroup(c.scope==='current'?'current':'solo',catalogFor(c.scope==='current'?'current':'solo'),selectionFor(c.scope==='current'?'current':'solo'),c.scope==='current'?'当前账号任务':'日常任务'):c.section==='team'?c.teamMode==='auto'?queueGroup('team',D.TEAM_TASKS,c.teamTasks,'组队任务'):queueGroup('pipeline',D.PIPELINE_TASKS,c.pipelineTasks,'已有队伍任务')+queueGroup('solo',D.SOLO_TASKS,c.tasks,'解散后单人任务'):`<p class="queue-hint">在右侧选择本次活动与账号范围。</p>`;
+    const { section, scope, teamMode, dailyMode } = state.config;
+    let rows = '<p class="queue-hint">在右侧选择本次活动与账号范围。</p>';
+    if (section === 'daily') {
+      if (dailyMode === 'training_record') rows = '<section class="queue-group"><h3>修行录任务系列</h3><div class="queue-hint">先领取奖励，再连续完成当前账号的可靠目标；必要时核实新解锁目标，直到系列最终灰态。</div></section>';
+      else rows = scope === 'current' ? queueGroup('current', '当前账号任务') : queueGroup('solo', '日常任务');
+    } else if (section === 'team') {
+      rows = teamMode === 'auto' ? queueGroup('team', '组队任务') : queueGroup('pipeline', '已有队伍任务') + queueGroup('solo', '解散后单人任务');
+    }
     return `<aside class="task-queue"><div class="queue-heading"><span class="eyebrow">执行队列</span><h2>本轮任务</h2><p>点击名称勾选 · 点击设置查看参数</p></div><div class="queue-scroll">${rows}</div><div class="queue-footer">拖动左侧手柄或使用箭头排序<br>运行中固定顺序</div></aside>`;
   }
-  function renderActivityRail() {
+  function renderActivityRail(logs) {
     const rail=document.getElementById('activity-rail');if(!rail)return;
     rail.hidden=state.page==='logs'||Boolean(state.tour);
-    if(rail.hidden){rail.replaceChildren();delete rail.dataset.content;document.querySelector('.workspace-layout')?.classList.add('full-logs');return;}
-    document.querySelector('.workspace-layout')?.classList.toggle('full-logs',state.page==='logs');
-    const html=`<div class="activity-heading"><div><span class="eyebrow">运行现场</span><h2>实时日志</h2></div><button class="text-button" data-page="logs">展开</button></div><div class="activity-current"><strong>${esc(N?.info?.detail||state.snapshot?.detail||'就绪，等待开始')}</strong><span data-live-elapsed></span></div>${renderLogs()}`;
-    if(rail.dataset.content===html)return;
-    const old=rail.querySelector('.log-stream')?.parentElement;
-    const scroll=old?.scrollTop||0;
-    const active=document.activeElement;
-    const focus=active?.id==='log-search'?{start:active.selectionStart,end:active.selectionEnd}:null;
-    rail.innerHTML=html;rail.dataset.content=html;
-    const stream=rail.querySelector('.log-stream')?.parentElement;
-    if(stream)stream.scrollTop=state.autoScroll?stream.scrollHeight:scroll;
-    if(focus){const input=rail.querySelector('#log-search');input?.focus({preventScroll:true});input?.setSelectionRange(focus.start,focus.end);}
+    layout?.classList.toggle('full-logs',state.page==='logs');
+    if (rail.hidden) {if(rail.firstChild)rail.replaceChildren();return;}
+    if (!rail.firstElementChild) rail.innerHTML=`<div class="activity-heading"><div><span class="eyebrow">运行现场</span><h2>实时日志</h2></div><button class="text-button" data-page="logs">展开</button></div><div class="activity-current"><strong id="live-detail"></strong><span id="live-elapsed" data-live-elapsed></span></div>`;
+    document.getElementById('live-detail').textContent=N?.info?.detail||state.snapshot?.detail||'就绪，等待开始';
+    renderLogs(rail, logs);
   }
 
   function taskExecutionDetails(codes) {
@@ -426,9 +583,9 @@
     const config = state.config;
     const selectedCodes=D.selectedSoloTasks(config);
     const codes=D.CURRENT_TASKS.some(row=>row.code===state.taskSettings)?[state.taskSettings]:selectedCodes;
-    const currentBond=config.scope==='current'&&codes.includes('bond')?currentBondControls():'';
+    const currentBond=config.scope==='current'&&codes.includes('bond')?renderBondGoals(true):'';
     const arena = codes.includes('arena') ? `<div class="parameter-box"><h3>竞技场结束条件</h3><p>按实际战令或所选胜场目标结束，奖励条件单独显示。</p>${arenaControls()}</div>` : '';
-    const escort = codes.includes('escort') ? `<div class="parameter-box"><h3>押镖续做</h3><p>默认按完整三次执行；已交付过的次数可选择只做剩余次数，并单独核实本次结果。</p><div class="form-row"><label class="field"><span>执行范围</span><select data-config="escortRemaining"><option value="0" ${config.escortRemaining === 0 ? 'selected' : ''}>完整三次（默认）</option><option value="2" ${config.escortRemaining === 2 ? 'selected' : ''}>仅剩余两次</option><option value="1" ${config.escortRemaining === 1 ? 'selected' : ''}>仅剩余一次</option></select></label>${config.escortRemaining ? `<label class="switch-label"><input type="checkbox" data-config="escortPriorSettled" ${config.escortPriorSettled ? 'checked' : ''}>确认此前已消耗的押镖均已交付结束</label>` : ''}</div><p>续做仅限当前账号、只勾选押镖，并关闭最后托管；次数和免费额度仍需现场核实。</p></div>` : '';
+    const escort = codes.includes('escort') ? `<div class="parameter-box"><h3>押镖续做</h3><p>默认按完整三次执行；已交付过的次数可选择只做剩余次数，并单独核实本次结果。</p><div class="form-row">${selectField('escortRemaining', '执行范围', [[0, '完整三次（默认）'], [2, '仅剩余两次'], [1, '仅剩余一次']])}${config.escortRemaining ? switchField('escortPriorSettled', '确认此前已消耗的押镖均已交付结束') : ''}</div><p>续做仅限当前账号、只勾选押镖，并关闭最后托管；次数和免费额度仍需现场核实。</p></div>` : '';
     const fixed = [
       codes.includes('daruma') ? '达摩：连续确认奖励次数为 0 并回村后才记完成。' : '',
       codes.includes('weekend') ? '周末任务：拼图三个难度与达摩；未开放时跳过且不计完成。' : '',
@@ -449,7 +606,7 @@
   }
 
   function arenaSkillControls() {
-    return `<label class="switch-label"><input type="checkbox" data-config="arenaSecondSkill" ${state.config.arenaSecondSkill?'checked':''}>竞技场开场使用第二技能（默认关闭）</label><p class="muted">自动战斗照常开启；第二技能开启后每场只发送一次。</p>`;
+    return `${switchField('arenaSecondSkill', '竞技场开场使用第二技能（默认关闭）')}<p class="muted">自动战斗照常开启；第二技能开启后每场只发送一次。</p>`;
   }
 
   const groceryItems=[['practice_potion','修行药水'],['secret_pages','秘卷残页'],['myoboku_harvest','妙木山的收获'],['myoboku_training','妙木山的训练'],['myoboku_orb','妙木山的灵球'],['cultivation_ticket','修炼券'],['mantra_elixir','真言合剂']];
@@ -471,7 +628,7 @@
       // Route the actual settings components without changing saved mode/scope.
       state.config={...original,section:'daily',dailyMode:'manual'};
       if(step===0)body=`<h3>先确认操作哪些账号</h3><div class="choice-grid">${scopeChoice('current','当前账号','只操作当前游戏窗口','user')}${scopeChoice('multi','多个账号','从标签1开始，最多六个标签','users')}</div>${state.config.scope==='multi'?renderAccountCount():'<p>当前账号模式只操作当前标签。选择多个账号后可设置标签数量。</p>'}<p>标签按游戏浏览器从左到右的位置识别。正式开始时核实账号；检查并回村本身不启动日常任务。</p>`;
-      if(step===1)body=`<p>勾选加入本轮，上下箭头或拖拽调整顺序。组队副本、强者位于竞技场前，默认不选。</p>${queueGroup('current',D.CURRENT_TASKS,selectionFor('current'),'任务队列')}${taskTools('current')}`;
+      if(step===1)body=`<p>勾选加入本轮，上下箭头或拖拽调整顺序。组队副本、强者位于竞技场前，默认不选。</p>${queueGroup('current', '任务队列')}${taskTools('current')}`;
       if(step===2){
         state.advancedOpen=true;
         body=`<p>点击任务名称查看参数；查看不代表勾选执行。</p><div class="tour-task-tabs">${D.SOLO_TASKS.filter(t=>t.code!=='grocery').map(t=>`<button class="button button-secondary button-small" data-action="select-task" data-task-code="${t.code}">${t.label}</button>`).join('')}</div>${renderSoloParameters()}`;
@@ -489,18 +646,11 @@
       if(nativeMode){const row=await N.call('acknowledge_onboarding',tourSteps[step][0]);if(!row?.ok)throw new Error(row?.error||'引导进度未保存');state.onboarding=row;}
       if(step===5){
         if(nativeMode){const row=await N.call('complete_onboarding',D.clone(state.config));if(!row?.ok)throw new Error(row?.error||'设置未保存');state.onboarding=row;}
-        else {localStorage.setItem('hyol-desktop-settings',JSON.stringify(state.config));state.onboarding={required:false,steps:tourSteps.map(s=>s[0])};}
+        else {saveOffline(state.config);state.onboarding={required:false,steps:tourSteps.map(s=>s[0])};}
         state.tour=null;toast('设置已保存，可以核对执行清单后开始。');
       } else state.tour={index:step+1};
     }catch(error){toast(error.message,'warning');if(state.tour)state.tour.busy=false;}
     render();main.scrollTop=0;
-  }
-
-  function currentBondControls() {
-    const config=state.config;
-    const field=config.bondTargetMode==='kills'?['bondKillTarget','领取目标人数档',0,999]
-      :config.bondTargetMode==='score'?['bondScoreTarget','结束积分上限',0,99999]:['bondCount','本次场数',1,99];
-    return `<div class="parameter-box"><h3>本号羁绊结束条件</h3><p>使用已有队伍，只操作当前账号；完成后保留队伍及准备页。</p><div class="form-row"><label class="field"><span>结束条件</span><select data-config="bondTargetMode">${[['battles','固定场数'],['kills','击杀宝箱档位达标'],['score','积分降到指定值']].map(([value,label])=>`<option value="${value}" ${config.bondTargetMode===value?'selected':''}>${label}</option>`).join('')}</select></label><label class="field"><span>${field[1]}</span><input type="number" min="${field[2]}" max="${field[3]}" value="${config[field[0]]}" data-config="${field[0]}"></label></div></div>`;
   }
 
   function radioOption(key, value, label) {
@@ -509,12 +659,13 @@
 
   function commonControls() {
     const config = state.config;
-    const activityPreset=config.section==='daily'&&config.scope==='current'&&config.dailyMode!=='training_record'&&config.currentTeamTasks.some(code=>['group_instance','strong_approach'].includes(code));
-    const keepTeam=config.section==='daily'&&config.scope==='current'&&config.dailyMode!=='training_record'&&config.currentTeamTasks.some(code=>['bond','arena_3v3'].includes(code));
+    const current = config.section === 'daily' && config.scope === 'current' && config.dailyMode !== 'training_record';
+    const activityPreset = current && config.currentTeamTasks.some(code => ['group_instance', 'strong_approach'].includes(code));
+    const keepTeam = current && config.currentTeamTasks.some(keepsTeam);
     const locked=config.section==='team'&&config.teamMode==='pipeline'&&config.pipelineTasks.includes('arena_3v3');
     const training=config.dailyMode==='training_record'&&config.section==='daily'||config.section==='independent'&&config.independent==='training_record'||config.section==='daily'&&config.tasks.includes('training_record');
-    const trainingControls=training?`<div class="parameter-box"><h3>修行录竞技场结束条件</h3><label class="field"><select data-config="trainingArenaStopPolicy">${[['auto','按执行日自动选择（周日完成最终目标，其余日战令用完）'],['final_goal','完成任务系列最终目标'],['tickets','本号战令用完']].map(([value,label])=>`<option value="${value}" ${config.trainingArenaStopPolicy===value?'selected':''}>${label}</option>`).join('')}</select></label><p>手动选择优先；其余修行录目标仍执行到最终灰态。</p></div>`:'';
-    return `${trainingControls}${training?arenaSkillControls():''}<div class="parameter-box"><h3>阵容与最后收尾</h3><p>完成判定仍须包含任务、领奖与回村证据；托管不替代这些判定。</p>${activityPreset?'<p>组队副本依次选择速刷、主力；强者优先主力，未识别则保持当前。下方阵容选项用于其他任务。</p>':''}<div class="form-row"><label class="field"><span>${activityPreset?'其他任务阵容':'阵容'}</span><select data-config="formation" ${locked?'disabled':''}><option value="keep" ${config.formation === 'keep' ? 'selected' : ''}>保持不变（默认）</option><option value="main" ${config.formation === 'main' ? 'selected' : ''}>主力阵容</option><option value="fast" ${config.formation === 'fast' ? 'selected' : ''}>速刷阵容</option></select></label><label class="switch-label"><input type="checkbox" data-config="finalManaged" ${config.finalManaged&&!keepTeam ? 'checked' : ''} ${keepTeam?'disabled':''}>${keepTeam?'当前账号组队活动结束保留队伍':'最后进入托管（默认开启）'}</label></div></div>`;
+    const trainingControls=training?`<div class="parameter-box"><h3>修行录竞技场结束条件</h3>${selectField('trainingArenaStopPolicy', '', [['auto','按执行日自动选择（周日完成最终目标，其余日战令用完）'],['final_goal','完成任务系列最终目标'],['tickets','本号战令用完']])}<p>手动选择优先；其余修行录目标仍执行到最终灰态。</p></div>`:'';
+    return `${trainingControls}${training?arenaSkillControls():''}<div class="parameter-box"><h3>阵容与最后收尾</h3><p>完成判定仍须包含任务、领奖与回村证据；托管不替代这些判定。</p>${activityPreset?'<p>组队副本依次选择速刷、主力；强者优先主力，未识别则保持当前。下方阵容选项用于其他任务。</p>':''}<div class="form-row">${selectField('formation', activityPreset ? '其他任务阵容' : '阵容', [['keep', '保持不变（默认）'], ['main', '主力阵容'], ['fast', '速刷阵容']], locked)}${switchField('finalManaged', keepTeam ? '当前账号组队活动结束保留队伍' : '最后进入托管（默认开启）', keepTeam)}</div></div>`;
   }
 
   function renderTeam() {
@@ -526,46 +677,49 @@
 
   function renderLegacyTeam() {
     const config = state.config;
-    return `<div class="phase-flow"><div class="phase-card"><strong>先组建并核实队伍</strong><span>只关联已识别的队长与成员，不邀请未知角色</span></div><div class="phase-arrow">${icon('arrow')}</div><div class="phase-card"><strong>再完成活动与收尾</strong><span>核实奖励、解散、回村及所选托管</span></div></div>
-      <div class="form-row"><label class="field"><span>队长标签</span><select data-config="leader">${[1, 2, 3, 4, 5, 6].map((slot) => `<option value="${slot}" ${config.leader === slot ? 'selected' : ''}>标签 ${slot}</option>`).join('')}</select></label><label class="switch-label"><input type="checkbox" data-config="friendShortcut" ${config.friendShortcut ? 'checked' : ''}>按好友列表邀请两名队员</label></div>
-      <div class="form-row" style="margin-top:15px"><div class="field"><span>队员标签（1 或 2 名，不能与队长重复）</span><div class="member-picker">${[1, 2, 3, 4, 5, 6].map((slot) => `<button class="member-chip" data-action="toggle-member" data-slot="${slot}" aria-pressed="${config.members.includes(slot)}" ${config.friendShortcut || config.leader === slot ? 'disabled' : ''}>标签 ${slot}</button>`).join('')}</div></div></div>
+    return `${phaseFlow(['先组建并核实队伍', '只关联已识别的队长与成员，不邀请未知角色'], ['再完成活动与收尾', '核实奖励、解散、回村及所选托管'])}
+      <div class="form-row">${selectField('leader', '队长标签', slotLabels)}${switchField('friendShortcut', '按好友列表邀请两名队员')}</div>
+      <div class="form-row" style="margin-top:15px"><div class="field"><span>队员标签（1 或 2 名，不能与队长重复）</span><div class="member-picker">${accountSlots.map((slot) => `<button class="member-chip" data-action="toggle-member" data-slot="${slot}" aria-pressed="${config.members.includes(slot)}" ${config.friendShortcut || config.leader === slot ? 'disabled' : ''}>标签 ${slot}</button>`).join('')}</div></div></div>
       ${config.friendShortcut ? `<div class="inline-note">${icon('info')}<span>好友快捷方式由画面确定两名队员，手动队员选择暂不生效；RunRequest 仍保留原控件值。</span></div>` : ''}
       <div class="divider"></div><div class="card-header" style="padding:0"><div><h2>组队活动</h2><p>默认选择副本、通缉与强者；其他活动按需展开选择。</p></div><div class="card-tools">${taskTools('team')}</div></div>
-      <div style="margin-top:14px">${renderTaskGrid(D.TEAM_TASKS, config.teamTasks, 'team')}</div>
+      <div style="margin-top:14px">${renderTaskGrid('team')}</div>
       <details class="advanced-panel" data-advanced ${state.advancedOpen ? 'open' : ''}><summary><span>阵容与收尾 <span class="advanced-summary">· 高级设置</span></span></summary><div class="advanced-content">${commonControls()}</div></details>`;
   }
 
   function renderPipelineTeam() {
     const config = state.config;
-    return `<div class="phase-flow"><div class="phase-card"><strong>阶段 1 · 已核实队伍</strong><span>${config.pipelineTasks.includes('arena_3v3')?'保留已有三人队；先做其他活动，3v3固定最后':'已有队伍依次执行；二人队可继续羁绊'}</span></div><div class="phase-arrow">${icon('arrow')}</div><div class="phase-card"><strong>阶段 2 · 解散后单人</strong><span>${config.pipelineTasks.includes('arena_3v3')?'3v3退出后核实解散，再执行所选日常':'组队任务结束并确认解散后，再执行所选日常'}</span></div></div>
-      ${config.pipelineTasks.includes('arena_3v3')?renderTrioFields():''}<div class="parameter-box"><div class="form-row"><label class="switch-label"><input type="checkbox" data-config="pipelineAuto" ${config.pipelineAuto ? 'checked' : ''}>自动发现当前队伍</label><button class="button button-secondary button-small" data-action="detect-leaders">${icon('eye')}查看当前队长</button></div>
-      <div class="form-row" style="margin-top:13px">${[0, 1, 2].map((index) => `<label class="field"><span>第 ${index + 1} 队队长${index > 0 ? '（可不选）' : ''}</span><select data-pipeline-leader="${index}" ${config.pipelineAuto ? 'disabled' : ''}>${index > 0 ? `<option value="" ${!config.pipelineLeaders[index] ? 'selected' : ''}>不选</option>` : ''}${[1, 2, 3, 4, 5, 6].map((slot) => `<option value="${slot}" ${config.pipelineLeaders[index] === slot ? 'selected' : ''}>标签 ${slot}</option>`).join('')}</select></label>`).join('')}</div>
-      <div class="inline-note">${icon('info')}<span>${state.detectedLeaders || '只读识别最多六个标签；队长推进任务，战斗逐号确认全队自动；羁绊不检查倍速。'}</span></div><label class="switch-label" style="margin-top:12px"><input type="checkbox" data-config="preformedDuos" ${config.preformedDuos ? 'checked' : ''}>已组好二人队，保留当前队伍直接执行</label>
-      ${config.preformedDuos ? `<div class="form-row" style="margin-top:12px">${(config.pipelineAuto ? [1,3,5] : config.pipelineLeaders.filter(Boolean)).map(leader => `<label class="field"><span>队长标签 ${leader} 的队员</span><select data-preformed-member="${leader}"><option value="">${'请选择'}</option>${[1,2,3,4,5,6].filter(slot=>slot!==leader).map(slot=>`<option value="${slot}" ${config.preformedPairs.find(pair=>pair[0]===leader)?.[1]===slot ? 'selected' : ''}>标签 ${slot}</option>`).join('')}</select></label>`).join('')}</div>` : ''}</div>
+    const trio = config.pipelineTasks.includes('arena_3v3');
+    return `${phaseFlow(['阶段 1 · 已核实队伍', trio ? '保留已有三人队；先做其他活动，3v3固定最后' : '已有队伍依次执行；二人队可继续羁绊'], ['阶段 2 · 解散后单人', trio ? '3v3退出后核实解散，再执行所选日常' : '组队任务结束并确认解散后，再执行所选日常'])}
+      ${trio ? renderTrioFields() : ''}<div class="parameter-box"><div class="form-row">${switchField('pipelineAuto', '自动发现当前队伍')}<button class="button button-secondary button-small" data-action="detect-leaders">${icon('eye')}查看当前队长</button></div>
+      <div class="form-row" style="margin-top:13px">${[0, 1, 2].map((index) => `<label class="field"><span>第 ${index + 1} 队队长${index > 0 ? '（可不选）' : ''}</span><select data-pipeline-leader="${index}" ${config.pipelineAuto ? 'disabled' : ''}>${index > 0 ? `<option value="" ${!config.pipelineLeaders[index] ? 'selected' : ''}>不选</option>` : ''}${options(slotLabels, config.pipelineLeaders[index])}</select></label>`).join('')}</div>
+      <div class="inline-note">${icon('info')}<span>${state.detectedLeaders || '只读识别最多六个标签；队长推进任务，战斗逐号确认全队自动；羁绊不检查倍速。'}</span></div>${switchField('preformedDuos', '已组好二人队，保留当前队伍直接执行', false, 'style="margin-top:12px"')}
+      ${config.preformedDuos ? `<div class="form-row" style="margin-top:12px">${(config.pipelineAuto ? [1,3,5] : config.pipelineLeaders.filter(Boolean)).map(leader => `<label class="field"><span>队长标签 ${leader} 的队员</span><select data-preformed-member="${leader}"><option value="">${'请选择'}</option>${options(slotLabels.filter(([slot]) => slot !== leader), config.preformedPairs.find(pair => pair[0] === leader)?.[1])}</select></label>`).join('')}</div>` : ''}</div>
       <div class="divider"></div><div class="card-header" style="padding:0"><div><h2>多人阶段任务</h2><p>副本、强者优先；通缉错峰时每120秒检查，其他队完成即恢复。</p></div><div class="card-tools">${taskTools('pipeline')}</div></div>
-      <div style="margin:14px 0 20px">${renderTaskGrid(D.PIPELINE_TASKS, config.pipelineTasks, 'pipeline')}</div>
+      <div style="margin:14px 0 20px">${renderTaskGrid('pipeline')}</div>
       ${config.pipelineTasks.includes('bond') ? renderBondGoals() : ''}
       <div class="card-header" style="padding:0"><div><h2>解散后执行的单人任务</h2><p>可全部取消，只运行多人任务及所选羁绊；最后托管可单独关闭。</p></div><div class="card-tools">${taskTools('solo')}</div></div>
-      <div style="margin-top:14px">${renderTaskGrid(D.SOLO_TASKS, config.tasks, 'solo')}</div>
+      <div style="margin-top:14px">${renderTaskGrid('solo')}</div>
       ${renderSoloParameters()}`;
   }
 
   function renderTrioFields() {
     const trio=state.config.preformedTrio||[1,2,3];
-    return `<div class="parameter-box"><h3>已有三人队 · 限时竞技场3v3</h3><p>先做完其他组队任务，再打3v3；三人奖励全部领取后退出，确认解散再做单人。已在3v3准备页会保留当前页面。</p><div class="trio-fields">${['队长标签','队员一标签','队员二标签'].map((label,i)=>`<label class="field"><span>${label}</span><select data-trio-index="${i}">${[1,2,3,4,5,6].map(slot=>`<option value="${slot}" ${trio[i]===slot?'selected':''}>标签 ${slot}</option>`).join('')}</select></label>`).join('')}</div><div class="inline-note">目标：每人六项任务奖励＋三个进度宝箱；保持当前阵容。</div></div>`;
+    return `<div class="parameter-box"><h3>已有三人队 · 限时竞技场3v3</h3><p>先做完其他组队任务，再打3v3；三人奖励全部领取后退出，确认解散再做单人。已在3v3准备页会保留当前页面。</p><div class="trio-fields">${['队长标签','队员一标签','队员二标签'].map((label,i)=>`<label class="field"><span>${label}</span><select data-trio-index="${i}">${options(slotLabels, trio[i])}</select></label>`).join('')}</div><div class="inline-note">目标：每人六项任务奖励＋三个进度宝箱；保持当前阵容。</div></div>`;
   }
 
-  function renderBondGoals() {
+  function renderBondGoals(current = false) {
     const config = state.config;
-    const modes = [['battles','固定场数'],['kills','击杀宝箱档位达标'],['score','积分降到指定值']];
-    const options = (selected) => modes.map(([value,label]) => `<option value="${value}" ${selected === value ? 'selected' : ''}>${label}</option>`).join('');
-    const field = config.bondTargetMode === 'kills' ? ['bondKillTarget','领取至此人数档（打满为160）',0,999]
-      : config.bondTargetMode === 'score' ? ['bondScoreTarget','积分降至此值及以下',0,99999] : ['bondCount','场数',1,99];
-    const leaders = config.preformedPairs.length ? config.preformedPairs.map(pair=>pair[0]) : config.preformedDuos ? [1,3,5] : (config.pipelineAuto ? [1,2,3,4,5,6] : config.pipelineLeaders.filter(Boolean));
+    const [key, label, min, max] = config.bondTargetMode === 'kills'
+      ? ['bondKillTarget', current ? '领取目标人数档' : '领取至此人数档（打满为160）', 0, 999]
+      : config.bondTargetMode === 'score'
+        ? ['bondScoreTarget', current ? '结束积分上限' : '积分降至此值及以下', 0, 99999]
+        : ['bondCount', current ? '本次场数' : '场数', 1, 99];
+    const fields = `<div class="form-row">${selectField('bondTargetMode', current ? '结束条件' : '默认结束条件', bondModes)}<label class="field"><span>${label}</span><input type="number" min="${min}" max="${max}" value="${config[key]}" data-config="${key}"></label></div>`;
+    if (current) return `<div class="parameter-box"><h3>本号羁绊结束条件</h3><p>使用已有队伍，只操作当前账号；完成后保留队伍及准备页。</p>${fields}</div>`;
+    const leaders = config.preformedPairs.length ? config.preformedPairs.map(pair=>pair[0]) : config.preformedDuos ? [1,3,5] : (config.pipelineAuto ? accountSlots : config.pipelineLeaders.filter(Boolean));
     return `<div class="parameter-box"><h3>羁绊结束条件</h3><p>仅检查队长并连续匹配，队长达标后集中领取击杀宝箱；最终含160人档领取完成。可给弱队单独设置掉分目标。</p>
-      <div class="form-row"><label class="field"><span>默认结束条件</span><select data-config="bondTargetMode">${options(config.bondTargetMode)}</select></label>
-      <label class="field"><span>${field[1]}</span><input type="number" min="${field[2]}" max="${field[3]}" value="${config[field[0]]}" data-config="${field[0]}"></label></div>
-      ${leaders.map((leader) => { const row = config.bondTeamGoals.find(item => item[0] === leader); const member = config.preformedPairs.find(pair=>pair[0]===leader)?.[1] || leader+1; return `<div class="form-row" style="margin-top:12px"><label class="field"><span>${config.preformedDuos ? `标签 ${leader}+${member}` : `队长标签 ${leader}`} · 单队目标</span><select data-bond-team-mode="${leader}"><option value="inherit" ${!row ? 'selected' : ''}>沿用默认</option>${options(row?.[1])}</select></label><label class="field"><span>${row?.[1] === 'score' ? '积分降至此值及以下' : row?.[1] === 'kills' ? '领取档位（0 = 160人档）' : '目标数值'}</span><input type="number" min="${row?.[1] === 'battles' ? 1 : 0}" max="${({battles:99,kills:999,score:99999})[row?.[1]] || 99999}" value="${row?.[2] ?? ''}" data-bond-team-target="${leader}" ${row ? '' : 'disabled'}></label></div>`; }).join('')}</div>`;
+      ${fields}
+      ${leaders.map((leader) => { const row = config.bondTeamGoals.find(item => item[0] === leader); const member = config.preformedPairs.find(pair=>pair[0]===leader)?.[1] || leader+1; return `<div class="form-row" style="margin-top:12px"><label class="field"><span>${config.preformedDuos ? `标签 ${leader}+${member}` : `队长标签 ${leader}`} · 单队目标</span><select data-bond-team-mode="${leader}"><option value="inherit" ${!row ? 'selected' : ''}>沿用默认</option>${options(bondModes, row?.[1])}</select></label><label class="field"><span>${row?.[1] === 'score' ? '积分降至此值及以下' : row?.[1] === 'kills' ? '领取档位（0 = 160人档）' : '目标数值'}</span><input type="number" min="${row?.[1] === 'battles' ? 1 : 0}" max="${({battles:99,kills:999,score:99999})[row?.[1]] || 99999}" value="${row?.[2] ?? ''}" data-bond-team-target="${leader}" ${row ? '' : 'disabled'}></label></div>`; }).join('')}</div>`;
   }
 
   function renderIndependent() {
@@ -576,80 +730,52 @@
   }
 
   function renderIndependentSettings() {
-    const config = state.config;
-    if (['puzzle', 'training_record'].includes(config.independent)) {
-      const message = config.independent === 'puzzle'
-        ? '使用原拼图程序，按账号完成简单、普通和困难。活动日05:00刷新；已领取项只复核，未知开始或领奖保留断点。'
-        : '先领取已达成奖励，再连续完成本号可靠目标；仅在必要解锁边界复核，直到任务系列最终灰态。领奖结果不明时暂停该账号排任务。';
-      return `<div class="fixed-rule" style="margin-top:10px">${icon(config.independent === 'puzzle' ? 'weekend' : 'logs')}<div>仅当前窗口。${message}</div></div><div style="margin-top:10px">${commonControls()}</div>`;
-    }
-    if (config.independent === 'arena') {
-      return `<div class="parameter-box"><h3>结束条件与阵容</h3><p>按实际战令或所选胜场目标结束，奖励条件单独显示。</p>${arenaControls()}</div><div style="margin-top:10px">${commonControls()}</div>`;
-    }
-    if (config.independent === 'bond') {
-      return `<div class="parameter-box"><h3>羁绊目标</h3><p>请先手动进入羁绊准备页，再启动脚本。</p><div class="form-row"><label class="field"><span>结束条件</span><select data-config="bondStopMode">${[['endless','一直打'],['battles','打5次'],['wins','5场胜利']].map(([value,label])=>`<option value="${value}" ${config.bondStopMode===value?'selected':''}>${label}</option>`).join('')}</select></label><label class="switch-label"><input type="checkbox" data-config="newBondRound" ${config.newBondRound ? 'checked' : ''}>开始新一轮羁绊</label></div></div>
+    const { independent } = state.config;
+    if (independent === 'bond') {
+      return `<div class="parameter-box"><h3>羁绊目标</h3><p>请先手动进入羁绊准备页，再启动脚本。</p><div class="form-row">${selectField('bondStopMode', '结束条件', [['endless', '一直打'], ['battles', '打5次'], ['wins', '5场胜利']])}${switchField('newBondRound', '开始新一轮羁绊')}</div></div>
       <div class="fixed-rule" style="margin-top:10px">${icon('shield')}<div>仅当前一个窗口：匹配 → 检查自动 → 等待结束 → 下一场。打5次按胜负都计数；5场胜利只累计确认的胜利。一直打需手动停止或按F12。达到目标后保留队伍和准备页；不自动进入活动，不领取宝箱，不回村或托管。中断后继续原轮次，未决场次不重复匹配。</div></div>`;
     }
-    const message = config.independent === 'weekend'
-      ? '拼图三个难度与达摩依次核实；活动未开放时不执行，也不计完成。'
-      : '只使用已有地图，每账号独立计时 5 分钟；加载时只等待，到时核实暂停与回村。';
-    return `<div class="fixed-rule">${icon(config.independent === 'weekend' ? 'weekend' : 'treasure')}<div>${message}<br>实际购买始终禁用，识别阈值与断点规则不在新界面中修改。</div></div><div style="margin-top:10px">${commonControls()}</div>`;
+    const footer = `<div style="margin-top:10px">${commonControls()}</div>`;
+    if (independent === 'arena') return `<div class="parameter-box"><h3>结束条件与阵容</h3><p>按实际战令或所选胜场目标结束，奖励条件单独显示。</p>${arenaControls()}</div>${footer}`;
+    const settings = {
+      puzzle: ['weekend', '仅当前窗口。使用原拼图程序，按账号完成简单、普通和困难。活动日05:00刷新；已领取项只复核，未知开始或领奖保留断点。'],
+      training_record: ['logs', '仅当前窗口。先领取已达成奖励，再连续完成本号可靠目标；仅在必要解锁边界复核，直到任务系列最终灰态。领奖结果不明时暂停该账号排任务。'],
+      weekend: ['weekend', '拼图三个难度与达摩依次核实；活动未开放时不执行，也不计完成。'],
+      treasure: ['treasure', '只使用已有地图，每账号独立计时 5 分钟；加载时只等待，到时核实暂停与回村。'],
+    };
+    const [symbol, message] = Object.prototype.hasOwnProperty.call(settings, independent) ? settings[independent] : settings.treasure;
+    const single = independent === 'puzzle' || independent === 'training_record';
+    return `<div class="fixed-rule" ${single ? 'style="margin-top:10px"' : ''}>${icon(symbol)}<div>${message}${single ? '' : '<br>实际购买始终禁用，识别阈值与断点规则不在新界面中修改。'}</div></div>${footer}`;
   }
 
-  function renderSummary() {
+  function renderSummary(plan) {
     const config = state.config;
-    const plan = D.planFor(config);
     const error = D.validate(config);
     const status = state.snapshot?.status || 'idle';
     const baseFormation = { keep: '保持不变', main: '主力阵容', fast: '速刷阵容' }[config.formation];
     const specialFormation=plan.request.mode==='solo'&&plan.request.tasks?.some(code=>['group_instance','strong_approach'].includes(code));
     const formation=specialFormation?'按活动优先级；其他'+baseFormation:baseFormation;
-    const groceryCount = plan.request.tasks?.includes('grocery') ? (plan.request.grocery_items||[]).length : 0;
     let index = 0;
     const phases = plan.phases.map((phase) => `<div class="summary-phase"><div class="summary-phase-label">${esc(phase.label)}</div>${phase.tasks.length ? phase.tasks.map((code) => {
       index += 1;
       return `<div class="summary-task"><span class="summary-index">${index}</span><div><strong>${D.taskLabel(code)}</strong><small>${esc(D.detailFor(code, config))}</small></div></div>`;
     }).join('') : '<div class="summary-empty">尚未选择任务</div>'}</div>`).join('');
-    return `<aside class="card summary-card"><div class="summary-head"><h2>执行清单</h2>${statusBadge(status === 'not_open' ? 'skipped' : status === 'complete' ? 'done' : status === 'running' ? 'running' : status === 'pending' ? 'pending' : 'new', runMeta(status).label)}</div><div class="summary-content"><div class="summary-scope"><strong>${esc(plan.title)}</strong><span>开始前只创建演示请求；正式版将在运行时再核实账号与画面。</span></div><div class="summary-phases">${phases}</div><div class="summary-settings"><div class="summary-setting"><span>阵容</span><strong>${config.section === 'independent' && config.independent === 'bond' ? '不适用' : formation}</strong></div><div class="summary-setting"><span>最后托管</span><strong>${config.section === 'independent' && config.independent === 'bond' ? '不执行，保留羁绊准备页' : plan.request.final_managed ? '开启（默认）' : '关闭'}</strong></div><div class="summary-setting"><span>杂货屋</span><strong>购买已暂缓</strong></div></div><div class="safety-note">${icon('shield')}<span>${error ? `配置待修正：${esc(error)}` : '完成必须有任务、领奖与回村证据。F12、识别阈值、INI 与断点格式仍由原运行层负责。'}</span></div><button class="button button-secondary button-small" style="width:100%;margin-top:13px" data-action="show-request">${icon('code')}查看演示 RunRequest</button></div></aside>`;
+    return `<aside class="card summary-card"><div class="summary-head"><h2>执行清单</h2>${statusBadge(status === 'not_open' ? 'skipped' : status === 'complete' ? 'done' : status === 'running' ? 'running' : status === 'pending' ? 'pending' : 'new', runMeta(status).label)}</div><div class="summary-content"><div class="summary-scope"><strong>${esc(plan.title)}</strong><span>${nativeMode?'开始时核实当前游戏窗口与账号，只执行本轮选择。':'开始前只创建演示请求；正式版将在运行时再核实账号与画面。'}</span></div><div class="summary-phases">${phases}</div><div class="summary-settings"><div class="summary-setting"><span>阵容</span><strong>${config.section === 'independent' && config.independent === 'bond' ? '不适用' : formation}</strong></div><div class="summary-setting"><span>最后托管</span><strong>${config.section === 'independent' && config.independent === 'bond' ? '不执行，保留羁绊准备页' : plan.request.final_managed ? '开启（默认）' : '关闭'}</strong></div><div class="summary-setting"><span>杂货屋</span><strong>购买已暂缓</strong></div></div><div class="safety-note">${icon('shield')}<span>${error ? `配置待修正：${esc(error)}` : nativeMode ? '完成须核实任务、领奖与回村证据；托管不替代这些判定。' : '完成必须有任务、领奖与回村证据。F12、识别阈值、INI 与断点格式仍由原运行层负责。'}</span></div><button class="button button-secondary button-small" style="width:100%;margin-top:13px" data-action="show-request">${icon('code')}${nativeMode?'查看任务参数':'查看演示 RunRequest'}</button></div></aside>`;
   }
 
-  function findCurrent(status) {
-    if (!state.snapshot) return null;
-    for (const account of state.snapshot.accounts) {
-      for (const code of state.snapshot.taskCodes) {
-        if (account.tasks[code]?.status === status) return { account, code };
-      }
-    }
-    return null;
-  }
-
-  function accountOffline(account) {
-    return /掉线|离线|断开|中断|offline/i.test(account.health || '')
-      || state.snapshot.taskCodes.some(code => account.tasks[code]?.status === 'offline');
-  }
-
-  function accountCategory(account) {
-    const records = state.snapshot.taskCodes.map((code) => account.tasks[code]);
-    if (accountOffline(account)) return 'offline';
-    if (records.some((rec) => rec.status === 'pending' || rec.status === 'skipped')) return 'attention';
-    if (records.some((rec) => rec.status === 'running')) return 'running';
-    if (records.every((rec) => rec.status === 'done')) return 'done';
-    return 'waiting';
-  }
-
-  function renderProgress() {
+  function renderProgress(summary) {
     const snapshot = state.snapshot;
     if (!snapshot) {
       return `<section class="card empty-state"><span class="empty-state-icon">${icon('progress')}</span><h2>尚未开始本轮</h2><p>先在任务计划中确认账号范围与执行清单。开始后，这里只显示新运行的核实记录，不带入上一轮进度。</p><button class="button button-primary" data-page="plan">${icon('plan')}前往任务计划</button></section>`;
     }
     const meta = runMeta(snapshot.status);
-    const counts = metrics();
-    const current = findCurrent('running') || findCurrent('pending') || findCurrent('offline');
+    renderAccountRows(summary.categories);
+    const { counts, current } = summary;
     const subtitle = current ? `当前关注：${current.account.label} · ${D.taskLabel(current.code)}` : snapshot.status === 'complete' ? '任务、回村与最后托管均已核实' : '没有正在执行的任务';
     return `<section class="card run-hero"><div class="run-heading"><span class="run-hero-icon tone-${meta.tone}">${icon(snapshot.status === 'complete' ? 'check' : snapshot.status === 'running' ? 'clock' : 'alert')}</span><div><h2>${meta.title}</h2><p>${esc(subtitle)}<br><span class="mono">${esc(snapshot.runId)}</span> · 开始于 ${esc(snapshot.startedAt)}</p></div></div><div class="run-metrics"><div class="run-metric success"><strong>${counts.done}</strong><span>已核实完成</span></div><div class="run-metric"><strong>${counts.running}</strong><span>执行中</span></div><div class="run-metric ${counts.offline ? 'danger' : 'warning'}"><strong>${counts.attention}</strong><span>待处理 / 跳过</span></div><div class="run-metric"><strong>${counts.new}</strong><span>尚未执行</span></div></div></section>
-      ${renderProgressNotice()}
-      <section class="card progress-card"><div class="progress-toolbar"><div><h2>账号与任务明细</h2><p>点击任务单元格查看次数、未决动作、回村与演示证据。</p></div><div class="toolbar-actions"><select id="account-filter" aria-label="筛选账号"><option value="all" ${state.accountFilter === 'all' ? 'selected' : ''}>全部账号</option><option value="attention" ${state.accountFilter === 'attention' ? 'selected' : ''}>需要关注</option><option value="running" ${state.accountFilter === 'running' ? 'selected' : ''}>执行中</option><option value="done" ${state.accountFilter === 'done' ? 'selected' : ''}>已完成</option><option value="offline" ${state.accountFilter === 'offline' ? 'selected' : ''}>掉线</option></select><button class="button button-secondary button-small" data-action="refresh-progress">${icon('refresh')}刷新</button></div></div>
-      <div class="table-wrap"><table class="progress-table"><thead><tr><th>账号 / 标签</th><th>账号状态 / 当前任务</th>${snapshot.taskCodes.map((code) => `<th>${D.taskLabel(code)}</th>`).join('')}</tr></thead><tbody>${renderAccountRows()}</tbody></table></div><div class="progress-footer"><span>最近核实：${esc(snapshot.updatedAt || '暂无记录')}${snapshot.warning ? ' · 当前为上次有效快照' : ''}</span><span class="current-only">${icon('shield')}只读浏览 · 仅本轮 · 查看不点击游戏</span></div></section>${renderTrainingGoals()}`;
+      ${renderProgressNotice(summary)}
+      <section class="card progress-card"><div class="progress-toolbar"><div><h2>账号与任务明细</h2><p>${nativeMode?'点击任务单元格查看次数、未决动作、回村与图片证据。':'点击任务单元格查看次数、未决动作、回村与演示证据。'}</p></div><div class="toolbar-actions"><select id="account-filter" aria-label="筛选账号"><option value="all" ${state.accountFilter === 'all' ? 'selected' : ''}>全部账号</option><option value="attention" ${state.accountFilter === 'attention' ? 'selected' : ''}>需要关注</option><option value="running" ${state.accountFilter === 'running' ? 'selected' : ''}>执行中</option><option value="done" ${state.accountFilter === 'done' ? 'selected' : ''}>已完成</option><option value="offline" ${state.accountFilter === 'offline' ? 'selected' : ''}>掉线</option></select><button class="button button-secondary button-small" data-action="refresh-progress">${icon('refresh')}刷新</button></div></div>
+      <div class="table-wrap"><table class="progress-table"><thead><tr><th>账号 / 标签</th><th>账号状态 / 当前任务</th>${snapshot.taskCodes.map((code) => `<th>${D.taskLabel(code)}</th>`).join('')}</tr></thead><tbody></tbody></table></div><div class="progress-footer"><span>最近核实：${esc(snapshot.updatedAt || '暂无记录')}${snapshot.warning ? ' · 当前为上次有效快照' : ''}</span><span class="current-only">${icon('shield')}只读浏览 · 仅本轮 · 查看不点击游戏</span></div></section>${renderTrainingGoals()}`;
   }
 
   function trainingPlanText(rec) {
@@ -684,54 +810,54 @@
     return `<section class="card training-goals"><div class="card-header"><div><h2>修行录目标清单</h2><p>先领完奖励，再连续执行可靠目标；只有最终灰态双帧核实才标记系列完成。</p></div></div><div class="table-wrap"><table class="progress-table"><thead><tr><th>账号</th><th>目标</th><th>进度</th><th>处理结果</th></tr></thead><tbody>${rows.join('')}</tbody></table></div></section>`;
   }
 
-  function renderProgressNotice() {
-    const snapshot = state.snapshot;
-    if (snapshot.warning) {
-      return `<div class="attention-banner danger">${icon('alert')}<div><strong>进度刷新失败，已保留上次核实快照</strong><p>${esc(snapshot.warning)} 空数据或读取故障不会被解释为任务完成，任务入口不受影响。</p></div><button class="button button-secondary button-small" data-action="refresh-progress">重试刷新</button></div>`;
+  function renderProgressNotice({ first, offline }) {
+    const { status, warning, day } = state.snapshot;
+    const notice = (symbol, title, text, tone = '', button = '') =>
+      `<div class="attention-banner${tone ? ` ${tone}` : ''}">${icon(symbol)}<div><strong>${esc(title)}</strong><p>${esc(text)}</p></div>${button}</div>`;
+    if (warning) return notice('alert', '进度刷新失败，已保留上次核实快照', `${warning} 空数据或读取故障不会被解释为任务完成，任务入口不受影响。`,
+      'danger', '<button class="button button-secondary button-small" data-action="refresh-progress">重试刷新</button>');
+    if (status === 'not_open') return notice('weekend', '活动未开放 · 未执行且不计完成', `执行日 ${day}：所选周末活动当前不在开放时间。保留请求与原因，不用“跳过”冒充完成。`);
+    if (status === 'pending') {
+      const { account, code } = first.pending || {};
+      const button = account ? `<button class="button button-secondary button-small" data-action="open-detail" data-account="${account.slot}" data-task="${code}">查看原因</button>` : '';
+      return notice('alert', account ? `${account.label} · ${D.taskLabel(code)}待核实` : '本轮有待处理项', account?.tasks[code].last_error || '任务、领奖或回村证据尚未齐全。', '', button);
     }
-    if (snapshot.status === 'not_open') {
-      return `<div class="attention-banner">${icon('weekend')}<div><strong>活动未开放 · 未执行且不计完成</strong><p>执行日 ${esc(snapshot.day)}：所选周末活动当前不在开放时间。保留请求与原因，不用“跳过”冒充完成。</p></div></div>`;
-    }
-    if (snapshot.status === 'pending') {
-      const current = findCurrent('pending');
-      return `<div class="attention-banner">${icon('alert')}<div><strong>${current ? `${current.account.label} · ${D.taskLabel(current.code)}待核实` : '本轮有待处理项'}</strong><p>${esc(current?.account.tasks[current.code].last_error || '任务、领奖或回村证据尚未齐全。')}</p></div>${current ? `<button class="button button-secondary button-small" data-action="open-detail" data-account="${current.account.slot}" data-task="${current.code}">查看原因</button>` : ''}</div>`;
-    }
-    const offline = state.snapshot.accounts.find(accountOffline);
-    if (offline) {
-      return `<div class="attention-banner danger">${icon('alert')}<div><strong>${offline.label} 掉线，本轮已跳过</strong><p>该账号未记为完成；其他已核实账号继续。重新核实窗口前不会盲目执行内容操作。</p></div></div>`;
-    }
-    if (snapshot.status === 'stopping') {
-      return `<div class="attention-banner">${icon('stop')}<div><strong>停止中 · 正在结束本轮</strong><p>已发出停止请求并保留断点；等待当前交接结束，不开始新的任务动作。</p></div></div>`;
-    }
-    if (snapshot.status === 'stopped') {
-      return `<div class="attention-banner info">${icon('info')}<div><strong>本轮已停止，未核实内容保留</strong><p>原执行中任务已转为待核实；再次开始会根据当前选择与画面创建新运行，不提供旧批次切换。</p></div></div>`;
-    }
+    if (offline) return notice('alert', `${offline.label} 掉线，本轮已跳过`, '该账号未记为完成；其他已核实账号继续。重新核实窗口前不会盲目执行内容操作。', 'danger');
+    if (status === 'stopping') return notice('stop', '停止中 · 正在结束本轮', '已发出停止请求并保留断点；等待当前交接结束，不开始新的任务动作。');
+    if (status === 'stopped') return notice('info', '本轮已停止，未核实内容保留', '原执行中任务已转为待核实；再次开始会根据当前选择与画面创建新运行，不提供旧批次切换。', 'info');
     return '';
   }
 
-  function renderAccountRows() {
+  const accountBody = document.createElement('tbody');
+  let lastRows = [];
+  function renderAccountRows(categories) {
     const snapshot = state.snapshot;
     const accounts = snapshot.accounts.filter((account) => {
-      const category = accountCategory(account);
+      const category = categories.get(account);
       if (state.accountFilter === 'all') return true;
       if (state.accountFilter === 'attention') return ['attention', 'offline'].includes(category);
       return category === state.accountFilter;
     });
-    if (!accounts.length) return `<tr><td colspan="${snapshot.taskCodes.length + 2}"><div class="log-empty">没有符合当前筛选的账号。<button class="text-button" data-action="clear-account-filter">清除筛选</button></div></td></tr>`;
-    return accounts.map((account) => {
+    const rows = !accounts.length ? [`<tr><td colspan="${snapshot.taskCodes.length + 2}"><div class="log-empty">没有符合当前筛选的账号。<button class="text-button" data-action="clear-account-filter">清除筛选</button></div></td></tr>`] : accounts.map((account) => {
       const current = snapshot.status === 'not_open' ? '—' : D.currentTask(account, snapshot.taskCodes);
-      const offline = accountOffline(account);
+      const offline = categories.get(account) === 'offline';
       return `<tr><td><div class="account-name"><span class="account-avatar">${account.slot}</span><div><strong>${account.label}</strong><small title="${esc(account.identity)}">${esc(account.identity)}</small></div></div></td><td><span class="health-text ${offline ? 'offline' : ''}">${offline ? '掉线' : account.health}</span><small class="muted" style="display:block;margin-top:4px;font-size:9px">${esc(current)}</small></td>${snapshot.taskCodes.map((code) => {
         const rec = account.tasks[code];
         const label = rec.outcome_label || (snapshot.status === 'not_open' && rec.status === 'skipped' ? '活动未开放' : '');
         const hint = rec.status === 'done' ? '查看核实记录' : rec.status === 'pending' ? '查看待处理原因' : rec.status === 'offline' ? '本轮已跳过' : rec.status === 'running' ? '结果核实中' : rec.status === 'skipped' ? '未执行' : '等待执行';
         return `<td><button class="task-cell" data-action="open-detail" data-account="${account.slot}" data-task="${code}" aria-label="${esc(`${account.label} ${D.taskLabel(code)} ${D.STATUS[rec.status]?.label || rec.status}`)}">${statusBadge(rec.status, label)}<small>${esc(rec.daily_observation?.label||hint)}</small></button></td>`;
       }).join('')}</tr>`;
-    }).join('');
+    });
+    if (rows.length !== lastRows.length) accountBody.innerHTML = rows.join('');
+    else rows.forEach((html, i) => {
+      if (html !== lastRows[i]) accountBody.rows[i].outerHTML = html;
+    });
+    lastRows = rows;
   }
 
+  const nativeLogs = rows => rows.filter(row => (row.id || 0) > state.logClearedId);
   function allLogs() {
-    return (state.snapshot?.logs || N?.info?.logs || []).filter(row=>!nativeMode || (row.id||0)>state.logClearedId);
+    return state.snapshot?.logs || nativeLogs(N?.info?.logs || []);
   }
   function readable(value,fallback='状态待核实，请查看诊断记录。') {
     if(!value)return '';
@@ -740,91 +866,107 @@
     if(labels[text])return labels[text];
     return /[\u3400-\u9fff]/.test(text)&&!/[A-Za-z_]{3,}/.test(text.replace(/OpenCV|YOLO|QQ|F12|VIP/g,''))?text:fallback;
   }
+  const logLevels = { info:'信息', success:'已确认', warning:'注意', error:'异常', debug:'诊断' };
   function logLine(entry) {
-    const level={info:'信息',success:'已确认',warning:'注意',error:'异常',debug:'诊断'}[entry.level]||'信息';
+    const level=logLevels[entry.level]||'信息';
     const repeated=entry.repeat>1?`（累计${entry.repeat}次，首次${entry.first_time||entry.time}）`:'';
     return `${entry.time} ${level} ${entry.account} ${entry.task_label||''} ${entry.message}${repeated}${entry.suggestion?' '+entry.suggestion:''}${state.logLevel==='debug'?'\n原始诊断：'+(entry.diagnostic||entry.event):''}`;
   }
-  function renderLogs() {
-    const logs = allLogs();
-    const accounts = [...new Set(logs.map((entry) => entry.account))];
-    return `<section class="card logs-card"><div class="logs-toolbar"><input id="log-search" type="search" placeholder="搜索事件、账号或日志内容" value="${esc(state.logSearch)}" aria-label="搜索日志"><select id="log-level" aria-label="日志级别"><option value="all" ${state.logLevel === 'all' ? 'selected' : ''}>全部级别</option><option value="debug" ${state.logLevel === 'debug'?'selected':''}>调试原始事件</option><option value="info" ${state.logLevel === 'info' ? 'selected' : ''}>信息</option><option value="success" ${state.logLevel === 'success' ? 'selected' : ''}>已确认</option><option value="warning" ${state.logLevel === 'warning' ? 'selected' : ''}>注意</option><option value="error" ${state.logLevel === 'error' ? 'selected' : ''}>异常</option></select><select id="log-account" aria-label="日志账号"><option value="all">全部账号</option>${accounts.map((account) => `<option value="${esc(account)}" ${state.logAccount === account ? 'selected' : ''}>${esc(account)}</option>`).join('')}</select><select id="log-task" aria-label="日志任务"><option value="all">全部任务</option>${[...new Set(logs.map(e=>e.task).filter(Boolean))].map(code=>`<option value="${esc(code)}" ${state.logTask===code?'selected':''}>${esc(D.taskLabel(code))}</option>`).join('')}</select><span class="toolbar-spacer"></span><button class="text-button" data-action="copy-logs">复制</button><button class="button button-secondary button-small" data-action="export-logs">${icon('download')}导出当前日志</button><button class="button button-ghost button-small" data-action="clear-logs">${icon('trash')}清空显示</button></div><div class="logs-subbar"><span id="log-count">${filteredLogs().length} / ${logs.length} 条 · 最近运行记录</span><div><label class="switch-label"><input id="auto-scroll" type="checkbox" ${state.autoScroll ? 'checked' : ''}>新日志自动到底部</label><button class="text-button" data-action="open-log-directory">${icon('folder')}打开日志目录</button></div></div><div class="table-wrap"><div class="log-stream">${renderLogRows()}</div></div></section>`;
+  const logCard=document.createElement('section');
+  logCard.className='card logs-card';
+  logCard.innerHTML=`<div class="logs-toolbar"><input id="log-search" type="search" placeholder="搜索事件、账号或日志内容" aria-label="搜索日志"><select id="log-level" aria-label="日志级别"><option value="all">全部级别</option>${['debug','info','success','warning','error'].map(k=>`<option value="${k}">${k==='debug'?'调试原始事件':logLevels[k]}</option>`).join('')}</select><select id="log-account" aria-label="日志账号"></select><select id="log-task" aria-label="日志任务"></select><span class="toolbar-spacer"></span><button class="text-button" data-action="copy-logs">复制</button><button class="button button-secondary button-small" data-action="export-logs">${icon('download')}导出当前日志</button><button class="button button-ghost button-small" data-action="clear-logs">${icon('trash')}清空显示</button></div><div class="logs-subbar"><span id="log-count"></span><div><label class="switch-label"><input id="auto-scroll" type="checkbox">新日志自动到底部</label><button class="text-button" data-action="open-log-directory">${icon('folder')}打开日志目录</button></div></div><div class="table-wrap"><div class="log-stream"></div></div>`;
+  const logStream=logCard.querySelector('.log-stream');
+  function renderLogs(parent, logs) {
+    if (logCard.parentElement!==parent) {
+      if (parent===main) main.replaceChildren(logCard);
+      else parent.append(logCard);
+    }
+    const input = document.getElementById('log-search');
+    if (input.value!==state.logSearch) input.value=state.logSearch;
+    document.getElementById('log-level').value=state.logLevel;
+    document.getElementById('auto-scroll').checked=state.autoScroll;
+    function logOptions(id, title, choices, current, label) {
+      const field = document.getElementById(id);
+      const key = JSON.stringify(choices);
+      if (field.dataset.options!==key) {
+        field.replaceChildren(new Option(title,'all'),...choices.map(x=>new Option(label(x),x)));
+        field.dataset.options=key;
+      }
+      field.value=choices.includes(current)?current:'all';
+    }
+    logOptions('log-account','全部账号',[...new Set(logs.map(e=>e.account))],state.logAccount,x=>x);
+    logOptions('log-task','全部任务',[...new Set(logs.map(e=>e.task).filter(Boolean))],state.logTask,D.taskLabel);
+    refreshLogList(logs);
+    if (state.autoScroll && parent!==main) logStream.parentElement.scrollTop=logStream.parentElement.scrollHeight;
   }
 
-  function filteredLogs() {
+  function filteredLogs(logs = allLogs()) {
     const query = state.logSearch.trim().toLowerCase();
-    return allLogs().filter((entry) => {
-      if(state.logLevel==='all' && entry.level==='debug')return false;
+    return logs.filter((entry) => {
+      if (state.logLevel === 'all' ? entry.level === 'debug' : entry.level !== state.logLevel) return false;
       if(state.logTask!=='all' && entry.task!==state.logTask)return false;
-      if (state.logLevel !== 'all' && entry.level !== state.logLevel) return false;
       if (state.logAccount !== 'all' && entry.account !== state.logAccount) return false;
       if (query && !`${entry.account} ${entry.event} ${entry.message} ${entry.suggestion||''} ${entry.task_label||''}`.toLowerCase().includes(query)) return false;
       return true;
     });
   }
 
-  function renderLogRows() {
-    const logs = filteredLogs();
-    if (!logs.length) return `<div class="log-empty">${state.snapshot ? '没有符合当前条件的日志。' : '尚未开始本轮，暂无运行日志。'}<br><button class="text-button" data-action="clear-log-filters">清除筛选</button></div>`;
-    const levels = { info: '信息', success: '已确认', warning: '注意', error: '异常', debug:'诊断' };
-    return logs.map((entry) => `<div class="log-row"><time class="log-time">${esc(entry.time)}</time><span class="log-level ${entry.level}">${levels[entry.level] || '信息'}</span><span class="log-account">${esc(entry.account)}</span><div class="log-message"><p>${esc(entry.message)}${entry.repeat>1?` <small>（累计 ${entry.repeat} 次，首次 ${esc(entry.first_time||entry.time)}）</small>`:''}</p>${entry.suggestion?`<p class="log-suggestion">${esc(entry.suggestion)}</p>`:''}${entry.diagnostic?`<details class="log-diagnostic"><summary>原始诊断</summary><pre>${esc(entry.event)}\n${esc(entry.diagnostic)}</pre></details>`:''}</div></div>`).join('');
+  // Both views share one stream. Retain the unchanged subsequence after
+  // independent queue evictions, then append only the missing suffix.
+  let shownRows = [];
+  function refreshLogList(logs = allLogs()) {
+    if (!logStream.isConnected) return;
+    const visible = filteredLogs(logs);
+    const rows = visible.length ? visible.map(entry=>`<div class="log-row"><time class="log-time">${esc(entry.time)}</time><span class="log-level ${esc(entry.level)}">${esc(logLevels[entry.level] || '信息')}</span><span class="log-account">${esc(entry.account)}</span><div class="log-message"><p>${esc(entry.message)}${entry.repeat>1?` <small>（累计 ${entry.repeat} 次，首次 ${esc(entry.first_time||entry.time)}）</small>`:''}</p>${entry.suggestion?`<p class="log-suggestion">${esc(entry.suggestion)}</p>`:''}${entry.diagnostic?`<details class="log-diagnostic"><summary>原始诊断</summary><pre>${esc(entry.event)}\n${esc(entry.diagnostic)}</pre></details>`:''}</div></div>`) : [`<div class="log-empty">${state.snapshot ? '没有符合当前条件的日志。' : '尚未开始本轮，暂无运行日志。'}<br><button class="text-button" data-action="clear-log-filters">清除筛选</button></div>`];
+    let index=0, node=logStream.firstElementChild;
+    for (const row of shownRows) {
+      const next=node.nextElementSibling;
+      if (rows[index]===row) index++;
+      else node.remove();
+      node=next;
+    }
+    if (index<rows.length) logStream.insertAdjacentHTML('beforeend',rows.slice(index).join(''));
+    shownRows=rows;
+    const label=nativeMode?'最近日志，完整记录见日志目录':'最近运行记录';
+    document.getElementById('log-count').textContent=`${visible.length} / ${logs.length} 条 · ${label}`;
   }
 
-  function applyNativeLabels() {
-    if (!nativeMode) return;
-    const scope = main.querySelector('.summary-scope span');
-    if (scope) scope.textContent = '开始时核实当前游戏窗口与账号，只执行本轮选择。';
-    const requestButton = main.querySelector('[data-action="show-request"]');
-    if (requestButton) requestButton.innerHTML = `${icon('code')}查看任务参数`;
-    const exportButton = main.querySelector('[data-action="export-logs"]');
-    if (exportButton) exportButton.innerHTML = `${icon('download')}导出当前日志`;
-    const count = document.querySelector('#log-count');
-    if (count) count.textContent = `${filteredLogs().length} / ${allLogs().length} 条 · 最近日志，完整记录见日志目录`;
-    main.querySelectorAll('.card-header p').forEach(order => {
-      if (order.textContent.includes('SOLO_OPTIONS')) order.textContent = '按你设置的任务顺序执行。';
-    });
-    const safety = main.querySelector('.safety-note span');
-    if (safety && !safety.textContent.startsWith('配置待修正')) safety.textContent = '完成须核实任务、领奖与回村；杂货屋只购买所选月之印商品。运行中可停止本轮或按F12。';
-    const progressNote = main.querySelector('.progress-toolbar p');
-    if (progressNote) progressNote.textContent = '点击任务单元格查看次数、未决动作、回村与图片证据。';
-    const footer = document.querySelector('.sidebar-version');
-    if (footer && N.info?.version) footer.textContent = N.info.version;
-    const version = document.querySelector('.version-chip');
-    if (version && N.info?.version) version.textContent = 'V '+N.info.version;
+  function windowScope() {
+    const request = D.requestFor(state.config);
+    let slots = [];
+    if (request.mode === 'team_then_multi') slots = request.preformed_trio?.length ? request.preformed_trio : accountSlots;
+    else if (['multi', 'puzzle', 'training_record', 'anniversary'].includes(request.mode)) slots = Array.from({ length: request.account_count }, (_, i) => i + 1);
+    else if (request.mode === 'team') slots = [...new Set([request.leader, ...(request.friend_shortcut ? [] : request.members)])];
+    return { scope: slots.length ? 'tabs' : 'current', slots };
   }
 
   async function nativeCommand(method) {
     try {
       if (method === 'check_window') state.lastCheck = '';
       if (method === 'detect_leaders') state.lastLeaders = '';
-      const request = D.requestFor(state.config);
-      const slots = request.mode === 'team_then_multi' ? request.preformed_trio?.length?request.preformed_trio:[1,2,3,4,5,6]
-        : ['multi','puzzle','training_record','anniversary'].includes(request.mode) ? Array.from({length:request.account_count},(_,i)=>i+1)
-        : request.mode === 'team' ? [...new Set([request.leader,...(request.friend_shortcut?[]:request.members)])] : [];
-      const result = method === 'check_window'
-        ? await N.call(method,{scope:slots.length?'tabs':'current',slots}) : await N.call(method);
+      const result = method === 'check_window' ? await N.call(method, windowScope()) : await N.call(method);
       if (!result.ok) { toast(result.error || '当前操作未执行。', 'warning'); return; }
       if (result.path) toast('已保存：'+result.path);
       if (result.warning) toast(result.warning, 'warning');
       await N.refresh(true);
+      if (N.submitted) render();
     } catch (error) { toast(error.message || String(error), 'warning'); }
   }
 
   async function nativeStart() {
-    if (state.nativePending || state.settingsSaving || !N.ready || N.info?.busy) return;
+    if (nativeActive() || state.settingsSaving || !N.ready) return;
+    const connection = N.connection;
     const token=++state.nativeStartToken;
     state.nativePending = true;
     render();
     try {
       await loadTaskOrder();
       await flushTaskOrder();
-      if(token!==state.nativeStartToken)return;
+      if (token !== state.nativeStartToken || connection !== N.connection || !N.ready || N.info?.busy) return;
       const result = await N.call('start',D.requestFor(state.config));
       if(token!==state.nativeStartToken){if(result.ok)await N.call('stop');return;}
       if (!result.ok) { toast(result.error || '本轮尚未开始。', 'warning'); return; }
-      state.config.newBondRound = false;
-      state.page = 'progress';
-      state.accountFilter = 'all';
+      showNewRun();
       state.logClearedId = 0;
       main.scrollTop = 0;
     } catch (error) { toast(error.message || String(error), 'warning'); }
@@ -835,7 +977,7 @@
     }
   }
 
-  function configFromRequest(request, displayOrder=false) {
+  function configFromRequest(request) {
     const config = {...D.freshConfig(),...D.clone(state.config)};
     const mode = request.mode;
     config.section = mode === 'anniversary' ? 'anniversary' : ['solo','multi'].includes(mode) ? 'daily' : ['team','team_then_multi'].includes(mode) ? 'team' : 'independent';
@@ -850,9 +992,7 @@
       escort_remaining:'escortRemaining',escort_prior_settled:'escortPriorSettled',training_arena_stop_policy:'trainingArenaStopPolicy',arena_second_skill:'arenaSecondSkill',grocery_items:'groceryItems'};
     for (const [source,target] of Object.entries(pairs)) if (request[source] !== undefined) config[target] = request[source];
     if(mode==='solo' && config.dailyMode!=='training_record' && Array.isArray(request.tasks)){
-      config.currentTeamTasks=request.tasks.filter(code=>D.CURRENT_TEAM_TASKS.some(task=>task.code===code));
-      config.tasks=request.tasks.filter(code=>D.SOLO_TASKS.some(task=>task.code===code));
-      if(displayOrder)config.currentTaskOrder=[...request.tasks,...D.CURRENT_TASKS.map(task=>task.code).filter(code=>!request.tasks.includes(code))];
+      Object.assign(config, currentTasks(request.tasks));
     }
     if(config.dailyMode==='training_record'){config.tasks=[...state.config.tasks];config.currentTeamTasks=[...state.config.currentTeamTasks];}
     if(!config.preformedTrio?.length)config.preformedTrio=state.config.preformedTrio?.length?state.config.preformedTrio:[1,2,3];
@@ -863,33 +1003,28 @@
     else config.teamTasks = request.team_tasks || config.teamTasks;
     config.newBondRound = false; // The explicit new-round request is consumed once.
     config.escortPriorSettled = false; // A later partial request needs a fresh confirmation.
-    config.taskOrder = state.config.taskOrder || D.defaultOrders();
-    config.taskOrder = D.clone(config.taskOrder);
-    const alignOrder = (group, selected) => {
-      if (Array.isArray(selected)) config.taskOrder[group] = [...selected,...config.taskOrder[group].filter(code=>!selected.includes(code))];
-    };
-    if(displayOrder){
-      alignOrder('solo',request.tasks?.filter(code=>D.SOLO_TASKS.some(task=>task.code===code)));
-      alignOrder(mode === 'team_then_multi' ? 'pipeline' : 'team',request.team_tasks);
-    }
+    config.taskOrder ||= D.defaultOrders();
     return config;
   }
 
   if (nativeMode) {
+    const note = document.querySelector('.demo-notice-text');
+    const card = document.querySelector('.connection-card');
+    const footer = document.querySelector('.sidebar-version');
+    const version = document.querySelector('.version-chip');
     window.addEventListener('hyol-native-state', ({detail:info}) => {
+      if (footer && info.version) footer.textContent = info.version;
+      if (version && info.version) version.textContent = 'V '+info.version;
       loadTaskOrder();
       if (info.snapshot?.runId && state.nativeRunId !== info.snapshot.runId) {
         state.nativeRunId = info.snapshot.runId;
         if (info.request) state.config = configFromRequest(info.request);
         state.logClearedId = 0;
       }
-      const snapshot = info.snapshot ? {...info.snapshot,plan:D.planFor(info.request ? configFromRequest(info.request,true) : state.config)} : null;
-      if (snapshot) snapshot.logs = snapshot.logs.filter(row => row.id > state.logClearedId);
-      state.snapshot = snapshot;
-      state.scenario = snapshot ? 'native' : 'idle';
-      const note = document.querySelector('.demo-notice-text');
+      state.snapshot = info.snapshot && { ...info.snapshot, logs: nativeLogs(info.snapshot.logs || []) };
+      state.scenario = state.snapshot ? 'native' : 'idle';
       if (note) note.textContent = info.detail || '本地运行层已连接；点击开始后执行所选任务';
-      const connection = document.querySelector('.connection-card div span');
+      const connection = card?.querySelector('div span');
       if (connection) connection.textContent = info.busy ? '本轮正在处理' : '运行层已连接';
       render();
       if(info.log_warning && info.log_warning!==state.logArchiveWarning){state.logArchiveWarning=info.log_warning;toast(info.log_warning,'warning');}
@@ -902,7 +1037,7 @@
         state.lastCheck = check;
         const got = info.last_check;
         const accounts = (got.accounts || []).map(row => `<div class="task-order-row"><span>标签 ${esc(row.tab_index)} · ${row.leaf_verified === true ? '已回木叶村' : row.status === 'offline' ? '掉线' : '待处理'}</span><span>${esc(readable(row.reason))}</span></div>`).join('');
-        showDialog('help',`${dialogHeader(got.preparation ? '检查并回木叶村' : '只读窗口检查', '实际运行层返回的检查结果')}<div class="dialog-body"><div class="detail-grid"><div class="detail-item"><span>状态</span><strong>${esc(readable(got.status,'待核实'))}</strong></div><div class="detail-item"><span>窗口健康</span><strong>${got.healthy === true ? '是' : '尚未确认'}</strong></div><div class="detail-item"><span>木叶村确认</span><strong>${got.main_ready === true ? '已确认' : '尚未确认'}</strong></div><div class="detail-item"><span>${got.preparation ? '导航点击数' : '内容点击数'}</span><strong>${esc(got.navigation_clicks ?? got.content_clicks ?? '未知')}</strong></div></div>${accounts}<div class="reason-box" style="margin-top:16px">${esc(readable(got.reason || info.detail))}</div></div>`);
+        showDialog('help', got.preparation ? '检查并回木叶村' : '只读窗口检查', '实际运行层返回的检查结果', `<div class="detail-grid">${detailItem('状态', readable(got.status, '待核实'))}${detailItem('窗口健康', got.healthy === true ? '是' : '尚未确认')}${detailItem('木叶村确认', got.main_ready === true ? '已确认' : '尚未确认')}${detailItem(got.preparation ? '导航点击数' : '内容点击数', got.navigation_clicks ?? got.content_clicks ?? '未知')}</div>${accounts}<div class="reason-box" style="margin-top:16px">${esc(readable(got.reason || info.detail))}</div>`);
       }
       const leaders = JSON.stringify(info.leaders);
       if (info.leaders && leaders !== state.lastLeaders) {
@@ -914,31 +1049,24 @@
         toast(state.detectedLeaders,slots.length ? 'info' : 'warning');
       }
     });
-    window.addEventListener('hyol-native-error',({detail}) => {
-      const note = document.querySelector('.demo-notice-text');
-      if (note) note.textContent = '界面连接暂未恢复，请稍后重试；当前任务状态保留。';
+    window.addEventListener('hyol-native-error', () => {
+      if (note) note.textContent = '连接中断。若任务仍在执行请按 F12，关闭或刷新网页后请重新启动客户端。';
+      render();
     });
   }
 
-  function refreshLogList() {
-    const stream = document.querySelector('.log-stream');
-    if (stream) stream.innerHTML = renderLogRows();
-    const count = document.getElementById('log-count');
-    if (count) count.textContent = `${filteredLogs().length} / ${allLogs().length} 条 · 最近运行记录`;
-  }
-
-  function showDialog(kind, content) {
+  function showDialog(kind, title, subtitle, content) {
     dialog.dataset.kind = kind;
-    dialogContent.innerHTML = content;
-    if (!dialog.open) dialog.showModal();
+    dialogContent.innerHTML = `<div class="dialog-header"><div><h2 id="dialog-title">${esc(title)}</h2><p>${esc(subtitle)}</p></div><button class="dialog-close" data-action="close-dialog" aria-label="关闭">${icon('close')}</button></div><div class="dialog-body">${content}</div>`;
+    if (!dialog.open) dialog.showModal ? dialog.showModal() : dialog.setAttribute('open','');
   }
   function closeDialog() {
-    if (dialog.open) dialog.close();
+    if (dialog.close) { if (dialog.open) dialog.close(); } else dialog.removeAttribute('open');
     state.detailSelection = null;
     if (nativeMode) dialogContent.replaceChildren();
   }
-  function dialogHeader(title, subtitle) {
-    return `<div class="dialog-header"><div><h2 id="dialog-title">${esc(title)}</h2><p>${esc(subtitle)}</p></div><button class="dialog-close" data-action="close-dialog" aria-label="关闭">${icon('close')}</button></div>`;
+  function detailItem(label, value) {
+    return `<div class="detail-item"><span>${esc(label)}</span><strong>${esc(value)}</strong></div>`;
   }
 
   function activityDetails(code, rec) {
@@ -946,8 +1074,8 @@
     if(code==='arena_3v3' && rec.arena3v3){
       const item=rec.arena3v3;
       const label={claimed:'已领取',available:'可领取',locked:'目标未达成',unknown:'待核实',pending:'领取待核实'};
-      const rows=Object.entries(item.rewards||{}).map(([key,row])=>`<div class="detail-item"><span>${esc(row.label||key)}</span><strong>${row.current==null?'计数待核实':`${row.current} / ${row.target}`} · ${label[row.state]||'待核实'}</strong></div>`).join('');
-      const boxes=Object.entries(item.chests||{}).map(([tier,row])=>`<div class="detail-item"><span>完成 ${esc(tier)} 项宝箱</span><strong>${label[row.state]||'待核实'}</strong></div>`).join('');
+      const rows = Object.entries(item.rewards || {}).map(([key, row]) => detailItem(row.label || key, `${row.current == null ? '计数待核实' : `${row.current} / ${row.target}`} · ${label[row.state] || '待核实'}`)).join('');
+      const boxes = Object.entries(item.chests || {}).map(([tier, row]) => detailItem(`完成 ${tier} 项宝箱`, label[row.state] || '待核实')).join('');
       return `<div class="dialog-section"><h3>竞技场3v3 · 本号任务与宝箱</h3><p>本轮领取 ${esc(item.script_claims||0)} 份；退出、无队和回村分别核实。</p><div class="detail-grid">${rows}${boxes}</div>${proofs}</div>`;
     }
     if (code === 'anniversary' && rec.anniversary) {
@@ -958,7 +1086,7 @@
     if (['puzzle', 'weekend'].includes(code) && rec.puzzle?.difficulties) {
       const rows = [['easy', '简单'], ['normal', '普通'], ['hard', '困难']].map(([key, label]) => {
         const row = rec.puzzle.difficulties[key] || {};
-        return `<div class="detail-item"><span>${label}</span><strong>${row.claimed === true ? '已领取' : row.solved === true ? '已通关，领奖待核实' : '尚未核实'}${row.phase ? ` · ${esc(readable(row.phase))}` : ''}</strong></div>`;
+        return detailItem(label, `${row.claimed === true ? '已领取' : row.solved === true ? '已通关，领奖待核实' : '尚未核实'}${row.phase ? ` · ${readable(row.phase)}` : ''}`);
       }).join('');
       return `<div class="dialog-section"><h3>拼图三难度 · 活动日 ${esc(rec.puzzle.game_day || '待核实')}</h3><div class="detail-grid">${rows}</div>${proofs}</div>`;
     }
@@ -983,51 +1111,74 @@
       preexisting_reward_rounds: '进入时已领取轮数', observed_complete_rounds: '观察到的满分轮数',
       bond_goal_label: '羁绊结束条件', bond_current_score: '最近确认积分', bond_current_kills: '最近确认击杀数',
     };
-    const details = Object.entries(labels).filter(([key]) => rec[key] !== undefined).map(([key, label]) => `<div class="detail-item"><span>${label}</span><strong>${esc(key==='phase'?(rec.phase_label||readable(rec[key])):rec[key])}</strong></div>`).join('');
-    const events = (state.snapshot.logs || []).filter((entry) => (entry.account === account.label || (account.label === '当前窗口' && entry.account === '系统')) && entry.task===code && entry.level!=='debug').slice(-4).reverse();
+    const details = Object.entries(labels).filter(([key]) => rec[key] !== undefined).map(([key, label]) => detailItem(label, key === 'phase' ? rec.phase_label || readable(rec[key]) : rec[key])).join('');
+    const events = allLogs().filter((entry) => (entry.account === account.label || (account.label === '当前窗口' && entry.account === '系统')) && entry.task===code && entry.level!=='debug').slice(-4).reverse();
     const evidence = rec.evidence_paths || [];
-    showDialog('detail', `${dialogHeader(`${account.label} · ${D.taskLabel(code)}`, `${account.identity}${nativeMode ? ' · 本轮核实记录' : ' · 界面演示数据'}`)}<div class="dialog-body"><div class="dialog-section"><div style="margin-bottom:13px">${statusBadge(rec.status, state.snapshot.status === 'not_open' && rec.status === 'skipped' ? '活动未开放' : '')}</div><div class="detail-grid"><div class="detail-item"><span>${rec.completion_scope==='current_account'?'本账号任务完成确认':'任务完成确认'}</span><strong>${rec.task_completed === true ? (rec.preexisting_complete?'既有完成，本次未重复执行':'是') : rec.outcome==='quota_exhausted'?'战令目标已达成，奖励条件不足':'否 / 尚未核实'}</strong></div><div class="detail-item"><span>${['bond','arena_3v3'].includes(code) && rec.ready_returned !== undefined ? '准备页确认' : '回村确认'}</span><strong>${code === 'managed' ? '不适用' : (['bond','arena_3v3'].includes(code) && rec.ready_returned !== undefined ? rec.ready_returned : rec.home_returned) === true ? '是' : '否 / 尚未核实'}</strong></div>${details}</div></div>
+    const ready = keepsTeam(code) && rec.ready_returned !== undefined;
+    const returned = ready ? rec.ready_returned : rec.home_returned;
+    showDialog('detail', `${account.label} · ${D.taskLabel(code)}`, `${account.identity}${nativeMode ? ' · 本轮核实记录' : ' · 界面演示数据'}`, `<div class="dialog-section"><div style="margin-bottom:13px">${statusBadge(rec.status, state.snapshot.status === 'not_open' && rec.status === 'skipped' ? '活动未开放' : '')}</div><div class="detail-grid">${detailItem(rec.completion_scope === 'current_account' ? '本账号任务完成确认' : '任务完成确认', rec.task_completed === true ? (rec.preexisting_complete ? '既有完成，本次未重复执行' : '是') : rec.outcome === 'quota_exhausted' ? '战令目标已达成，奖励条件不足' : '否 / 尚未核实')}${detailItem(ready ? '准备页确认' : '回村确认', code === 'managed' ? '不适用' : returned === true ? '是' : '否 / 尚未核实')}${details}</div></div>
       ${rec.daily_observation?`<div class="dialog-section"><h3>日常检查</h3><p>${esc(rec.daily_observation.label)}</p><small>${esc(rec.daily_observation.observed_at||'')}</small><p>日常状态与本轮所选结束条件分别核验。</p></div>`:''}
       ${activityDetails(code, rec)}
       ${rec.last_error ? `<div class="dialog-section"><h3>待处理原因</h3><div class="reason-box">${esc(readable(rec.last_error))}${rec.error_suggestion?`<p>${esc(rec.error_suggestion)}</p>`:''}</div>${rec.error_diagnostic?`<details><summary>原始诊断</summary><pre>${esc(rec.error_diagnostic)}</pre></details>`:''}</div>` : ''}
       ${rec.pending_actions?.length ? `<div class="dialog-section"><h3>未决动作 · 禁止盲目重复</h3><p class="reason-box">${rec.pending_actions.length} 项原操作等待核实，未重复发送。</p><details><summary>原动作诊断</summary><div class="reason-box mono">${rec.pending_actions.map(esc).join('<br>')}</div></details></div>` : ''}
-      <div class="dialog-section"><h3>已核实记录</h3><div class="detail-grid"><div class="detail-item"><span>结果记录</span><strong>${rec.verified_results?.length || 0} 条</strong></div><div class="detail-item"><span>领奖记录</span><strong>${rec.verified_claims?.length || 0} 条</strong></div></div></div>
+      <div class="dialog-section"><h3>已核实记录</h3><div class="detail-grid">${detailItem('结果记录', `${rec.verified_results?.length || 0} 条`)}${detailItem('领奖记录', `${rec.verified_claims?.length || 0} 条`)}</div></div>
       <div class="dialog-section"><h3>最近明细</h3>${events.length ? `<div class="event-timeline">${events.map((entry) => `<div class="event-item"><time>${esc(entry.time)}</time>${esc(entry.message)}</div>`).join('')}</div>` : '<p class="muted small">该环节尚无事件明细，保持未执行状态。</p>'}</div>
-      <div class="dialog-section"><h3>本地证据</h3>${evidence.length ? `${nativeMode ? `<p class="muted small">本轮已保存 ${evidence.length} 张图片证据。</p>` : '<img class="evidence-thumb" src="assets/demo-evidence.svg" alt="界面演示证据示意图，非真实游戏截图">'}<div class="dialog-actions"><button class="button button-secondary button-small" data-action="open-evidence">${icon('eye')}${nativeMode ? '查看图片证据' : '查看演示证据'}</button></div>` : '<p class="muted small">该环节尚无可打开的截图；原状态保留，不会伪造完成凭证。</p>'}</div></div>`);
+      <div class="dialog-section"><h3>本地证据</h3>${evidence.length ? `${nativeMode ? `<p class="muted small">本轮已保存 ${evidence.length} 张图片证据。</p>` : '<img class="evidence-thumb" src="assets/demo-evidence.svg" alt="界面演示证据示意图，非真实游戏截图">'}<div class="dialog-actions"><button class="button button-secondary button-small" data-action="open-evidence">${icon('eye')}${nativeMode ? '查看图片证据' : '查看演示证据'}</button></div>` : '<p class="muted small">该环节尚无可打开的截图；原状态保留，不会伪造完成凭证。</p>'}</div>`);
   }
 
   async function showEvidence(index) {
     const selection = state.detailSelection;
     const account = state.snapshot?.accounts.find((item) => item.slot === Number(selection?.slot));
     const rec = account?.tasks[selection?.code];
-    const path = (Number.isInteger(index) ? rec?.evidence_paths?.[index] : rec?.evidence_paths?.at(-1)) || 'demo://evidence/unavailable.svg';
+    const path = (Number.isInteger(index) ? rec?.evidence_paths?.[index] : rec?.evidence_paths?.slice(-1)[0]) || 'demo://evidence/unavailable.svg';
     if (nativeMode) {
       try {
         const result = await N.call('read_evidence', path);
         if (!result.ok) { toast(result.error, 'warning'); return; }
-        showDialog('evidence', `${dialogHeader('本轮图片证据', '按运行层已记录路径只读查看')}<div class="dialog-body"><img class="evidence-thumb" src="${esc(result.data_url)}" alt="本轮运行已保存的图片证据"><div class="detail-item"><span>本地图片路径</span><strong class="mono">${esc(result.path)}</strong></div><div class="dialog-actions"><button class="button button-secondary" data-action="back-to-detail">返回任务明细</button><button class="button button-primary" data-action="close-dialog">关闭</button></div></div>`);
+        showDialog('evidence', '本轮图片证据', '按运行层已记录路径只读查看', `<img class="evidence-thumb" src="${esc(result.data_url)}" alt="本轮运行已保存的图片证据"><div class="detail-item"><span>本地图片路径</span><strong class="mono">${esc(result.path)}</strong></div><div class="dialog-actions"><button class="button button-secondary" data-action="back-to-detail">返回任务明细</button><button class="button button-primary" data-action="close-dialog">关闭</button></div>`);
       } catch (error) { toast(error.message, 'warning'); }
       return;
     }
-    showDialog('evidence', `${dialogHeader('演示证据查看器', '仅验证查看交互，不是任务完成凭证')}<div class="dialog-body"><img class="evidence-thumb" src="assets/demo-evidence.svg" alt="明确标注为界面演示证据的示意图"><div class="reason-box" style="margin-top:14px"><strong>界面演示数据</strong><br>此图是设计用矢量示意，不是游戏截图，不代表账号核验、任务完成、领奖或回村。正式版应通过现有证据路径只读打开 PNG / JPG。</div><div class="detail-item" style="margin-top:14px"><span>演示证据标识</span><strong class="mono">${esc(path)}</strong></div><div class="dialog-actions">${selection ? '<button class="button button-secondary" data-action="back-to-detail">返回任务明细</button>' : ''}<button class="button button-primary" data-action="close-dialog">关闭</button></div></div>`);
+    showDialog('evidence', '演示证据查看器', '仅验证查看交互，不是任务完成凭证', `<img class="evidence-thumb" src="assets/demo-evidence.svg" alt="明确标注为界面演示证据的示意图"><div class="reason-box" style="margin-top:14px"><strong>界面演示数据</strong><br>此图是设计用矢量示意，不是游戏截图，不代表账号核验、任务完成、领奖或回村。正式版应通过现有证据路径只读打开 PNG / JPG。</div><div class="detail-item" style="margin-top:14px"><span>演示证据标识</span><strong class="mono">${esc(path)}</strong></div><div class="dialog-actions">${selection ? '<button class="button button-secondary" data-action="back-to-detail">返回任务明细</button>' : ''}<button class="button button-primary" data-action="close-dialog">关闭</button></div>`);
   }
 
   function showHelp() {
-    if (nativeMode) {
-      showDialog('help', `${dialogHeader('使用说明', '本地桌面客户端')}<div class="dialog-body"><div class="help-lead">先在任务计划中选择账号范围、任务和参数，再点击开始。本轮进度与日志由现有任务运行层更新；完成必须有任务、领奖和回村核实。</div><div class="dialog-section"><h3>运行与停止</h3><p>点击开始会操作真实游戏。请先打开游戏并准备好需要的标签；运行中可点击停止或按F12。收到停止后等待本轮结束，再关闭窗口。</p></div><div class="dialog-section"><h3>状态与证据</h3><p>单个账号掉线不代表其他账号停止。待核实、未开放和跳过均不等于完成。进度读取失败会保留上次有效快照；图片只按本轮已记录路径查看。</p></div><div class="dialog-section"><h3>日志与配置</h3><p>业务日志和诊断各保留最近1000条，完整记录保留在日志目录。导出保存当前筛选的日志副本；清空显示不会删除磁盘记录。杂货屋仅购买手动勾选的月之印商品。完整中文记录自动保存在桌面“火影OL日志”。<button class="button button-secondary" data-action="onboarding">重新查看新人引导</button></p></div></div>`);
-      return;
-    }
-    showDialog('help', `${dialogHeader('使用说明与安全边界', '新界面原型 · 仅界面演示数据')}<div class="dialog-body"><div class="help-lead">主流程是“任务计划 → 执行清单 → 本轮进度”。所有演示按钮只改变浏览器内的模拟状态，不导入原运行层，也不读取游戏、INI、个人日志或断点。</div><div class="help-list"><div class="help-item"><span>1</span><div><strong>先确认范围，再开始</strong><p>当前账号或最多六个标签、两种组队流程、四种独立任务都在任务计划中。右侧清单按真实顺序列出任务与关键参数。</p></div></div><div class="help-item"><span>2</span><div><strong>开始 / 停止只控制演示</strong><p>开始会创建新演示运行并推进模拟状态；停止会先显示“停止中”，再转为“已停止”。浏览器中可按 F12 尝试同样的演示停止，正式全局 F12 仍须由原运行层实现。</p></div></div><div class="help-item"><span>3</span><div><strong>状态必须带原因与证据</strong><p>点击任务单元格可查看完成、回村、未决动作和证据。掉线、待核实、活动未开放与刷新失败均不等于完成；刷新失败保留上次有效快照。</p></div></div><div class="help-item"><span>4</span><div><strong>日志工具</strong><p>支持全文搜索、级别与账号筛选、自动滚动和导出演示文本。“清空显示”不删除磁盘日志；演示模式不会打开个人日志目录。</p></div></div></div><div class="dialog-section" style="margin-top:18px"><h3>保持不变的现有边界</h3><ul class="boundary-list"><li>账号身份、任务完成、领奖与回村仍须真实核实。</li><li>F12 紧急停止、购买禁用、识别阈值、INI 与断点格式不在 UI 重写。</li><li>当前产品只展示本轮进度，不提供旧任务恢复、批次切换或历史累计。</li><li>原型未连接真实 RuntimeController，未进行实机验收。</li></ul></div></div>`);
+    const lead = nativeMode
+      ? '任务在这台 Windows 电脑上执行。先登录游戏微端，把需要的账号放在同一个窗口里，按从左到右的顺序核对标签。'
+      : '这份计划保存在当前浏览器中。可以离线修改、导出和预演，不会读取游戏、账号、日志或运行记录。';
+    const action = nativeMode
+      ? '保持游戏窗口可见。核对账号和任务后点击“开始本轮”。按 F12 或点击“停止本轮”，等任务结束后再关页面。刷新页面会断开连接，请重新打开客户端。'
+      : '点击“开始演示”可以预览流程。进度、日志和图片都是示例数据。要执行任务，请在运行游戏微端的 Windows 电脑上打开客户端。';
+    showDialog('help', '使用说明', nativeMode ? '本机运行' : '离线任务计划', `
+      <div class="help-lead">${lead}</div>
+      <div class="help-list">
+        <div class="help-item"><span>1</span><div><strong>选择范围和顺序</strong><p>选择当前账号或多个标签。勾选任务，用上下箭头或拖动手柄调整顺序。点击“设置”核对参数。</p></div></div>
+        <div class="help-item"><span>2</span><div><strong>换电脑使用</strong><p>点击“导出计划”，把 JSON 文件复制到另一台电脑，在“任务计划”中点击“导入计划”。导入后先核对，再保存设置。导入不会自动开始。</p></div></div>
+        <div class="help-item"><span>3</span><div><strong>核对并开始</strong><p>${action}</p></div></div>
+      </div>
+      ${nativeMode ? '<div class="dialog-section"><h3>进度与日志</h3><p>掉线、跳过和待核实的任务都不算完成。查看任务详情可核对本轮证据。清空显示不会删除磁盘日志。</p><button class="button button-secondary" data-action="onboarding">重新查看新人引导</button></div>' : ''}
+      <div class="dialog-section"><h3>计划包含哪些数据</h3><p>只携带任务、顺序、标签编号和参数。不会携带登录信息、截图、断点或一次性确认。购买功能保持关闭。</p></div>`);
   }
 
   function showWindowCheck() {
     if (nativeMode) { nativeCommand('check_window'); return; }
-    showDialog('help', `${dialogHeader('检查并回木叶村 · 演示结果', '没有读取或点击任何真实窗口')}<div class="dialog-body"><div class="help-lead">正式检查会按所选范围关闭已核实普通面板并回村，逐号显示实际导航次数。此处为界面演示。</div><div class="dialog-actions"><button class="button button-primary" data-action="close-dialog">知道了</button></div></div>`);
+    showDialog('help', '检查并回木叶村 · 演示结果', '没有读取或点击任何真实窗口', `<div class="help-lead">正式检查会按所选范围关闭已核实普通面板并回村，逐号显示实际导航次数。此处为界面演示。</div><div class="dialog-actions"><button class="button button-primary" data-action="close-dialog">知道了</button></div>`);
   }
 
   function showRequest() {
+    previewing=false;
     const request = D.requestFor(state.config);
-    showDialog('help', `${dialogHeader(nativeMode ? '本轮任务参数' : '演示 RunRequest', nativeMode ? '开始时由现有运行层再次校验' : '只生成预览，不提交给 RuntimeController')}<div class="dialog-body"><pre class="request-preview">${esc(JSON.stringify(request, null, 2))}</pre><div class="dialog-actions"><button class="button button-primary" data-action="close-dialog">关闭</button></div></div>`);
+    showDialog('help', nativeMode ? '本轮任务参数' : '演示 RunRequest', nativeMode ? '开始时由现有运行层再次校验' : '只生成预览，不提交给 RuntimeController', `<pre class="request-preview">${esc(JSON.stringify(request, null, 2))}</pre><div class="dialog-actions"><button class="button button-primary" data-action="close-dialog">关闭</button></div>`);
+  }
+
+  function showNewRun() {
+    state.config.newBondRound = false;
+    state.page = 'progress';
+    state.accountFilter = 'all';
+  }
+
+  function demoLog(level, event, message, account = '系统') {
+    state.snapshot.logs.push({ time: clockText(), level, account, event, message });
   }
 
   function startDemo() {
@@ -1042,24 +1193,16 @@
     }
     if (nativeMode) { nativeStart(); return; }
     clearTimers();
-    state.snapshot = D.makeSnapshot(state.config, 'fresh');
-    state.snapshot.runId = `DEMO-${Date.now().toString().slice(-8)}`;
-    state.snapshot.startedAt = nowText();
-    state.snapshot.updatedAt = state.snapshot.startedAt;
-    state.snapshot.status = 'running';
-    state.snapshot.logs = [
-      { time: clockText(), level: 'info', account: '系统', event: 'unified_run_started', message: `已创建演示运行 ${state.snapshot.runId}；${state.snapshot.plan.title}。` },
-      { time: clockText(), level: 'success', account: '系统', event: 'unified_window_check', message: '演示只读预检通过；未检查或点击真实游戏窗口。' },
-    ];
-    const current = findCurrent('running');
-    if (current) {
-      state.snapshot.logs.push({ time: clockText(), level: 'info', account: current.account.label, event: 'multi_solo_task_started', message: `${D.taskLabel(current.code)}开始（演示推进，不代表真实调度时序）。` });
-    }
-    state.scenario = 'running';
-    state.userRun = true;
-    state.config.newBondRound = false;
-    state.page = 'progress';
-    state.accountFilter = 'all';
+    const snapshot = state.snapshot = D.makeSnapshot(state.config, 'fresh');
+    snapshot.runId = `DEMO-${Date.now().toString().slice(-8)}`;
+    snapshot.startedAt = snapshot.updatedAt = nowText();
+    snapshot.logs = [];
+    demoLog('info', 'unified_run_started', `已创建演示运行 ${snapshot.runId}；${snapshot.plan.title}。`);
+    demoLog('success', 'unified_window_check', '演示只读预检通过；未检查或点击真实游戏窗口。');
+    const current = summarize().first.running;
+    if (current) demoLog('info', 'multi_solo_task_started', `${D.taskLabel(current.code)}开始（演示推进，不代表真实调度时序）。`, current.account.label);
+    state.scenario = snapshot.status;
+    showNewRun();
     render();
     toast('已创建新的演示运行；没有调用真实任务执行器。');
     state.autoTimer = setInterval(advanceDemo, 2400);
@@ -1068,29 +1211,19 @@
   function advanceDemo() {
     if (nativeMode) return;
     const snapshot = state.snapshot;
-    if (!snapshot || snapshot.status !== 'running') {
-      clearInterval(state.autoTimer);
-      return;
-    }
-    const current = findCurrent('running');
+    if (snapshot?.status !== 'running') return clearInterval(state.autoTimer);
+    const { running: current, new: next } = summarize().first;
     if (current) {
       current.account.tasks[current.code] = D.record('done', current.code);
-      snapshot.logs.push({ time: clockText(), level: 'success', account: current.account.label, event: current.code === 'managed' ? 'multi_solo_managed_complete' : 'multi_solo_task_complete', message: `${D.taskLabel(current.code)}任务、结果与所需收尾已确认（界面演示数据）。` });
-    }
-    let next = null;
-    for (const account of snapshot.accounts) {
-      const code = snapshot.taskCodes.find((item) => account.tasks[item].status === 'new');
-      if (code) { next = { account, code }; break; }
+      demoLog('success', current.code === 'managed' ? 'multi_solo_managed_complete' : 'multi_solo_task_complete', `${D.taskLabel(current.code)}任务、结果与所需收尾已确认（界面演示数据）。`, current.account.label);
     }
     if (next) {
       next.account.tasks[next.code] = D.record('running', next.code);
-      snapshot.logs.push({ time: clockText(), level: 'info', account: next.account.label, event: 'multi_solo_task_started', message: `${D.taskLabel(next.code)}开始（演示）。` });
+      demoLog('info', 'multi_solo_task_started', `${D.taskLabel(next.code)}开始（演示）。`, next.account.label);
     } else {
-      snapshot.status = 'complete';
-      state.scenario = 'complete';
-      clearInterval(state.autoTimer);
-      state.autoTimer = null;
-      snapshot.logs.push({ time: clockText(), level: 'success', account: '系统', event: 'unified_finished', message: `本轮演示已结束；所选任务与最后收尾均显示为已确认。` });
+      snapshot.status = state.scenario = 'complete';
+      clearTimers();
+      demoLog('success', 'unified_finished', '本轮演示已结束；所选任务与最后收尾均显示为已确认。');
       toast('演示运行已到达已完成状态。');
     }
     snapshot.updatedAt = nowText();
@@ -1099,25 +1232,22 @@
   }
 
   function stopDemo(source = 'button') {
-    if(nativeMode && state.nativePending){state.nativeStartToken++;state.nativePending=false;render();if(N.info?.busy)nativeCommand('stop');else toast('已取消开始，本轮尚未执行。');return;}
+    if(nativeMode && state.nativePending){state.nativeStartToken++;state.nativePending=false;render();if(nativeActive())nativeCommand('stop');else toast('已取消开始，本轮尚未执行。');return;}
     if (nativeMode) { nativeCommand('stop'); return; }
     if (state.snapshot?.status !== 'running') return;
-    clearInterval(state.autoTimer);
-    state.autoTimer = null;
-    state.snapshot.status = 'stopping';
-    state.scenario = 'stopping';
-    state.snapshot.logs.push({ time: clockText(), level: 'warning', account: '系统', event: 'unified_stop_requested', message: source === 'F12' ? '收到演示 F12：正在紧急结束本轮，保留断点。' : '停止已请求：正在结束本轮，保留断点。' });
+    clearTimers();
+    state.snapshot.status = state.scenario = 'stopping';
+    demoLog('warning', 'unified_stop_requested', source === 'F12' ? '收到演示 F12：正在紧急结束本轮，保留断点。' : '停止已请求：正在结束本轮，保留断点。');
     render();
     state.stopTimer = setTimeout(() => {
       if (!state.snapshot) return;
       state.snapshot.accounts.forEach((account) => state.snapshot.taskCodes.forEach((code) => {
         if (account.tasks[code].status === 'running') account.tasks[code] = D.record('pending', code, { last_error: '运行已停止，完成条件尚未核实；未重复提交原动作。' });
       }));
-      state.snapshot.status = 'stopped';
+      state.snapshot.status = state.scenario = 'stopped';
       state.snapshot.updatedAt = nowText();
-      state.scenario = 'stopped';
-      if (source === 'F12') state.snapshot.logs.push({ time: clockText(), level: 'warning', account: '系统', event: 'emergency_stop', message: 'F12 停止演示，保留断点；未操作真实游戏。' });
-      state.snapshot.logs.push({ time: clockText(), level: 'warning', account: '系统', event: 'unified_finished', message: '本轮已停止；再次开始将按当前画面和选择创建新运行。' });
+      if (source === 'F12') demoLog('warning', 'emergency_stop', 'F12 停止演示，保留断点；未操作真实游戏。');
+      demoLog('warning', 'unified_finished', '本轮已停止；再次开始将按当前画面和选择创建新运行。');
       render();
       toast('演示已停止；未核实内容保留为待处理。', 'warning');
     }, 1800);
@@ -1130,14 +1260,14 @@
     state.scenario = kind;
     state.snapshot = kind === 'idle' ? null : D.makeSnapshot(state.config, kind);
     state.page = kind === 'idle' ? 'plan' : 'progress';
-    state.userRun = false;
     state.accountFilter = 'all';
     state.logAccount = 'all';
     state.logSearch = '';
     state.logLevel = 'all';
     closeDialog();
+    if (quiet) return;
     render();
-    if (!quiet && kind !== 'idle') toast(`已载入“${scenarioSelect.querySelector(`option[value="${kind}"]`)?.textContent || kind}”演示状态。`);
+    if (kind !== 'idle') toast(`已载入“${scenarioSelect.querySelector(`option[value="${kind}"]`)?.textContent || kind}”演示状态。`);
   }
 
   async function exportNativeLogs() {
@@ -1161,53 +1291,36 @@
   }
 
   document.addEventListener('click', (event) => {
-    const pageButton = event.target.closest('[data-page]');
-    if (pageButton) {
-      state.page = pageButton.dataset.page;
+    const button = event.target.closest('[data-page],[data-section],[data-team-mode],[data-daily-mode],[data-independent],[data-action]');
+    if (!button || button.disabled) return;
+    const { page, action } = button.dataset;
+    if (page) {
+      state.page = page;
       render();
       main.scrollTop = 0;
       return;
     }
-    const sectionButton = event.target.closest('[data-section]');
-    if (sectionButton) {
-      state.config.section = sectionButton.dataset.section;
+    if (!action) {
+      const field = ['section', 'teamMode', 'dailyMode', 'independent'].find(key => button.dataset[key]);
+      if (field) state.config[field] = button.dataset[field];
       render();
       return;
     }
-    const teamMode = event.target.closest('[data-team-mode]');
-    if (teamMode) {
-      state.config.teamMode = teamMode.dataset.teamMode;
-      render();
-      return;
-    }
-    const dailyMode = event.target.closest('[data-daily-mode]');
-    if (dailyMode) {
-      state.config.dailyMode = dailyMode.dataset.dailyMode;
-      render();
-      return;
-    }
-    const independent = event.target.closest('[data-independent]');
-    if (independent) {
-      state.config.independent = independent.dataset.independent;
-      render();
-      return;
-    }
-    const button = event.target.closest('[data-action]');
-    if (!button || button.disabled) return;
-    const action = button.dataset.action;
     if(action==='select-task'){state.taskSettings=button.dataset.taskCode;state.advancedOpen=true;render();requestAnimationFrame(()=>main.querySelector('[data-advanced]')?.scrollIntoView({block:'start'}));return;}
-    if(action==='copy-logs'){navigator.clipboard.writeText(filteredLogs().map(logLine).join('\n')).then(()=>toast('日志已复制')).catch(()=>toast('复制失败，请使用导出日志','warning'));return;}
+    if(action==='copy-logs'){if(!navigator.clipboard){toast('此浏览器不支持复制，请使用导出日志','warning');return;}navigator.clipboard.writeText(filteredLogs().map(logLine).join('\n')).then(()=>toast('日志已复制')).catch(()=>toast('复制失败，请使用导出日志','warning'));return;}
     if (action === 'onboarding') {openOnboarding();return;}
     if (action === 'tour-next') {advanceTour();return;}
     if (action === 'tour-back') {state.tour.index=Math.max(0,state.tour.index-1);render();return;}
     if (action === 'help') showHelp();
     if (action === 'check-window') showWindowCheck();
+    if (action === 'import-plan') planInput.click();
+    if (action === 'export-plan') exportPlan();
     if (action === 'save-settings') saveSettings();
     if (action === 'close-dialog') closeDialog();
     if (action === 'show-request') showRequest();
     if (action === 'start') startDemo();
     if (action === 'stop') stopDemo();
-    if (action === 'reset-demo') { clearTimers(); loadScenario('idle', true); state.logSearch = ''; toast('演示已恢复默认设置。'); }
+    if (action === 'reset-demo') { loadScenario('idle'); toast('演示已恢复默认设置。'); }
     if (action === 'account-minus' || action === 'account-plus') {
       state.config.accountCount = Math.max(1, Math.min(6, Number(state.config.accountCount) + (action === 'account-plus' ? 1 : -1)));
       render();
@@ -1221,7 +1334,7 @@
     }
     if (action === 'clear-tasks' || action === 'default-tasks') {
       const group = button.dataset.taskGroup;
-      const source=catalogFor(group);
+      const source = catalogs[group];
       setSelection(group,action==='clear-tasks'?[]:source.filter(task=>task.default).map(task=>task.code));
       if (action === 'default-tasks') {
         setOrder(group,group==='current'?[...D.defaultOrders().solo,...D.CURRENT_TEAM_TASKS.map(task=>task.code)]:D.defaultOrders()[group]);
@@ -1230,10 +1343,11 @@
     }
     if (action === 'task-up' || action === 'task-down') {
       const group = button.dataset.taskGroup;
-      const source=catalogFor(group);
+      const source = catalogs[group];
       state.config.taskOrder = state.config.taskOrder || D.defaultOrders();
       const order = D.orderedCatalog(state.config,group,source);
-      const selected = order.filter(code => selectionFor(group).includes(code));
+      const chosen = selectionFor(group);
+      const selected = order.filter(code => chosen.includes(code));
       if(button.dataset.taskCode==='arena_3v3')return;
       const at = selected.indexOf(button.dataset.taskCode), other = at+(action==='task-up'?-1:1);
       if (at>=0 && other>=0 && other<selected.length && selected[other]!=='arena_3v3') {
@@ -1251,7 +1365,7 @@
       toast('已填入演示队长标签；未执行真实识别。');
     }
     if (action === 'open-detail') showDetail(button.dataset.account, button.dataset.task);
-    if (action === 'open-evidence') showEvidence(button.dataset.evidenceIndex === undefined ? undefined : Number(button.dataset.evidenceIndex));
+    if (action === 'open-evidence') showEvidence(Number(button.dataset.evidenceIndex));
     if (action === 'back-to-detail' && state.detailSelection) showDetail(state.detailSelection.slot, state.detailSelection.code);
     if (action === 'refresh-progress') {
       if (nativeMode) { N.refresh(true); return; }
@@ -1260,7 +1374,7 @@
       state.snapshot.warning = '';
       state.snapshot.updatedAt = nowText();
       if (state.scenario === 'refresh_failed') state.scenario = 'running';
-      state.snapshot.logs.push({ time: clockText(), level: 'success', account: '系统', event: 'progress_refreshed', message: recovered ? '演示索引已恢复；沿用上次有效快照，未伪造新增完成项。' : '已刷新当前演示快照；没有读取个人运行资料。' });
+      demoLog('success', 'progress_refreshed', recovered ? '演示索引已恢复；沿用上次有效快照，未伪造新增完成项。' : '已刷新当前演示快照；没有读取个人运行资料。');
       render();
       toast(recovered ? '演示刷新已恢复，原核实数据保持不变。' : '已刷新本轮演示进度。');
     }
@@ -1268,7 +1382,7 @@
     if (action === 'export-logs') exportLogs();
     if (action === 'clear-logs') {
       if(nativeMode)state.logClearedId=Math.max(state.logClearedId,...allLogs().map(row=>row.id||0));
-      if(state.snapshot)state.snapshot.logs=[];
+      if (state.snapshot) state.snapshot.logs = [];
       render(); toast(nativeMode ? '已清空当前日志显示，磁盘记录保留。' : '仅清空了当前演示日志显示，未删除任何磁盘文件。');
     }
     if (action === 'clear-log-filters') { state.logSearch = ''; state.logLevel = 'all'; state.logAccount = 'all'; state.logTask='all'; render(); }
@@ -1278,63 +1392,59 @@
     }
   });
 
-  document.addEventListener('change', (event) => {
-    const target = event.target;
-    if (target === scenarioSelect) { loadScenario(target.value); return; }
-    if (target.id === 'account-filter') { state.accountFilter = target.value; render(); return; }
-    if (target.id === 'log-level') { state.logLevel = target.value; refreshLogList(); return; }
-    if(target.id==='log-task'){state.logTask=target.value;refreshLogList();return;}
-    if (target.id === 'log-account') { state.logAccount = target.value; refreshLogList(); return; }
-    if (target.id === 'auto-scroll') { state.autoScroll = target.checked; return; }
-    if(target.dataset.trioIndex!==undefined){state.config.preformedTrio[Number(target.dataset.trioIndex)]=Number(target.value);render();return;}
-    if (target.dataset.preformedMember !== undefined) {
-      const leader = Number(target.dataset.preformedMember);
-      state.config.preformedPairs = state.config.preformedPairs.filter(pair=>pair[0]!==leader);
-      if (target.value) state.config.preformedPairs.push([leader,Number(target.value)]);
-      render(); return;
+  const logFilters = { 'log-level': 'logLevel', 'log-task': 'logTask', 'log-account': 'logAccount' };
+  document.addEventListener('change', ({ target }) => {
+    const { dataset, id, checked, value } = target;
+    const config = state.config;
+    if (target === scenarioSelect) return loadScenario(value);
+    if (logFilters[id]) {
+      state[logFilters[id]] = value;
+      return refreshLogList();
     }
-    if (target.dataset.bondTeamMode !== undefined) {
-      const leader = Number(target.dataset.bondTeamMode);
-      state.config.bondTeamGoals = state.config.bondTeamGoals.filter(row => row[0] !== leader);
-      if (target.value !== 'inherit') state.config.bondTeamGoals.push([leader,target.value,({battles:5,kills:160,score:100})[target.value]]);
-      render(); return;
-    }
-    if (target.dataset.bondTeamTarget !== undefined) {
-      const row = state.config.bondTeamGoals.find(item => item[0] === Number(target.dataset.bondTeamTarget));
-      if (row) row[2] = Number(target.value);
-      render(); return;
-    }
-    if (target.dataset.pipelineLeader !== undefined) {
-      state.config.pipelineLeaders[Number(target.dataset.pipelineLeader)] = target.value ? Number(target.value) : '';
-      render();
+    if (id === 'auto-scroll') {
+      state.autoScroll = checked;
       return;
     }
-    if(target.dataset.groceryItem){
-      const code=target.dataset.groceryItem,old=state.config.groceryItems||[];
-      state.config.groceryItems=target.checked?[...new Set([...old,code])]:old.filter(x=>x!==code);
-      render();return;
-    }
-    if (target.dataset.taskCode) {
-      const group = target.dataset.taskGroup;
-      const code = target.dataset.taskCode;
-      const old=selectionFor(group),selected=old.includes(code);
-      setSelection(group,target.checked?[...old,code]:old.filter(item=>item!==code));
-      if(group==='pipeline'&&code==='arena_3v3'&&target.checked){state.config.formation='keep';if(!state.config.preformedTrio?.length)state.config.preformedTrio=[1,2,3];state.config.preformedDuos=false;state.config.preformedPairs=[];state.config.pipelineTasks=state.config.pipelineTasks.filter(t=>t!=='bond');}
-      if(group==='pipeline'&&code==='bond'&&target.checked){state.config.pipelineTasks=state.config.pipelineTasks.filter(t=>t!=='arena_3v3');}
-      if (selected === target.checked) return;
-      render();
-      return;
-    }
-    if (target.dataset.config) {
-      const key = target.dataset.config;
-      let value = target.type === 'checkbox' ? target.checked : target.value;
-      if (['accountCount', 'arenaWins', 'bondCount', 'bondKillTarget', 'bondScoreTarget', 'leader', 'escortRemaining'].includes(key)) value = Number(value);
-      state.config[key] = value;
-      if (key === 'preformedDuos' && value) state.config.pipelineAuto = false;
-      if (key === 'escortRemaining') state.config.escortPriorSettled = false;
-      if (key === 'leader') state.config.members = state.config.members.filter((slot) => slot !== value);
-      render();
-    }
+    if (id === 'account-filter') state.accountFilter = value;
+    else if (dataset.trioIndex !== undefined) config.preformedTrio[Number(dataset.trioIndex)] = Number(value);
+    else if (dataset.pipelineLeader !== undefined) config.pipelineLeaders[Number(dataset.pipelineLeader)] = value ? Number(value) : '';
+    else if (dataset.preformedMember !== undefined) {
+      const leader = Number(dataset.preformedMember);
+      config.preformedPairs = config.preformedPairs.filter(pair => pair[0] !== leader);
+      if (value) config.preformedPairs.push([leader, Number(value)]);
+    } else if (dataset.bondTeamMode !== undefined) {
+      const leader = Number(dataset.bondTeamMode);
+      config.bondTeamGoals = config.bondTeamGoals.filter(row => row[0] !== leader);
+      if (value !== 'inherit') config.bondTeamGoals.push([leader, value, { battles: 5, kills: 160, score: 100 }[value]]);
+    } else if (dataset.bondTeamTarget !== undefined) {
+      const row = config.bondTeamGoals.find(item => item[0] === Number(dataset.bondTeamTarget));
+      if (row) row[2] = Number(value);
+    } else if (dataset.groceryItem) {
+      const { groceryItem } = dataset;
+      const items = config.groceryItems || [];
+      config.groceryItems = checked ? [...new Set([...items, groceryItem])] : items.filter(item => item !== groceryItem);
+    } else if (dataset.taskCode) {
+      const { taskGroup: group, taskCode: code } = dataset;
+      const old = selectionFor(group);
+      if (old.includes(code) === checked) return;
+      setSelection(group, checked ? [...old, code] : old.filter(item => item !== code));
+      if (group === 'pipeline' && checked && code === 'arena_3v3') {
+        config.formation = 'keep';
+        if (!config.preformedTrio?.length) config.preformedTrio = [1, 2, 3];
+        config.preformedDuos = false;
+        config.preformedPairs = [];
+        config.pipelineTasks = config.pipelineTasks.filter(t => t !== 'bond');
+      }
+      if (group === 'pipeline' && checked && code === 'bond') config.pipelineTasks = config.pipelineTasks.filter(t => t !== 'arena_3v3');
+    } else if (dataset.config) {
+      const key = dataset.config;
+      const numeric = ['accountCount', 'arenaWins', 'bondCount', 'bondKillTarget', 'bondScoreTarget', 'leader', 'escortRemaining'];
+      config[key] = target.type === 'checkbox' ? checked : numeric.includes(key) ? Number(value) : value;
+      if (key === 'preformedDuos' && checked) config.pipelineAuto = false;
+      if (key === 'escortRemaining') config.escortPriorSettled = false;
+      if (key === 'leader') config.members = config.members.filter(slot => slot !== config.leader);
+    } else return;
+    render();
   });
 
   document.addEventListener('input', (event) => {
@@ -1358,19 +1468,20 @@
     const row=event.target.closest('[data-queue-code]');
     if(!row||!draggedQueue||row.dataset.queueGroup!==draggedQueue.group||row.dataset.queueCode==='arena_3v3')return;
     event.preventDefault();
-    const group=draggedQueue.group,source=catalogFor(group);
+    const group = draggedQueue.group, source = catalogs[group];
     const order=D.orderedCatalog(state.config,group,source).filter(code=>code!==draggedQueue.code);
     order.splice(order.indexOf(row.dataset.queueCode),0,draggedQueue.code);
     setOrder(group,order);draggedQueue=null;render();
   });
   document.addEventListener('dragend',()=>{draggedQueue=null;});
   setInterval(()=>{
-    const snap=state.snapshot;
+    const snap = nativeMode ? N.info?.snapshot : state.snapshot;
     const elapsed=Math.max(0,Math.floor(snap?.elapsedSeconds||0));
-    document.querySelectorAll('[data-live-elapsed]').forEach(el=>{el.textContent=snap?`本轮运行 ${Math.floor(elapsed/60)} 分 ${elapsed%60} 秒 · ${snap.timerRunning?'正在执行或等待任务结果':'当前操作已结束'}`:'开始后显示实际运行耗时';});
+    const el=document.getElementById('live-elapsed');
+    if (el) el.textContent=snap?`本轮运行 ${Math.floor(elapsed/60)} 分 ${elapsed%60} 秒 · ${snap.timerRunning?'正在执行或等待任务结果':'当前操作已结束'}`:'开始后显示实际运行耗时';
   },1000);
   document.addEventListener('keydown', (event) => {
-    if (event.key === 'F12' && (nativeMode ? (N.info?.busy||state.nativePending) : state.snapshot?.status === 'running')) {
+    if (event.key === 'F12' && (nativeMode ? nativeActive() : state.snapshot?.status === 'running')) {
       event.preventDefault();
       stopDemo('F12');
     }
@@ -1383,34 +1494,31 @@
     }
   });
 
-  const params = new URLSearchParams(location.search);
-  if (!nativeMode && !params.get('scenario')) {
-    try {
-      const saved=JSON.parse(localStorage.getItem('hyol-desktop-settings') || 'null');
-      if(saved && typeof saved==='object')state.config={...D.freshConfig(),...saved,newBondRound:false,escortPriorSettled:false};
-    } catch (_) { /* Keep the default plan when preview storage is unavailable. */ }
+  document.querySelectorAll('[data-icon]').forEach(el=>{if (!el.children.length) el.innerHTML=icon(el.dataset.icon);});
+  if (!nativeMode) {
+    const scenario = params.get('scenario');
+    if (scenario && [...scenarioSelect.options].some(option => option.value === scenario)) loadScenario(scenario, true);
+    else if (!scenario) {
+      try {
+        const saved = JSON.parse(localStorage.getItem('hyol-desktop-settings') || 'null');
+        if (saved) state.config = portableConfig(saved);
+      } catch (_) { /* Keep the default plan when preview storage is unavailable. */ }
+    }
+    if (params.get('section')) {
+      const candidate = {...state.config};
+      for (const key of ['section', 'teamMode', 'independent']) {
+        if (params.get(key)) candidate[key] = params.get(key);
+      }
+      try { state.config = portableConfig(candidate); } catch (_) { /* Ignore invalid preview links. */ }
+      state.page = 'plan';
+      state.scenario = 'idle';
+      state.snapshot = null;
+    }
+    if (Object.prototype.hasOwnProperty.call(headings, params.get('page'))) state.page = params.get('page');
   }
-  const initialScenario = nativeMode ? null : params.get('scenario');
-  if (initialScenario && [...scenarioSelect.options].some((option) => option.value === initialScenario)) {
-    loadScenario(initialScenario, true);
-  } else {
-    render();
-  }
-  if (!nativeMode && params.get('section')) {
-    state.config.section = params.get('section');
-    if (params.get('teamMode')) state.config.teamMode = params.get('teamMode');
-    if (params.get('independent')) state.config.independent = params.get('independent');
-    state.page = 'plan';
-    state.scenario = 'idle';
-    state.snapshot = null;
-    render();
-  }
-  if (!nativeMode && ['plan', 'progress', 'logs'].includes(params.get('page'))) {
-    state.page = params.get('page');
-    render();
-  }
+  render();
   if (!nativeMode && params.get('detail') === 'pending') {
-    const current = findCurrent('pending');
+    const current = summarize().first.pending;
     if (current) showDetail(current.account.slot, current.code);
   }
 })();
