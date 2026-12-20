@@ -1,4 +1,8 @@
-# 火影OL 全自动客户端
+# 火影 OL 客户端
+
+本地兼容版请查看[启动指南](../README.md)与[开发说明](../DEVELOPMENT.md)。Windows 便携包完整解压后双击 `Start.cmd`，自检请双击 `Doctor.cmd`。跨平台离线计划可直接打开 [web/index.html](web/index.html)。
+
+## 上游原版说明
 
 Windows 10/11 64 位 · OpenCV · 当前版本 **2026.11.09.24-opencv**
 

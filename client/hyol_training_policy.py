@@ -5,35 +5,36 @@ from datetime import date, datetime, timedelta, timezone
 
 
 POLICY_VERSION = 3
+ARENA_POLICIES = ('auto', 'final_goal', 'tickets')
+_LOCAL_ZONE = timezone(timedelta(hours=8))
 UNIT_LABELS = {'count': '次', 'wins': '胜', 'points': '积分', 'layers': '层', 'claims': '项'}
 
 
 def local_day():
-    return datetime.now(timezone(timedelta(hours=8))).date().isoformat()
+    return datetime.now(_LOCAL_ZONE).date().isoformat()
 
 
 def arena_policy(day, selection='auto'):
     parsed = date.fromisoformat(day)
     if parsed.isoformat() != day:
         raise ValueError('竞技场执行日期必须为YYYY-MM-DD')
-    if selection not in ('auto', 'final_goal', 'tickets'):
+    if selection not in ARENA_POLICIES:
         raise ValueError('修行录竞技场结束条件须为自动、完成最终目标或战令用完')
-    sunday = parsed.weekday() == 6
-    resolved = ('final_goal' if sunday else 'tickets') if selection == 'auto' else selection
-    return dict(version=POLICY_VERSION, execution_day=day, weekday=parsed.weekday(),
+    weekday = parsed.weekday()
+    if selection == 'auto':
+        resolved, label = ('final_goal', '周日补足修行录最终目标') if weekday == 6 else ('tickets', '平日打到实际战令归零')
+    else:
+        resolved, label = selection, '完成修行录最终目标' if selection == 'final_goal' else '打到实际战令归零'
+    return dict(version=POLICY_VERSION, execution_day=day, weekday=weekday,
                 selection=selection, stop_policy=resolved,
-                mode='wins' if resolved == 'final_goal' else 'tickets',
-                label=('周日补足修行录最终目标' if selection == 'auto' and sunday else
-                       '平日打到实际战令归零' if selection == 'auto' else
-                       '完成修行录最终目标' if resolved == 'final_goal' else '打到实际战令归零'),
-                fixed_battle_cap=None)
+                mode='wins' if resolved == 'final_goal' else 'tickets', label=label, fixed_battle_cap=None)
 
 
 def selected_arena_policy(runner):
     value = getattr(runner, 'training_arena_stop_policy', None)
     if value is None:
         value = getattr(getattr(runner, 'scheduler', None), 'training_arena_stop_policy', 'auto')
-    if value not in ('auto', 'final_goal', 'tickets'):
+    if value not in ARENA_POLICIES:
         raise ValueError('修行录竞技场结束条件无效')
     return value
 

@@ -21,21 +21,19 @@ class Onboarding:
         if load(self.root).get('saved'):
             return True
         from hyol_task_progress import shared_state
-        for path in (shared_state(self.root)/'runs').glob('*/????-??-??/*_tasks.json'):
-            try:
-                row=json.loads(path.read_text('utf-8-sig'))
-                if any(isinstance(v,dict) and v.get('status') in ('running','done','pending') for v in row.values()):
-                    return True
-            except (OSError,ValueError,AttributeError):
-                continue
-        for path in (self.root / 'logs').glob('unified_*.json'):
-            try:
-                row = json.loads(path.read_text('utf-8-sig'))
-                if row.get('run_id') and row.get('status') in ('complete', 'pending', 'stopped'):
-                    return True
-            except (OSError, ValueError, AttributeError):
-                continue
-        return False
+        def records(folder, pattern):
+            for path in folder.glob(pattern):
+                try:
+                    row = json.loads(path.read_text('utf-8-sig'))
+                    if isinstance(row, dict):
+                        yield row
+                except (OSError, ValueError):
+                    continue
+        tasks = records(shared_state(self.root)/'runs', '*/????-??-??/*_tasks.json')
+        if any(isinstance(v,dict) and v.get('status') in ('running','done','pending') for row in tasks for v in row.values()):
+            return True
+        return any(row.get('run_id') and row.get('status') in ('complete','pending','stopped')
+                   for row in records(self.root/'logs', 'unified_*.json'))
 
     def load(self):
         try:

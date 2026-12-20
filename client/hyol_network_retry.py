@@ -1,34 +1,53 @@
 """Bounded, visually guarded retries for user-authorized network failures."""
 import time
-import re
+
+from hyol_errors import PendingError
+
+RETRY_NUMBERS = ('1', '2', '3')
+
+
+def read_chain(s, account, label):
+    """Validate the entire target before mutating its budget or confirming a result."""
+    ledger = s.state.accounts[account.name]
+    if (not isinstance(ledger, dict) or not isinstance(actions := ledger.get('actions', {}), dict)
+            or not isinstance(records := ledger.get('network_retries', {}), dict)):
+        raise PendingError('网络重试断点格式异常：' + label)
+    numbered, conflicts = {}, []
+    prefix = label + '_network_'
+    for key, row in actions.items():
+        if not isinstance(key, str):
+            raise PendingError('动作标识格式异常：' + label)
+        if key != label and not key.startswith(prefix):
+            continue
+        if not isinstance(row, dict) or row.get('status') not in ('new', 'pending', 'done'):
+            raise PendingError('网络重试动作格式异常，保留断点：' + label)
+        if row.get('checkpoint_conflict'):
+            conflicts.append(key)
+        if key != label:
+            suffix = key[len(prefix):]
+            if suffix not in RETRY_NUMBERS:
+                raise PendingError('原网络重试链超过安全预算，保留断点：' + label)
+            if row['status'] != 'new':
+                numbered[int(suffix)] = row
+    if conflicts:
+        s.event('network_retry_conflict', account, target=label, conflicts=conflicts)
+        raise PendingError('动作存在多个未决来源，领取/重试前停止并保留原预算：' + ', '.join(conflicts))
+    rec = records.get(label, {})
+    if label in records and (not isinstance(rec, dict) or type(rec.get('attempts')) is not int
+                             or not 0 <= rec['attempts'] <= 3):
+        raise PendingError('网络重试预算格式异常，保留断点：' + label)
+    return ledger, rec, numbered
 
 
 def run(s, account, label, title, succeeded, ready, click):
-    from hyol_scheduler import PendingError
-    actions = s.state.accounts[account.name].get('actions', {})
-    family = re.compile(re.escape(label)+r'_network_\d+')
-    conflicts = [key for key, value in actions.items()
-                 if (key == label or family.fullmatch(key))
-                 and isinstance(value, dict) and value.get('checkpoint_conflict')]
-    if conflicts:
-        # An aggregate result cannot settle several distinct original intents.
-        # Check before creating/updating the budget or sending another attempt.
-        s.event('network_retry_conflict', account, target=label, conflicts=conflicts)
-        raise PendingError('动作存在多个未决来源，领取/重试前停止并保留原预算：' + ', '.join(conflicts))
-    records = s.state.accounts[account.name].setdefault('network_retries', {})
-    rec = records.setdefault(label, {'attempts': int(s.state.action_status(account.name, label) == 'pending')})
+    ledger, rec, numbered = read_chain(s, account, label)
+    attempts = rec.get('attempts') or int(s.state.action_status(account.name, label) == 'pending')
+    if not rec:
+        ledger.setdefault('network_retries', {})[label] = rec
+    rec['attempts'] = max(attempts, max(numbered, default=0))
     day = getattr(s.state, 'day', None)
     if isinstance(day, str):
         rec.setdefault('source_day', day)
-    attempts = rec.get('attempts')
-    if isinstance(attempts, bool) or not isinstance(attempts, int) or not 0 <= attempts <= 3:
-        raise PendingError('网络重试预算格式异常，保留断点：' + label)
-    observed = [int(match.group(1)) for action, value in actions.items()
-                if (match := re.fullmatch(re.escape(label)+r'_network_(\d+)', action))
-                and isinstance(value, dict) and value.get('status') in ('pending', 'done')]
-    if observed and max(observed) > 3:
-        raise PendingError('原网络重试链超过安全预算，保留断点：' + label)
-    rec['attempts'] = max([attempts, *observed])
     started = time.monotonic()
     last_click = started if rec['attempts'] else started - 10
     while time.monotonic() - started < 45:

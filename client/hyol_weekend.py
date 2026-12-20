@@ -20,11 +20,11 @@ def is_weekend(at: datetime | None = None) -> bool:
 
 def puzzle_replaced_by_known_activities(r, frame):
     """Three positive row titles distinguish this rotation from a missing load."""
-    return (r.visible('daruma_weekend_page.bmp', (880,245,1190,360), frame, .98)
-            and all(r.visible(name, roi, frame, .98) for name, roi in (
-                ('weekend_ninja_mission_title_20261109.bmp', (750,375,890,425)),
-                ('weekend_dice_title_20261109.bmp', (750,480,900,535)),
-                ('weekend_daruma_title_20261109.bmp', (750,595,890,645)))))
+    return all(r.visible(name, roi, frame, .98) for name, roi in (
+        ('daruma_weekend_page.bmp', (880,245,1190,360)),
+        ('weekend_ninja_mission_title_20261109.bmp', (750,375,890,425)),
+        ('weekend_dice_title_20261109.bmp', (750,480,900,535)),
+        ('weekend_daruma_title_20261109.bmp', (750,595,890,645))))
 
 
 def run_all(r) -> None:
@@ -41,36 +41,32 @@ def run_all(r) -> None:
                          for key, row in actions.items())
     daruma_pending = legacy_pending or r.visible('daruma_game_page.bmp', (920,220,1300,325))
     run_daruma = run_legacy_daruma if legacy_pending else run_current_daruma
-    activities = (('daruma', run_daruma), ('puzzle', run_puzzle)) if daruma_pending else (
-        ('puzzle', run_puzzle), ('daruma', run_daruma))
+    activities = (('daruma', run_daruma), ('puzzle', run_puzzle))
     unavailable = []
-    for name, handler in activities:
+    for name, handler in activities if daruma_pending else reversed(activities):
         r.event('weekend_activity_started', activity=name)
         try:
             if name == 'daruma':
                 from hyol_daruma import is_weekend as daruma_open_day
                 if not daruma_open_day():
-                    if daruma_pending:
-                        raise hs.PendingError('达摩原操作仍未决，日历门关闭；保留原页面，不转开拼图')
+                    hs.pending_if(daruma_pending, '达摩原操作仍未决，日历门关闭；保留原页面，不转开拼图')
                     raise WeekendUnavailable('达摩未通过周末五点活动日门；未核实游戏开放状态')
             handler(r)
         except WeekendUnavailable as exc:
             unavailable.append(str(exc))
             r.event('weekend_activity_unavailable', activity=name, detail=str(exc))
             continue
-        if name == 'puzzle' and not progress_complete(record.get('puzzle')):
-            raise hs.PendingError('三个拼图难度的通关和领奖证据尚未齐全')
+        hs.pending_if(name == 'puzzle' and not progress_complete(record.get('puzzle')), '三个拼图难度的通关和领奖证据尚未齐全')
         if name == 'daruma':
             if not legacy_pending:
                 current = r.record('daruma')
-                if not daruma_verified(current):
-                    raise hs.PendingError('达摩独立执行器未提供奖励归零及断点证据')
+                hs.require_observation(daruma_verified(current), '达摩独立执行器未提供奖励归零及断点证据')
                 current.update(status='done',task_completed=True,home_returned=True,finished_at=hs.now_iso())
                 record.update({key:current[key] for key in ('remaining','zero_verified','zero_evidence','checkpoint')})
                 record['daruma_engine'] = 'standalone'
-            if not (record.get('zero_verified') and record.get('zero_evidence')):
-                raise hs.PendingError('达摩剩余次数为0的证据缺失，不把跳过记为完成')
-            record['legacy_daruma_finished'] = bool(record.get('zero_verified') and record.get('zero_evidence'))
+            hs.require_observation(record.get('zero_verified') and record.get('zero_evidence'),
+                                   '达摩剩余次数为0的证据缺失，不把跳过记为完成')
+            record['legacy_daruma_finished'] = True
             record['daruma_game_day'] = activity_day()
             r.save()
         r.event('weekend_activity_verified', activity=name)

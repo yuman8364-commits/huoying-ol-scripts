@@ -1,6 +1,7 @@
 """Windows window/input boundary; game orchestration lives in Scheduler."""
 from __future__ import annotations
 import ctypes
+from ctypes.wintypes import POINT
 from pathlib import Path
 import time
 from typing import Callable
@@ -11,9 +12,58 @@ GAME_EXE = "qqmicrogamebox.exe"
 VK_F12 = 0x7B
 
 
+class _NoDesktop:
+    def __getattr__(self, name):
+        raise SafetyError(f"Windows desktop required for {name}")
+
+
+def _desktop_libraries():
+    """Bind pointer-sized handles on private DLL objects, including on Win64."""
+    if not hasattr(ctypes, 'WinDLL'):
+        return _NoDesktop(), _NoDesktop()
+    user = ctypes.WinDLL('user32', use_last_error=True)
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    handle, ptr = ctypes.c_void_p, ctypes.c_void_p
+    uint, integer = ctypes.c_uint32, ctypes.c_int32
+    for dll, entries in (
+        (user, (
+            ('GetWindowTextLengthW', integer, handle),
+            ('GetWindowTextW', integer, handle, ctypes.c_wchar_p, integer),
+            ('GetClassNameW', integer, handle, ctypes.c_wchar_p, integer),
+            ('GetForegroundWindow', handle),
+            ('GetAncestor', handle, handle, uint),
+            ('WindowFromPoint', handle, POINT),
+            ('GetCursorPos', integer, ptr),
+            ('GetWindowRect', integer, handle, ptr),
+            ('GetWindowThreadProcessId', uint, handle, ptr),
+            ('IsWindowVisible', integer, handle), ('IsWindow', integer, handle),
+            ('IsIconic', integer, handle), ('SetForegroundWindow', integer, handle),
+            ('BringWindowToTop', integer, handle), ('GetAsyncKeyState', ctypes.c_short, integer),
+            ('EnumWindows', integer, ptr, ctypes.c_ssize_t),
+            ('EnumChildWindows', integer, handle, ptr, ctypes.c_ssize_t),
+        )),
+        (kernel, (
+            ('OpenProcess', handle, uint, integer, uint),
+            ('GetProcessTimes', integer, handle, ptr, ptr, ptr, ptr),
+            ('QueryFullProcessImageNameW', integer, handle, uint, ctypes.c_wchar_p, ptr),
+            ('CloseHandle', integer, handle),
+        )),
+    ):
+        for name, result, *args in entries:
+            fn = getattr(dll, name)
+            fn.restype, fn.argtypes = result, args
+    if hasattr(user, 'SetThreadDpiAwarenessContext'):
+        user.SetThreadDpiAwarenessContext.argtypes = [handle]
+        user.SetThreadDpiAwarenessContext.restype = handle
+    if hasattr(user, 'GetDpiForWindow'):
+        user.GetDpiForWindow.argtypes = [handle]
+        user.GetDpiForWindow.restype = uint
+    return user, kernel
+
+
 class Win32:
-    user32 = ctypes.windll.user32
-    kernel32 = ctypes.windll.kernel32
+    # Importing a pure recognition or ledger module must not need a desktop.
+    user32, kernel32 = _desktop_libraries()
     PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
     SW_RESTORE = 9
     SW_MAXIMIZE = 3
@@ -34,9 +84,47 @@ class Win32:
         return buffer.value
 
     @classmethod
+    def physical_coordinates(cls):
+        # Per-monitor v2 first, v1 on older Windows. Do not change the GUI
+        # process's global scaling policy while a WebView already exists.
+        set_context = getattr(cls.user32, 'SetThreadDpiAwarenessContext', None)
+        if set_context is not None and not set_context(ctypes.c_void_p(-4)):
+            if not set_context(ctypes.c_void_p(-3)):
+                raise SafetyError('无法启用每显示器 DPI 坐标，未发送输入')
+
+    @classmethod
+    def chrome_height(cls, hwnd):
+        # Without a CEF child, use DPI only as a search hint. A tab must still
+        # be confirmed with the close glyph, layout and WM_NCHITTEST.
+        get_dpi = getattr(cls.user32, 'GetDpiForWindow', None)
+        dpi = get_dpi(hwnd) if get_dpi else 96
+        if not 96 <= dpi <= 384:
+            raise SafetyError('未能核实游戏窗口缩放比例')
+        return round(69*dpi/96)
+
+    @classmethod
+    def work_area(cls):
+        """Physical work area of the monitor hosting the initial native UI."""
+        cls.physical_coordinates()
+        rect = cls.RECT()
+        if cls.user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(rect), 0):  # SPI_GETWORKAREA
+            width, height = rect.right-rect.left, rect.bottom-rect.top
+        else:
+            width, height = (cls.user32.GetSystemMetrics(i) for i in (0,1))
+        dpi = getattr(cls.user32, 'GetDpiForSystem', lambda:96)() or 96
+        return width, height, dpi
+
+    @classmethod
+    def desktop_metrics(cls):
+        cls.physical_coordinates()
+        left, top, width, height, count = (cls.user32.GetSystemMetrics(i) for i in range(76, 81))
+        if min(width, height, count) < 1:
+            raise SafetyError('未找到可见桌面，请保持系统登录和桌面解锁')
+        return dict(bounds=(left, top, left+width, top+height), monitors=count)
+
+    @classmethod
     def rect(cls, hwnd: int) -> tuple[int, int, int, int]:
-        if hasattr(cls.user32, "SetThreadDpiAwarenessContext"):
-            cls.user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))
+        cls.physical_coordinates()
         value = cls.RECT()
         if not cls.user32.GetWindowRect(hwnd, ctypes.byref(value)):
             raise SafetyError("GetWindowRect failed")
@@ -65,13 +153,13 @@ class Win32:
     @classmethod
     def game_windows(cls) -> list[int]:
         found: list[int] = []
-        callback_type = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+        callback_type = ctypes.WINFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_ssize_t)
 
         def callback(hwnd: int, _lparam: int) -> bool:
             # An exception inside a ctypes callback would silently terminate
             # the whole enumeration; skip the failing window and keep walking.
             try:
-                if cls.user32.IsWindowVisible(hwnd) and cls.title(hwnd) == GAME_TITLE:
+                if cls.user32.IsWindowVisible(hwnd) and cls.title(hwnd).strip().casefold() == GAME_TITLE.casefold():
                     path = cls.process_path(cls.pid(hwnd))
                     if Path(path).name.lower() == GAME_EXE:
                         found.append(int(hwnd))
@@ -85,12 +173,12 @@ class Win32:
 
     @classmethod
     def foreground(cls) -> int:
-        return int(cls.user32.GetForegroundWindow())
+        return int(cls.user32.GetForegroundWindow() or 0)
 
     @classmethod
     def game_content_rect(cls, hwnd: int) -> tuple[int, int, int, int]:
         candidates = set()
-        callback_type = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+        callback_type = ctypes.WINFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_ssize_t)
         def callback(child, _):
             # Same as game_windows: never let one failing child window abort
             # the enumeration and masquerade as "no content surface".
@@ -112,6 +200,8 @@ class Win32:
     @classmethod
     def hit_test(cls, hwnd: int, x: int, y: int) -> int:
         """Bounded, read-only non-client hit test in screen coordinates."""
+        if not (-32768 <= x < 32768 and -32768 <= y < 32768):
+            raise SafetyError('目标坐标超过窗口命中测试范围')
         result = ctypes.c_size_t()
         send = cls.user32.SendMessageTimeoutW
         send.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_size_t,
@@ -160,23 +250,41 @@ class Win32:
         cls.user32.SetForegroundWindow(hwnd)
 
     @classmethod
-    def click(cls, x: int, y: int, *, expected_hwnd: int | None = None,
-              before_down: Callable[[], None] | None = None) -> None:
+    def verify_pointer(cls, hwnd, x, y):
+        point = POINT()
+        if not cls.user32.GetCursorPos(ctypes.byref(point)) or (point.x, point.y) != (x, y):
+            raise SafetyError('鼠标偏离目标，请确认游戏窗口完整可见且鼠标未被限制')
+        child = cls.user32.WindowFromPoint(point)
+        if not child or cls.user32.GetAncestor(child, 2) != hwnd:  # GA_ROOT
+            raise SafetyError('目标位置被其他窗口遮挡，未发送输入')
+
+    @classmethod
+    def _hover(cls, x, y, expected_hwnd, before_down, action):
         if not cls.user32.SetCursorPos(x, y):
-            raise SafetyError("SetCursorPos failed")
-        # Let Flash observe the stationary cursor, then validate immediately
-        # before DOWN: focus and F12 can change during the hover interval.
+            raise SafetyError('SetCursorPos failed' + (' before wheel' if action == 'wheel' else ''))
+        # Focus and F12 may change while Flash waits for a stationary cursor.
         time.sleep(0.15)
         if before_down is not None:
             before_down()
         if expected_hwnd is not None:
             if cls.foreground() != expected_hwnd:
-                raise SafetyError("game window lost foreground during pre-click hover")
+                raise SafetyError(f'game window lost foreground during pre-{action} hover')
             if cls.f12_down():
-                raise KeyboardInterrupt("F12 before mouse down")
+                raise KeyboardInterrupt('F12 before wheel' if action == 'wheel' else 'F12 before mouse down')
+            cls.verify_pointer(expected_hwnd, x, y)
+
+    @classmethod
+    def click(cls, x: int, y: int, *, expected_hwnd: int | None = None,
+              before_down: Callable[[], None] | None = None) -> None:
+        cls._hover(x, y, expected_hwnd, before_down, 'click')
+        cls.press_left(.06)
+
+    @classmethod
+    def press_left(cls, seconds: float) -> None:
+        """Release a guarded press even when a pause interrupts the hold."""
         cls.user32.mouse_event(cls.MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
         try:
-            time.sleep(0.06)
+            time.sleep(seconds)
         finally:
             cls.user32.mouse_event(cls.MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
 
@@ -187,17 +295,7 @@ class Win32:
 
     @classmethod
     def wheel(cls, x: int, y: int, delta: int, *, before_down=None, expected_hwnd=None) -> None:
-        if not cls.user32.SetCursorPos(x, y):
-            raise SafetyError("SetCursorPos failed before wheel")
-        time.sleep(0.15)
-        # Same foreground/F12 gate as click: a scroll is real input too.
-        if before_down is not None:
-            before_down()
-        if expected_hwnd is not None:
-            if cls.foreground() != expected_hwnd:
-                raise SafetyError("game window lost foreground during pre-wheel hover")
-            if cls.f12_down():
-                raise KeyboardInterrupt("F12 before wheel")
+        cls._hover(x, y, expected_hwnd, before_down, 'wheel')
         cls.user32.mouse_event(cls.MOUSEEVENTF_WHEEL, 0, 0, ctypes.c_uint32(delta).value, 0)
 
     @classmethod

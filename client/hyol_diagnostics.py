@@ -14,7 +14,14 @@ import uuid
 import zipfile
 from collections import deque
 from datetime import datetime
+from math import isfinite
 from pathlib import Path
+
+from hyol_app_paths import atomic_bytes, config_items, configured_state_directory
+
+_decode = json.JSONDecoder().decode
+_line = json.JSONEncoder(ensure_ascii=False, default=str).encode
+_pretty = json.JSONEncoder(ensure_ascii=False, default=str, indent=2).encode
 
 
 def run_id():
@@ -22,14 +29,8 @@ def run_id():
 
 
 def write_json(path, value):
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(path.name + '.' + uuid.uuid4().hex + '.tmp')
-    try:
-        temporary.write_text(json.dumps(value, ensure_ascii=False, indent=2, default=str), encoding='utf-8')
-        os.replace(temporary, path)
-    finally:
-        temporary.unlink(missing_ok=True)
+    text = _pretty(value)
+    atomic_bytes(Path(path), text.replace('\n', os.linesep).encode('utf-8'))
 
 
 class Diagnostics:
@@ -43,24 +44,34 @@ class Diagnostics:
 
     def observe(self, event, fields):
         with self.lock:
-            self.events.append(json.loads(json.dumps({'event': event, **fields}, ensure_ascii=False, default=str)))
+            row = {'event': event, **fields}
+            # Flat immutable fields are already detached. Keep the JSON round trip
+            # for containers, key conversions, non-native types and unusual numbers.
+            for key, value in row.items():
+                if type(key) is str and (type(value) is str or value is None or type(value) is bool
+                        or type(value) is int and value.bit_length() <= 64
+                        or type(value) is float and isfinite(value)):
+                    continue
+                row = _decode(_line(row))
+                break
+            self.events.append(row)
             if sys.exc_info()[0] is not None:
                 self.last_exception = traceback.format_exc()
 
     def export(self, *, summary=None, frame=None, state=None, log_path=None):
         """Copy only this run's explicit inputs; never recurse through user files."""
         with self.lock:
-            events = list(self.events)
+            events, last_exception = list(self.events), self.last_exception
         report = {
             'run_id': self.identifier, 'created_at': datetime.now().isoformat(),
             'summary': summary or {}, 'python': sys.version,
             'platform': platform.platform(), 'frozen': bool(getattr(sys, 'frozen', False)),
-            'traceback': self.last_exception or (traceback.format_exc() if sys.exc_info()[0] is not None else ''),
+            'traceback': last_exception or (traceback.format_exc() if sys.exc_info()[0] is not None else ''),
             'privacy': '截图可能包含角色信息；只收集传入的游戏画面，不自动上传。',
             'collection_errors': [],
         }
-        payloads = {'events.jsonl': '\n'.join(json.dumps(e, ensure_ascii=False, default=str) for e in events)}
-        payloads['state_snapshot.json'] = json.dumps(state or {}, ensure_ascii=False, indent=2, default=str)
+        payloads = {'events.jsonl': '\n'.join(map(_line, events))}
+        payloads['state_snapshot.json'] = _pretty(state or {})
         if log_path:
             try:
                 # Keep a bounded tail from the selected run, never other runs.
@@ -80,7 +91,7 @@ class Diagnostics:
                 report['collection_errors'].append('screenshot: ' + str(exc))
         else:
             report['collection_errors'].append('没有已验证的游戏截图，未抓取桌面替代')
-        payloads['README.txt'] = '火影OL诊断包\n请将此ZIP回传给脚本维护者。\n截图可能包含角色信息，请先检查。\n' + json.dumps(report['summary'], ensure_ascii=False, indent=2, default=str)
+        payloads['README.txt'] = '火影OL诊断包\n请将此ZIP回传给脚本维护者。\n截图可能包含角色信息，请先检查。\n' + _pretty(report['summary'])
         failures = []
         for folder in (self.root / 'logs' / 'reports', Path(tempfile.gettempdir()) / 'HYOL_diagnostics'):
             path = folder / ('HYOL_' + self.identifier + '_' + uuid.uuid4().hex[:6] + '.zip')
@@ -88,9 +99,11 @@ class Diagnostics:
                 folder.mkdir(parents=True, exist_ok=True)
                 report['collection_errors'].extend(failures)
                 with zipfile.ZipFile(path, 'x', zipfile.ZIP_DEFLATED) as archive:
-                    archive.writestr('report.json', json.dumps(report, ensure_ascii=False, indent=2, default=str))
+                    archive.writestr('report.json', _pretty(report))
                     for name, content in payloads.items():
-                        archive.writestr(name, content)
+                        # Avoid deflating a large PNG twice. Small, flat images still benefit.
+                        store = name.endswith('.png') and len(content) >= 64*1024
+                        archive.writestr(name, content, compress_type=zipfile.ZIP_STORED if store else None)
                 self.last_path = path
                 return path
             except (OSError, zipfile.BadZipFile) as exc:
@@ -98,7 +111,7 @@ class Diagnostics:
         # ZIP failure must not hide the original failure or break lease cleanup.
         fallback = Path(tempfile.gettempdir()) / ('HYOL_' + self.identifier + '.txt')
         try:
-            fallback.write_text(json.dumps({**report, 'export_errors': failures}, ensure_ascii=False, default=str, indent=2), encoding='utf-8')
+            fallback.write_text(_pretty({**report, 'export_errors': failures}), encoding='utf-8')
             self.last_path = fallback
             return fallback
         except OSError:
@@ -114,7 +127,7 @@ class _PauseRecordError(ValueError):
         super().__init__(f'{path}: {cause}')
 
 
-def _pause_state_directory(root):
+def _pause_state_directory(root, legacy=None):
     """Use the same explicit shared directory across all configs in one entry.
 
     No Scheduler import: this also runs before a scheduler can be constructed.
@@ -126,20 +139,17 @@ def _pause_state_directory(root):
                      if path.name.lower().endswith('_client.ini')
                      or path.name.lower() == 'hyol_daily.ini') if root.is_dir() else ()
     for path in configs:
-        for number, raw in enumerate(path.read_text(encoding='utf-8-sig').splitlines(), 1):
-            line = raw.strip()
-            if not line or line.startswith(('#', ';')) or '=' not in line:
+        for number, key, value in config_items(path):
+            if key != 'SharedStateDirectory':
                 continue
-            key, value = line.split('=', 1)
-            if key.strip() != 'SharedStateDirectory':
-                continue
-            value = value.strip()
             if not value:
                 raise ValueError(f'SharedStateDirectory为空：{path}:{number}')
-            directory = Path(value)
-            if not directory.is_absolute():
-                directory = root / directory
-            choices.setdefault(directory.resolve(), []).append(f'{path.name}:{number}')
+            directory = configured_state_directory(value, root)
+            if legacy is not None and ('%' in value or '$' in value):
+                old = (root/value).resolve()
+                if old != directory and old.is_relative_to(root):
+                    legacy.add(old)
+            choices.setdefault(directory, []).append(f'{path.name}:{number}')
     if len(choices) > 1:
         raise ValueError('SharedStateDirectory冲突：' + '; '.join(
             f'{directory} ({", ".join(sources)})' for directory, sources in choices.items()))
@@ -181,10 +191,16 @@ def _pause_belongs(value, root, state_directory, path):
     return belongs
 
 
-def _pause_records(root, state_directory):
+def _pause_records(root):
+    # Older packages mistakenly wrote literal %LOCALAPPDATA% under the install
+    # folder. Continue to honor those records until an explicit user resume.
+    legacy_dirs = set()
+    state_directory = _pause_state_directory(root, legacy_dirs)
     paths = list(dict.fromkeys((state_directory/'manual_pause.json', root/'state/manual_pause.json',
                               _pause_fallback_path(state_directory),
                               Path(tempfile.gettempdir())/'HYOL_manual_pause.json')))
+    old_scopes = {p: d for d in legacy_dirs for p in (d/'manual_pause.json', _pause_fallback_path(d))}
+    paths.extend(p for p in old_scopes if p not in paths)
     records = []
     for path in paths:
         try:
@@ -195,7 +211,12 @@ def _pause_records(root, state_directory):
             raise _PauseRecordError(path, exc) from exc
         try:
             value = json.loads(raw.decode('utf-8-sig'))
-            if not _pause_belongs(value, root, state_directory, path):
+            scope = old_scopes.get(path, state_directory)
+            if path == root/'state/manual_pause.json' and isinstance(value, dict) and value.get('state_directory'):
+                previous = Path(value['state_directory']).resolve()
+                if previous in legacy_dirs:
+                    scope = previous
+            if not _pause_belongs(value, root, scope, path):
                 continue
         except (OSError, ValueError, TypeError, RuntimeError) as exc:
             raise _PauseRecordError(path, exc) from exc
@@ -274,7 +295,7 @@ def manual_pause_status(root):
     root = Path(root).resolve()
     with _pause_lock:
         try:
-            records = _pause_records(root, _pause_state_directory(root))
+            records = _pause_records(root)
             paused = [(path, value) for path, value, _ in records if value['paused']]
             if paused:
                 path, value = paused[0]
@@ -296,7 +317,7 @@ def clear_manual_pause(root, reason='user explicitly resumed'):
         if not isinstance(reason, str) or not reason.strip():
             raise RuntimeError('明确恢复必须记录非空的用户恢复原因')
         try:
-            records = _pause_records(root, _pause_state_directory(root))
+            records = _pause_records(root)
             for path, value, _ in records:
                 if (value['paused'] and path.name == 'HYOL_manual_pause.json'
                         and not value.get('project') and not value.get('state_directory')):

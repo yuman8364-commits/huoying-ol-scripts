@@ -1,6 +1,7 @@
 """Shared task ledgers and durable, evidence-based cross-day continuations."""
 from __future__ import annotations
 
+from bisect import bisect_left
 from copy import deepcopy
 import hashlib
 import json
@@ -12,17 +13,29 @@ class CheckpointError(ValueError):
     pass
 
 
-def read_checkpoint(path):
-    path = Path(path)
-    try:
-        value = json.loads(path.read_text(encoding='utf-8'))
-    except FileNotFoundError:
+def decode_checkpoint(path, raw):
+    """Validate exactly the bytes used to identify a durable snapshot."""
+    if raw is None:
         return {}
-    except (OSError, ValueError) as exc:
+    try:
+        value = json.loads(raw.decode('utf-8'))
+    except ValueError as exc:
         raise CheckpointError(f'断点无法读取，保留原文件：{path}') from exc
     if not isinstance(value, dict):
         raise CheckpointError(f'断点格式异常，保留原文件：{path}')
     return value
+
+
+def read_checkpoint(path, *, with_bytes=False):
+    path = Path(path)
+    try:
+        raw = path.read_bytes()
+    except FileNotFoundError:
+        raw = None
+    except (OSError, ValueError) as exc:
+        raise CheckpointError(f'断点无法读取，保留原文件：{path}') from exc
+    value = decode_checkpoint(path, raw)
+    return (value, raw) if with_bytes else value
 
 
 def complete(record):
@@ -59,46 +72,39 @@ def merge_records(records):
     return merged
 
 
+TASK_SUFFIXES = ('_tasks.json', '_multi_solo.json', '_daily_client.json', '_team_client.json')
+
+
 def load_tasks(state, name):
-    if not getattr(state, 'restore_history', True):
-        account_path = state.account_paths[name]
-        path = account_path.with_name(account_path.stem + '_tasks.json')
-        return path, read_checkpoint(path)
-    from hyol_history import is_isolated
-    isolated = read_checkpoint(state.directory / 'historical_isolations.json')
+    restore = getattr(state, 'restore_history', True)
+    if restore:
+        from hyol_history import is_isolated
+        isolated = read_checkpoint(state.directory / 'historical_isolations.json')
     account_path = state.account_paths[name]
-    path = account_path.with_name(account_path.stem + '_tasks.json')
-    if path.exists():
+    path = account_path.with_name(account_path.stem + TASK_SUFFIXES[0])
+    if not restore or path.exists():
         return path, read_checkpoint(path)
-    suffixes = ('_multi_solo.json', '_daily_client.json', '_team_client.json')
-    current = [(account_path.with_name(account_path.stem + suffix),
-                read_checkpoint(account_path.with_name(account_path.stem + suffix))) for suffix in suffixes]
-    records = merge_records(current)
+    sources = (account_path.with_name(account_path.stem + suffix) for suffix in TASK_SUFFIXES[1:])
+    records = merge_records([(source, read_checkpoint(source)) for source in sources])
     # Read the newest dated ledger per task, including completed records that
     # supersede older pending snapshots. Daily completed counters are not copied.
     seen = {key for key, value in records.items() if value.get('status', 'new') != 'new'}
     for directory in sorted(state.directory.glob('????-??-??'), reverse=True):
         if not directory.is_dir() or directory.name >= state.day:
             continue
-        sources = [directory / (account_path.stem + suffix)
-                   for suffix in ('_tasks.json', *suffixes)]
-        sources = [source for source in sources if source.exists()]
+        sources = [source for suffix in TASK_SUFFIXES
+                   if (source := directory / (account_path.stem + suffix)).exists()]
         if not sources:
             continue
-        # Parse every historical entry at most once. The old code re-opened
-        # all sources for each task when checking isolated action provenance.
-        canonical = sources[0] if sources[0].name.endswith('_tasks.json') else None
-        # A canonical task journal supersedes alternate entrances; never open
-        # those secondary ledgers (which could be stale or partially written).
-        selected_sources = [canonical] if canonical else sources
-        snapshots = [(source, read_checkpoint(source)) for source in selected_sources]
+        # A canonical journal supersedes alternate entrances. Never open stale secondary files.
+        canonical = sources[0].name == path.name
+        snapshots = [(p, read_checkpoint(p)) for p in (sources[:1] if canonical else sources)]
         previous = snapshots[0][1] if canonical else merge_records(snapshots)
         for task, rec in previous.items():
             if task in seen or not isinstance(rec, dict) or task.startswith('_'):
                 continue
             seen.add(task)
-            task_sources = snapshots[:1] if canonical else [
-                (source, ledger) for source, ledger in snapshots if task in ledger]
+            task_sources = [(source, ledger) for source, ledger in snapshots if task in ledger]
             if task_sources and all(is_isolated(isolated, source, 'task:'+task, ledger[task])
                                     for source, ledger in task_sources):
                 continue
@@ -132,7 +138,7 @@ def guard_legacy_local_unresolved(scheduler):
     local = hs.STATE_DIR.resolve()
     if shared == local or not local.exists():
         return
-    resolved = read_checkpoint(shared / 'checkpoint_resolutions.json')
+    resolved = read_resolutions(shared)
     from hyol_history import is_isolated,isolate_local_anonymous
     isolate_local_anonymous(scheduler)
     isolated = read_checkpoint(shared / 'historical_isolations.json')
@@ -154,45 +160,62 @@ def guard_legacy_local_unresolved(scheduler):
         raise hs.PendingError('旧入口有未关联角色的匿名断点，未重启任务；先对账原结果：'+str(report))
 
 
-def source_token(path, action, record):
+def source_token(path, action, record, *, resolved_path=None):
     if record.get('origin', {}).get('token'):
         return record['origin']['token']
-    value = str(Path(path).resolve()) + '|' + action + '|' + str(record.get('updated_at', ''))
+    value = (resolved_path or str(Path(path).resolve())) + '|' + action + '|' + str(record.get('updated_at', ''))
     return hashlib.sha256(value.encode('utf-8')).hexdigest()
 
 
+def _action_identity(record):
+    token = record.get('origin', {}).get('token')
+    return ('origin', token) if token else ('legacy', json.dumps(
+        record, sort_keys=True, ensure_ascii=False, separators=(',', ':')))
+
+
 def action_versions(record):
-    """Flatten old conflict trees without dropping distinct original intents."""
+    """Return independent copies of the distinct intents in a conflict tree."""
+    return [{k: deepcopy(v) for k, v in row.items()} for row in _action_views(record)]
+
+
+def _action_views(record):
+    """Validate every child in source order. Nested evidence is read-only here."""
+    if isinstance(record, dict) and 'checkpoint_conflict' not in record and 'origin' not in record:
+        return [dict(record)]  # One local receipt has no other version to compare.
     pending = [record]
     versions, seen = [], set()
     while pending:
         value = pending.pop()
         if not isinstance(value, dict):
             raise CheckpointError('动作冲突记录格式异常，保留原文件')
-        version = {key: deepcopy(item) for key, item in value.items()
-                   if key != 'checkpoint_conflict'}
-        token = version.get('origin', {}).get('token')
-        identity = ('origin', token) if token else ('legacy', json.dumps(
-            version, sort_keys=True, ensure_ascii=False, separators=(',', ':')))
+        version = dict(value)
+        conflict = version.pop('checkpoint_conflict', None)
+        identity = _action_identity(version)
         if identity not in seen:
             seen.add(identity)
             versions.append(version)
-        conflict = value.get('checkpoint_conflict')
         if conflict is not None:
-            children = conflict if isinstance(conflict, list) else [conflict]
-            pending.extend(reversed(children))
-    return dedupe_action_context(versions)
+            pending.extend(reversed(conflict) if isinstance(conflict, list) else (conflict,))
+    return dedupe_action_context(versions) if len(versions) > 1 else versions
 
 
 def dedupe_action_context(versions):
     """A historical context copy is the same intent as its proven source."""
-    clean = lambda row: {key:value for key,value in row.items()
-                         if key not in ('origin','continuation_context')}
-    return [row for row in versions if not (
-        not row.get('origin') and row.get('continuation_context')
-        and any(other.get('origin',{}).get('path')
-                and Path(other['origin']['path']).parent.name == row['continuation_context']
-                and clean(other) == clean(row) for other in versions))]
+    def clean(row):
+        return {k: v for k, v in row.items() if k not in ('origin', 'continuation_context')}
+
+    def context(row):
+        day = row.get('continuation_context')
+        return day if isinstance(day, str) and not row.get('origin') else None
+
+    days = {day: [] for row in versions if (day := context(row))}
+    if not days:
+        return list(versions)
+    for row in versions:
+        path = row.get('origin', {}).get('path')
+        if path and (day := Path(path).parent.name) in days:
+            days[day].append(clean(row))
+    return [row for row in versions if not (day := context(row)) or clean(row) not in days[day]]
 
 
 def combine_action_versions(versions):
@@ -213,18 +236,12 @@ def merge_pending_action(present, carried):
     """Repeated recovery is idempotent; a conflict never becomes a new budget."""
     primary = present if present.get('status') == 'pending' else carried
     secondary = carried if primary is present else present
-    versions = action_versions(primary)
+    merged = action_versions(primary)
     if secondary:
-        versions.extend(action_versions(secondary))
-    merged, seen = [], set()
-    for value in versions:
-        token = value.get('origin', {}).get('token')
-        identity = ('origin', token) if token else ('legacy', json.dumps(
-            value, sort_keys=True, ensure_ascii=False, separators=(',', ':')))
-        if identity not in seen:
-            merged.append(value)
-            seen.add(identity)
-    merged = dedupe_action_context(merged)
+        # Each input is already unique internally. Only compare across them.
+        known = {_action_identity(value) for value in merged}
+        merged.extend(value for value in action_versions(secondary) if _action_identity(value) not in known)
+        merged = dedupe_action_context(merged)
     result = merged[0]
     if len(merged) > 1:
         result['checkpoint_conflict'] = merged[1:]
@@ -272,15 +289,49 @@ def restore_navigation(current, history, canonical_name, unique=True):
             current.setdefault('navigation', {})[key] = carried
 
 
+def _has_prefix(keys, prefix):
+    """Check all sorted action names under one prefix without rescanning them."""
+    i = bisect_left(keys, prefix)
+    return i < len(keys) and keys[i].startswith(prefix)
+
+
+def _continuation_groups(previous, current, pending):
+    """Place each context before the earliest pending action with its prefix."""
+    groups = [[] for _ in pending]
+    if not pending:
+        return groups
+    first = {}
+    for i, key in enumerate(pending):
+        for prefix in action_family(key):
+            first.setdefault(prefix, i)
+    lengths = {len(prefix) for prefix in first}
+    for key, row in previous.items():
+        if key not in current and isinstance(row, dict) and row.get('status') != 'pending':
+            group = min(first.get(key[:n], len(groups)) for n in lengths)
+            if group < len(groups):
+                groups[group].append((key, row))
+    return groups
+
+
+def _retry_count(record, path):
+    # Preserve excess counts for the retry gate to block, never reset them.
+    if not isinstance(record, dict) or type(record.get('attempts')) is not int or record['attempts'] < 0:
+        raise CheckpointError(f'网络重试次数格式异常：{path}')
+    return record['attempts']
+
+
 def restore_actions(state):
     """Carry pending intent and its original flow context, never yesterday's module completion."""
-    resolved = read_checkpoint(state.directory / 'checkpoint_resolutions.json')
+    resolved = read_resolutions(state.directory)
     from hyol_history import is_isolated
     isolated = read_checkpoint(state.directory / 'historical_isolations.json')
+    from collections import Counter
+    aliases = getattr(state, 'aliases', {})
+    counts = Counter(aliases.get(name, name) for name in state.accounts)
     for name, current in state.accounts.items():
         stem = state.account_paths[name].stem
         actions = current.setdefault('actions', {})
-        canonical_name = getattr(state, 'aliases', {}).get(name, name)
+        canonical_name = aliases.get(name, name)
         history = []
         for path in sorted(state.directory.glob(f'????-??-??/{stem}.json')):
             if path.parent.name >= state.day:
@@ -289,8 +340,7 @@ def restore_actions(state):
             if previous.get('account') != canonical_name:
                 raise CheckpointError(f'断点账号与文件不一致：{path}')
             history.append((path, previous))
-        canonical_names = [getattr(state, 'aliases', {}).get(value, value) for value in state.accounts]
-        restore_navigation(current, history, canonical_name, canonical_names.count(canonical_name) == 1)
+        restore_navigation(current, history, canonical_name, counts[canonical_name] == 1)
         if 'inventory_recovery' not in current:
             for path, previous in reversed(history):
                 recovery = previous.get('inventory_recovery')
@@ -299,7 +349,7 @@ def restore_actions(state):
                 if not isinstance(recovery, dict) or recovery.get('account') != canonical_name:
                     raise CheckpointError(f'满仓恢复断点账号或格式异常：{path}')
                 if recovery.get('status') == 'pending':
-                    if canonical_names.count(canonical_name) != 1:
+                    if counts[canonical_name] != 1:
                         raise CheckpointError('满仓恢复账号身份不唯一')
                     current['inventory_recovery'] = deepcopy(recovery)
                     current['inventory_recovery'].setdefault('source_day', path.parent.name)
@@ -308,34 +358,35 @@ def restore_actions(state):
             old_actions = previous.get('actions', {})
             if not isinstance(old_actions, dict):
                 raise CheckpointError(f'动作记录格式异常：{path}')
-            pending = {key: rec for key, rec in old_actions.items()
-                       if isinstance(rec, dict) and rec.get('status') == 'pending'
-                       and source_token(path, key, rec) not in resolved
-                       and not is_isolated(isolated,path,key,rec)}
-            for key, rec in pending.items():
-                token = source_token(path, key, rec)
-                present = actions.get(key, {})
-                for context_key, context in old_actions.items():
-                    if (context_key.startswith(action_family(key)) and context_key not in actions
-                            and isinstance(context,dict) and context.get('status') != 'pending'):
-                        actions[context_key] = deepcopy(context)
-                        actions[context_key]['continuation_context'] = path.parent.name
-                carried = deepcopy(rec)
-                carried['origin'] = {'path': str(path), 'action': key, 'token': token}
-                actions[key] = merge_pending_action(present, carried)
-            for label, record in previous.get('network_retries', {}).items():
-                if not any(key == label or key.startswith(label+'_network_') for key in pending):
+            pending, resolved_path = {}, None
+            for key, rec in old_actions.items():
+                if not isinstance(rec, dict) or rec.get('status') != 'pending':
                     continue
-                if not isinstance(record, dict) or not isinstance(record.get('attempts'), int):
-                    raise CheckpointError(f'网络重试次数格式异常：{path}')
+                resolved_path = resolved_path or str(path.resolve())
+                token = source_token(path, key, rec, resolved_path=resolved_path)
+                if token not in resolved and not (isolated and is_isolated(isolated, path, key, rec)):
+                    pending[key] = dict(rec, origin={'path': str(path), 'action': key, 'token': token})
+            groups = _continuation_groups(old_actions, actions, pending)
+            for (key, carried), group in zip(pending.items(), groups):
+                for label, context in group:
+                    actions[label] = dict(deepcopy(context), continuation_context=path.parent.name)
+                actions[key] = merge_pending_action(actions.get(key, {}), carried)
+            budgets = previous.get('network_retries', {})
+            if not isinstance(budgets, dict):
+                raise CheckpointError(f'网络重试记录格式异常：{path}')
+            keys = sorted(pending) if budgets else []
+            for label, record in budgets.items():
+                if label not in pending and not _has_prefix(keys, label + '_network_'):
+                    continue
+                attempts = _retry_count(record, path)
                 retries = current.setdefault('network_retries', {})
-                existing = retries.get(label)
-                if existing is None:
+                if not isinstance(retries, dict):
+                    raise CheckpointError(f'网络重试记录格式异常：{state.account_paths[name]}')
+                if label not in retries:
                     retries[label] = deepcopy(record)
                     retries[label].setdefault('source_day', path.parent.name)
-                elif record['attempts'] > existing.get('attempts', 0):
-                    existing['attempts'] = record['attempts']
-                    existing['verified'] = False
+                elif attempts > _retry_count(retries[label], state.account_paths[name]):
+                    retries[label].update(attempts=attempts, verified=False)
             if any(key.startswith(('arena_', 'daily_arena_')) for key in pending):
                 old_global = read_checkpoint(state.directory / (path.parent.name + '.json'))
                 request = old_global.get('arena_requests', {}).get(name)
@@ -343,15 +394,30 @@ def restore_actions(state):
                     state.global_state.setdefault('arena_requests', {}).setdefault(name, deepcopy(request))
 
 
-def resolve_action(state, name, action, detail):
-    origin = state.accounts[name].get('actions', {}).get(action, {}).get('origin')
-    if not isinstance(origin, dict) or not origin.get('token'):
-        return
-    from hyol_scheduler import atomic_json, now_iso
-    path = state.directory / 'checkpoint_resolutions.json'
+def read_resolutions(directory):
+    path = directory / 'checkpoint_resolutions.json'
     records = read_checkpoint(path)
+    for token, row in records.items():
+        if (not token.strip() or not isinstance(row, dict) or row.get('token') != token
+                or not isinstance(row.get('resolved_at'), str) or not row['resolved_at'].strip()):
+            raise CheckpointError(f'动作结清凭据异常，保留原记录：{path}')
+    return records
+
+
+def resolve_action(state, name, action, detail, *, save_receipt=None):
+    """Validate both journals first, then publish the receipt before retiring its source."""
+    origin = state.accounts[name].get('actions', {}).get(action, {}).get('origin')
+    if origin is None and save_receipt is None:
+        return
+    if (not isinstance(origin, dict) or not isinstance(origin.get('token'), str)
+            or not origin['token'].strip() or origin.get('action', action) != action):
+        raise CheckpointError('跨日动作来源异常，保留原记录：' + action)
+    from hyol_scheduler import atomic_json, now_iso
+    records = read_resolutions(state.directory)
+    if save_receipt is not None:
+        save_receipt()
     records[origin['token']] = dict(origin, account=name, resolved_at=now_iso(), detail=detail)
-    atomic_json(path, records)
+    atomic_json(state.directory / 'checkpoint_resolutions.json', records)
 
 
 def encode_mask(mask):
@@ -361,11 +427,25 @@ def encode_mask(mask):
 
 
 def decode_mask(value, shape):
+    return _decode_mask(value, shape, packed=False)
+
+
+def _decode_mask(value, shape, *, packed):
+    """Keep whole-role comparisons packed, with the same padding and shape rules."""
     import base64
     import numpy as np
     try:
-        bits = np.unpackbits(np.frombuffer(base64.b64decode(value, validate=True), dtype=np.uint8))
-        return bits[:shape[0]*shape[1]].reshape(shape).astype(bool)
+        raw = base64.b64decode(value, validate=True)
+        size = shape[0]*shape[1]
+        if (packed and len(shape) == 2 and all(type(n) is int and 1 <= n <= 512 for n in shape)
+                and len(raw)*8 >= size):
+            bits = int.from_bytes(raw[:(size+7)//8], 'big') & (-1 << (-size % 8))
+            return shape, bits, bits.bit_count()
+        mask = np.unpackbits(np.frombuffer(raw, dtype=np.uint8))[:size].reshape(shape).astype(bool)
+        if packed:
+            from hyol_vision import pack_mask
+            return pack_mask(mask)
+        return mask
     except (ValueError, TypeError) as exc:
         raise CheckpointError('身份断点格式异常，不能关联账号') from exc
 
@@ -390,220 +470,279 @@ def register_identity_materials(scheduler):
 _identity_templates = None
 
 
-def _identity_layout(frame, templates=None):
-    """Known modal title and X permit dimmed glyphs; identity gates stay strict."""
+def _identity_search(frame, templates):
     import hyol_scheduler as hs
-    global _identity_templates
-    if _identity_templates is None:
-        _identity_templates = hs.TemplateStore(.98)
-    templates = templates or _identity_templates
-    def matches(name, roi, threshold=.98):
-        path = hs.ASSETS / name
-        return path.exists() and templates.match(frame, path, roi, threshold=threshold)[0]
-    spring = (matches('hot_spring_title_current.bmp', (780, 230, 1100, 430))
-              and matches('hot_spring_panel_close.bmp', (550, 70, 1650, 450)))
-    managed = (matches('managed_settings_title_current.bmp', (750, 190, 1170, 290))
-               and matches('managed_settings_close_current.bmp', (1320, 230, 1450, 330)))
-    managed_card = (managed
-                    and matches('managed_first_card_prompt_current.bmp', (800,490,1120,570))
-                    and matches('managed_first_card_confirm_current.bmp', (800,565,950,625)))
-    welfare = (matches('welfare_title_current.bmp', (1120,230,1320,380))
-               and matches('welfare_close_current.bmp', (1320,250,1450,350)))
-    # Mail dims the role strip to the same 77/255 white peak as the daily
-    # panel. Require the known title and its own X before compensating; an
-    # arbitrary dark dialog must still fail the original identity gates.
-    mail = ((matches('mail_ready_anchor.bmp', (801,199,1101,369))
-             and matches('mail_close.bmp', (1300,230,1420,350)))
-            or (matches('mail_warehouse_anchor.bmp', (801,199,1101,389))
-                and matches('mail_warehouse_close.bmp', (1174,259,1275,359))))
-    anniversary = (matches('anniversary_deadline_20261105.bmp', (735,325,940,355))
-                   and (matches('anniversary_title_20261105.bmp', (880,210,1180,310))
-                        or matches('anniversary_catalogue_title_20261105.bmp', (880,210,1180,310)))
-                   and matches('anniversary_close_20261105.bmp', (1325,280,1370,325)))
-    weekend = ((matches('daruma_weekend_page.bmp', (850,230,1180,360))
-                and matches('daruma_weekend_close.bmp', (1290,260,1420,370)))
-               or (matches('daruma_game_page.bmp', (920,220,1300,325))
-                   and matches('daruma_game_close_core_20261109.bmp',(1340,300,1380,340))))
-    puzzle = ((matches('puzzle_select_title.bmp', hs.VIEW)
-               and matches('puzzle_select_close.bmp', hs.VIEW))
-              or (matches('puzzle_game_anchor.bmp', hs.VIEW)
-                  and matches('puzzle_game_close.bmp', hs.VIEW)))
-    transformation = (matches('treasure_transformation_seal_current.bmp', (760,470,1170,640))
-                      and matches('treasure_transformation_duration_current.bmp', (760,470,1170,640)))
-    group = (matches('group_title_current.bmp', (850,210,1100,290))
-             and matches('team_instance_close.bmp', (1370,240,1460,330)))
-    wanted = (matches('wanted_team_anchor.bmp', (500,200,1450,850))
-              and matches('wanted_close_current.bmp', (1310,290,1400,390)))
-    strong = (matches('strong_reward_label_core_current.bmp', (700,800,960,850))
-              and matches('team_activity_close.bmp', (1300,280,1420,390), .95))
-    daily = ((matches('daily_practice_anchor.bmp', (951,119,1501,369))
-              or matches('daily_practice_title_core_current.bmp',(1190,140,1420,275)))
-             and matches('daily_practice_close.bmp', (1370,200,1460,280)))
-    recharge = (matches('interference_recharge_title_20261022.bmp',(900,235,1250,325))
-                and matches('interference_recharge_close_20261022.bmp',(1290,285,1350,350)))
-    public_room = (matches('team_public_room_title_current.bmp',(900,230,1100,315))
-                   and matches('team_room_close.bmp',(1360,250,1450,340)))
-    quiz_close = matches('quiz_close.bmp', (1250,325,1350,410), .95)
-    quiz = (quiz_close and (matches('quiz_page.bmp', (820,380,1060,450))
-            or (matches('quiz_zero.bmp',(1150,413,1250,445))
-                and matches('quiz_solo_layout.bmp',(0,160,300,300)))))
-    treasure = (matches('treasure_page_anchor.bmp', (560,250,1380,810))
-                and matches('treasure_close.bmp', (1290,295,1370,375)))
-    treasure_result = ((matches('treasure_result_anchor.bmp',(760,440,1170,670),.96)
-                        and matches('treasure_result_confirm.bmp',(880,570,1040,650),.96))
-                       or (matches('treasure_reward_title_20261030.bmp',(850,480,1080,535))
-                           and matches('treasure_reward_left_corner_20261030.bmp',(760,450,1170,510))
-                           and matches('treasure_reward_right_corner_20261030.bmp',(760,450,1170,510))
-                           and matches('treasure_result_confirm.bmp',(880,570,1040,650))))
-    from hyol_treasure_recognition import trap_layout
-    treasure_trap = trap_layout(frame, templates) is not None
-    training_record = (matches('training_record_title.bmp',(390,120,770,280))
-                       and matches('training_record_close.bmp',(1350,215,1420,290),.95))
-    escort = (matches('escort_page_title.bmp',hs.VIEW,.97)
-              and matches('escort_close.bmp',hs.VIEW,.97))
-    escort_support = (matches('escort_support_title.bmp',hs.VIEW,.98)
-                      and matches('escort_depart.bmp',hs.VIEW,.98))
-    escort_delivery = (matches('escort_delivery_title.bmp',hs.VIEW,.98)
-                       and matches('escort_delivery_task.bmp',hs.VIEW,.98)
-                       and matches('escort_delivery_reward.bmp',hs.VIEW,.98))
-    from hyol_team_invitation import inspect as inspect_invitation
-    invitation = inspect_invitation(frame,templates) is not None
-    canyon = matches('identity_wanted_canyon_map_title_current.bmp',(1700,110,1850,145))
-    roi = hs.IDENTITY_ROI
-    if any(matches(name, (106,75,139,105)) for name in (
-            'identity_team_badge_core_current.bmp', 'identity_team_badge_core_forest_current.bmp')):
-        roi = (roi[0]+15, roi[1], roi[2]+15, roi[3])
-    return roi, 25 if managed_card or escort_support else 56 if welfare or mail or anniversary or weekend or puzzle or group or wanted or strong or daily or public_room or recharge or quiz or treasure or treasure_result or treasure_trap or training_record or escort or escort_delivery or invitation else 50 if spring or managed or transformation else 145 if canyon else hs.IDENTITY_TEXT_THRESHOLD
-
-
-def current_identity_crop(frame, templates=None):
-    roi, _threshold = _identity_layout(frame, templates)
-    return frame.crop(roi)
-
-
-def _bright_identity_mask(frame, templates=None):
-    """Skip modal searches only when every existing path gives the same mask.
-
-    With a 255 white peak the dim-compensation factor is exactly one. The
-    saturation boundary and canyon's distinct threshold retain the old path.
-    No frame, title or role decision is cached across captures.
-    """
-    import hyol_scheduler as hs
-    import numpy as np
     global _identity_templates
     if templates is None:
         if _identity_templates is None:
             _identity_templates = hs.TemplateStore(.98)
         templates = _identity_templates
-    def matches(name, roi):
-        path = hs.ASSETS/name
-        return path.exists() and templates.match(frame,path,roi,threshold=.98)[0]
-    roi = hs.IDENTITY_ROI
-    if any(matches(name,(106,75,139,105)) for name in (
-            'identity_team_badge_core_current.bmp','identity_team_badge_core_forest_current.bmp')):
-        roi = (roi[0]+15,roi[1],roi[2]+15,roi[3])
-    crop = frame.crop(roi)
-    rgb = np.asarray(crop.convert('RGB'),dtype=np.int16)
-    minimum = rgb[12:].min(axis=2)
-    if int(minimum.max()) != 255:
-        return None
-    saturation = rgb[12:].max(axis=2)-minimum
-    if ((minimum >= hs.IDENTITY_TEXT_THRESHOLD)
-            & (saturation == hs.IDENTITY_TEXT_SATURATION+1)).any():
-        return None
-    if matches('identity_wanted_canyon_map_title_current.bmp',(1700,110,1850,145)):
-        return None
-    mask = hs.identity_text_mask(crop,threshold=hs.IDENTITY_TEXT_THRESHOLD)
-    mask[:12,:] = 0
-    return mask
+
+    native = hs._standard_store(templates) and templates.byte_search
+    if native and isinstance(frame, hs.Image.Image) and frame.mode in ('RGB', 'L'):
+        # Exact matching already rejects blank crops cheaply. A uniform preview
+        # only selects that algorithm and never supplies a recognition result.
+        native = frame.resize((4, 3), hs.Image.Resampling.NEAREST).getcolors(1) is None
+
+    def matches(name, roi, threshold=.98):
+        path = hs.ASSETS / name
+        full = roi == hs.VIEW and type(templates) is hs.TemplateStore
+        if not full and not path.exists():
+            return False
+        if native or full:
+            return templates.presence(frame, roi)(path, threshold)
+        return templates.match(frame, path, roi, threshold=threshold)[0]
+    return templates, matches
+
+
+def _identity_roi(matches):
+    import hyol_scheduler as hs
+    x, y, right, bottom = hs.IDENTITY_ROI
+    if any(matches(name, (106,75,139,105)) for name in (
+            'identity_team_badge_core_current.bmp', 'identity_team_badge_core_forest_current.bmp')):
+        return x+15, y, right+15, bottom
+    return hs.IDENTITY_ROI
+
+
+def _canyon(matches):
+    return matches('identity_wanted_canyon_map_title_current.bmp',(1700,110,1850,145))
+
+
+# A single title does not prove the dimming overlay. Each group must match
+# in full, with the original region and any per-control threshold.
+_LOCAL_PANELS = (
+    (('welfare_close_current.bmp', (1320,250,1450,350)), ('welfare_title_current.bmp', (1120,230,1320,380))),
+    (('mail_close.bmp', (1300,230,1420,350)), ('mail_ready_anchor.bmp', (801,199,1101,369))),
+    (('mail_warehouse_close.bmp', (1174,259,1275,359)), ('mail_warehouse_anchor.bmp', (801,199,1101,389))),
+    (('daruma_weekend_close.bmp', (1290,260,1420,370)), ('daruma_weekend_page.bmp', (850,230,1180,360))),
+    (('daruma_game_close_core_20261109.bmp', (1340,300,1380,340)), ('daruma_game_page.bmp', (920,220,1300,325))),
+    (('team_instance_close.bmp', (1370,240,1460,330)), ('group_title_current.bmp', (850,210,1100,290))),
+    (('strong_reward_label_core_current.bmp', (700,800,960,850)), ('team_activity_close.bmp', (1300,280,1420,390), .95)),
+    (('team_room_close.bmp', (1360,250,1450,340)), ('team_public_room_title_current.bmp', (900,230,1100,315))),
+    (('interference_recharge_close_20261022.bmp', (1290,285,1350,350)),
+     ('interference_recharge_title_20261022.bmp', (900,235,1250,325))),
+    (('treasure_result_confirm.bmp', (880,570,1040,650), .96), ('treasure_result_anchor.bmp', (760,440,1170,670), .96)),
+    (('treasure_reward_title_20261030.bmp', (850,480,1080,535)),
+     ('treasure_result_confirm.bmp', (880,570,1040,650)),
+     ('treasure_reward_left_corner_20261030.bmp', (760,450,1170,510)),
+     ('treasure_reward_right_corner_20261030.bmp', (760,450,1170,510))),
+    (('training_record_close.bmp', (1350,215,1420,290), .95), ('training_record_title.bmp', (390,120,770,280))),
+)
+
+
+def _identity_level(frame, templates, matches, *, shared_dim=False):
+    """Prefer local anchors when every verified dim level yields the same mask."""
+    import hyol_scheduler as hs
+    from hyol_treasure_recognition import trap_layout
+    from hyol_team_invitation import inspect as inspect_invitation
+
+    managed = (matches('managed_settings_title_current.bmp', (750,190,1170,290))
+               and matches('managed_settings_close_current.bmp', (1320,230,1450,330)))
+
+    def support():
+        return matches('escort_support_title.bmp', hs.VIEW) and matches('escort_depart.bmp', hs.VIEW)
+
+    def light():
+        return (managed
+                or (matches('hot_spring_title_current.bmp', (780,230,1100,430))
+                    and matches('hot_spring_panel_close.bmp', (550,70,1650,450)))
+                or (matches('treasure_transformation_seal_current.bmp', (760,470,1170,640))
+                    and matches('treasure_transformation_duration_current.bmp', (760,470,1170,640))))
+
+    if (managed and matches('managed_first_card_prompt_current.bmp', (800,490,1120,570))
+            and matches('managed_first_card_confirm_current.bmp', (800,565,950,625))):
+        return 25
+    if not shared_dim and support():
+        return 25
+    if any(all(matches(*anchor) for anchor in group) for group in _LOCAL_PANELS):
+        return 56
+    if (matches('anniversary_deadline_20261105.bmp', (735,325,940,355))
+            and (matches('anniversary_title_20261105.bmp', (880,210,1180,310))
+                 or matches('anniversary_catalogue_title_20261105.bmp', (880,210,1180,310)))
+            and matches('anniversary_close_20261105.bmp', (1325,280,1370,325))):
+        return 56
+    if (matches('daily_practice_close.bmp', (1370,200,1460,280))
+            and (matches('daily_practice_title_core_current.bmp', (1190,140,1420,275))
+                 or matches('daily_practice_anchor.bmp', (951,119,1501,369)))):
+        return 56
+    if (matches('quiz_close.bmp', (1250,325,1350,410), .95)
+            and (matches('quiz_page.bmp', (820,380,1060,450))
+                 or (matches('quiz_zero.bmp', (1150,413,1250,445))
+                     and matches('quiz_solo_layout.bmp', (0,160,300,300))))):
+        return 56
+    if trap_layout(frame, templates) is not None or inspect_invitation(frame, templates) is not None:
+        return 56
+    if shared_dim and light():
+        return 50
+    if shared_dim and support():
+        return 25
+    if ((matches('wanted_close_current.bmp', (1310,290,1400,390))
+         and matches('wanted_team_anchor.bmp', (500,200,1450,850)))
+            or (matches('treasure_close.bmp', (1290,295,1370,375))
+                and matches('treasure_page_anchor.bmp', (560,250,1380,810)))):
+        return 56
+    for group, floor in (
+            (('puzzle_select_title.bmp', 'puzzle_select_close.bmp'), .98),
+            (('puzzle_game_anchor.bmp', 'puzzle_game_close.bmp'), .98),
+            (('escort_page_title.bmp', 'escort_close.bmp'), .97),
+            (('escort_delivery_title.bmp', 'escort_delivery_task.bmp', 'escort_delivery_reward.bmp'), .98)):
+        if all(matches(name, hs.VIEW, floor) for name in group):
+            return 56
+    if not shared_dim and light():
+        return 50
+    return 145 if _canyon(matches) else hs.IDENTITY_TEXT_THRESHOLD
+
+
+def _identity_layout(frame, templates=None):
+    templates, matches = _identity_search(frame, templates)
+    return _identity_roi(matches), _identity_level(frame, templates, matches)
+
+
+def current_identity_crop(frame, templates=None):
+    # Modal brightness affects classification only, never the name position.
+    _, matches = _identity_search(frame, templates)
+    return frame.crop(_identity_roi(matches))
 
 
 def current_identity_mask(frame, templates=None):
     import hyol_scheduler as hs
     import numpy as np
+    from hyol_vision import channel_bounds
     if templates is not None:
         from hyol_arena_3v3 import identity_mask
-        activity_mask=identity_mask(frame,templates)
-        if activity_mask is not None:return activity_mask
-    bright = _bright_identity_mask(frame,templates)
-    if bright is not None:
-        return bright
-    roi, threshold = _identity_layout(frame, templates)
-    crop = frame.crop(roi)
-    if threshold in (25, 50, 56):
-        # Only positively identified modal pages authorize dim compensation.
-        # Their overlay opacity varies (today's daily page has a white peak
-        # of 77/255). Scale brightness and saturation together so the original
-        # glyph definition survives the overlay without admitting colored map
-        # pixels. Account score and ambiguity thresholds remain unchanged.
-        rgb = np.asarray(crop.convert('RGB'), dtype=np.int16)
-        peak = int(rgb[12:].min(axis=2).max())
-        # The enrolled card confirmation adds a second dim layer (23/255
-        # white peak live). Its complete text, panel and button authorize the
-        # same proportional compensation; arbitrary dark dialogs do not.
-        if peak >= (16 if threshold == 25 else 32):
-            factor = peak/255.
-            mask = ((rgb.min(axis=2) >= hs.IDENTITY_TEXT_THRESHOLD*factor)
-                    & ((rgb.max(axis=2)-rgb.min(axis=2))
-                       <= hs.IDENTITY_TEXT_SATURATION*factor+1)).astype(np.uint8)
-        else:
-            mask = hs.identity_text_mask(crop, threshold=threshold)
+        activity_mask = identity_mask(frame, templates)
+        if activity_mask is not None:
+            return activity_mask
+    templates, matches = _identity_search(frame, templates)
+    low, high = channel_bounds(frame.crop(_identity_roi(matches)))
+    # Ignore the animated map edge above the name, including rows 8–11.
+    mask = np.zeros(low.shape, np.uint8)
+    low, saturation = low[12:], (high-low)[12:]
+    peak = int(low.max())
+    if peak < 16:
+        return mask
+    normal = (low >= hs.IDENTITY_TEXT_THRESHOLD) & (saturation <= hs.IDENTITY_TEXT_SATURATION)
+    factor = peak/255.
+    dim = ((low >= hs.IDENTITY_TEXT_THRESHOLD*factor)
+           & (saturation <= hs.IDENTITY_TEXT_SATURATION*factor+1))
+    if np.array_equal(normal, dim) and (not (normal & (low < 145)).any() or not _canyon(matches)):
+        mask[12:] = normal
+        return mask
+    # The double overlay allows compensation from 16, other verified modal
+    # pages from 32. Below 32, levels 50 and 56 cannot contain bright text.
+    level = _identity_level(frame, templates, matches, shared_dim=peak >= 32)
+    if level in (25, 50, 56):
+        if peak >= 32 or level == 25:
+            mask[12:] = dim
     else:
-        mask = hs.identity_text_mask(crop, threshold=threshold)
-    # Rows 8-11 are the animated map edge above the fixed name glyphs. A
-    # bright repaint there disproportionately changes the narrow server score.
-    # Keep the glyph threshold and assignment floor unchanged.
-    mask[:12, :] = 0
+        mask[12:] = normal & (low >= level)
     return mask
 
 
-def identity_mask_scores(mask, identities):
+def identity_scorer():
+    """Reuse only exact glyph data within one observation batch."""
+    from functools import cache
     import hyol_scheduler as hs
-    scores = {}
-    for name, value in identities.items():
-        reference = decode_mask(value['mask'], tuple(value['shape']))
-        if reference.shape != mask.shape:
+    from hyol_vision import pack_mask, packed_f1
+
+    def split(mask):
+        w = hs.IDENTITY_SERVER_WIDTH
+        return mask.shape, pack_mask(mask[:, :w]), pack_mask(mask[:, w:])
+
+    @cache
+    def reference(value, shape):
+        return split(decode_mask(value, shape))
+
+    @cache
+    def score(current, value, shape):
+        ref = reference(value, shape)
+        if current[0] != ref[0]:
             raise CheckpointError('身份素材尺寸与当前归一化窗口不一致')
-        # Score the server and role glyphs separately. Including the server a
-        # second time in the whole-crop term can make another role on the same
-        # server qualify when that role's tab is absent.
-        scores[name] = (.6*hs.mask_f1(reference[:, :hs.IDENTITY_SERVER_WIDTH], mask[:, :hs.IDENTITY_SERVER_WIDTH])
-                        + .4*hs.mask_f1(reference[:, hs.IDENTITY_SERVER_WIDTH:], mask[:, hs.IDENTITY_SERVER_WIDTH:]))
+        # The server must not count again in the role glyph score.
+        return .6*packed_f1(current[1], ref[1]) + .4*packed_f1(current[2], ref[2])
+
+    def scores(mask, identities):
+        if not identities:
+            return {}
+        current = split(mask)
+        result = {}
+        for name, data in identities.items():
+            value, shape = data['mask'], tuple(data['shape'])
+            try:
+                if not isinstance(value, (str, bytes)):
+                    value = memoryview(value).tobytes()
+                result[name] = score(current, value, shape)
+            except TypeError as exc:
+                raise CheckpointError('身份断点格式异常，不能关联账号') from exc
+        return result
+
     return scores
+
+
+def identity_mask_scores(mask, identities):
+    return identity_scorer()(mask, identities)
+
+
+def best_two_assignments(score_rows, names, *, minimum=None):
+    """Return the top two distinct assignments as (total, column indices)."""
+    from functools import cache
+    # Reserve the current column before estimating each later row. Letting
+    # the later rows compete for the same remaining column is an upper bound.
+    # Add right to left to preserve the original floating-point tie order.
+    rows = list(score_rows)
+    if len(rows) > len(names):
+        return ()
+    suffix = [0.] * len(names)
+    for index in reversed(range(len(rows))):
+        row = rows[index]
+        choices = [(row[name], i) for i, name in enumerate(names)
+                   if minimum is None or not row[name] < minimum]
+        if not choices:
+            return ()
+        rows[index] = sorted(((value + suffix[i], i, value) for value, i in choices), reverse=True)
+        if index:
+            top, winner = max(choices)
+            second = max((v for v, i in choices if i != winner), default=-float('inf'))
+            suffix = [(second if i == winner else top) + bound for i, bound in enumerate(suffix)]
+
+    @cache
+    def best_two(row, used):
+        if row == len(rows):
+            return ((0., ()),)
+        best = []
+        for upper, i, value in rows[row]:
+            if len(best) == 2 and (upper, i) <= (best[1][0], best[1][1][0]):
+                break  # No later choice can improve the score or the tie-break.
+            if used & (1 << i):
+                continue
+            best.extend((value + score, (i,) + tail)
+                        for score, tail in best_two(row+1, used | (1 << i)))
+            best.sort(reverse=True)
+            del best[2:]
+        return tuple(best)
+
+    result = best_two(0, 0)
+    best_two.cache_clear()
+    return result
+
+
+def assign_identity_scores(matrix, identities):
+    # Below-floor names cannot be credible runners-up just by sharing a server.
+    names = tuple(identities)
+    ranked = best_two_assignments(matrix.values(), names, minimum=.92)
+    if not ranked:
+        return {}, matrix, 0.
+    gap = ranked[0][0]-ranked[1][0] if len(ranked) > 1 else 1.
+    mapping = {slot: names[index] for slot, index in zip(matrix, ranked[0][1])}
+    return ({} if gap < .08 else mapping), matrix, gap
 
 
 def joint_identity_assignment(masks, identities):
     """Require a unique one-to-one glyph assignment; never fill an unknown slot."""
-    from functools import lru_cache
     if not masks or len(masks) > len(identities) or any(int(mask.sum()) < 50 for mask in masks.values()):
         return {}, {}, 0.
-    slots, names = tuple(masks), tuple(identities)
-    matrix = {slot: identity_mask_scores(masks[slot], identities) for slot in slots}
-
-    @lru_cache(None)
-    def best_two(row, used):
-        if row == len(slots):
-            return ((0., ()),)
-        candidates = []
-        for index, name in enumerate(names):
-            if used & (1 << index):
-                continue
-            # A below-floor name cannot identify this role and must not be a
-            # credible runner-up merely because it shares the server prefix.
-            if matrix[slots[row]][name] < .92:
-                continue
-            for score, tail in best_two(row+1, used | (1 << index)):
-                candidates.append((matrix[slots[row]][name]+score, (index,)+tail))
-        return tuple(sorted(candidates, reverse=True)[:2])
-
-    ranked = best_two(0, 0)
-    if not ranked:
-        return {}, matrix, 0.
-    gap = ranked[0][0]-ranked[1][0] if len(ranked) > 1 else 1.
-    mapping = {slot: names[index] for slot, index in zip(slots, ranked[0][1])}
-    if gap < .08 or any(matrix[slot][name] < .92 for slot, name in mapping.items()):
-        return {}, matrix, gap
-    return mapping, matrix, gap
+    scores = identity_scorer()
+    return assign_identity_scores({slot:scores(mask, identities) for slot, mask in masks.items()}, identities)
 
 
 def match_identity(frame, identities):
@@ -636,9 +775,12 @@ def bind_current_identity(scheduler, anonymous):
         first_name, first_mask = match_identity(first_frame, identities)
     old = scheduler.state.accounts[anonymous.name]
     old_mask = old.get('identity_mask')
-    if old_mask and int(first_mask.sum()) >= 30:
-        if hs.mask_f1(decode_mask(old_mask, first_mask.shape), first_mask) < .92:
+    def check_previous(mask):
+        if old_mask and hs.mask_f1(decode_mask(old_mask, mask.shape), mask) < .92:
             raise hs.PendingError('匿名标签角色已变化，保留旧断点，禁止关联')
+
+    if old_mask and int(first_mask.sum()) >= 30:
+        check_previous(first_mask)
     if automatic or not first_name:
         if old.get('actions') and not old_mask:
             raise hs.PendingError('匿名旧断点没有身份素材，不能凭标签序号恢复')
@@ -647,8 +789,7 @@ def bind_current_identity(scheduler, anonymous):
             first_name = bind_visible_identity(scheduler, anonymous)
             identities = scheduler._dynamic_identity_materials
             first_mask = scheduler._dynamic_identity_masks[anonymous.index]
-            if old_mask and hs.mask_f1(decode_mask(old_mask, first_mask.shape), first_mask) < .92:
-                raise hs.PendingError('匿名标签角色已变化，保留旧断点，禁止关联')
+            check_previous(first_mask)
         else:
             if int(first_mask.sum()) >= 30:
                 old['identity_mask'] = encode_mask(first_mask)
@@ -659,18 +800,15 @@ def bind_current_identity(scheduler, anonymous):
     if automatic:
         if scheduler.offline_dialog_visible(second_frame):
             raise hs.AccountOffline(anonymous, '当前标签显示掉线弹窗')
-        if scheduler._generic_active_tab_x(second_frame) != anonymous.tab_x:
-            raise hs.PendingError('复核身份时当前标签变化，未关联断点')
+        hs.pending_if(scheduler._generic_active_tab_x(second_frame) != anonymous.tab_x, '复核身份时当前标签变化，未关联断点')
         mask = current_identity_mask(second_frame, scheduler.templates)
         masks = {**scheduler._dynamic_identity_masks, anonymous.index: mask}
         mapping, _scores, _gap = joint_identity_assignment(masks, identities)
-        if mapping != scheduler._dynamic_identity_names:
-            raise hs.PendingError('账号身份联合复核不一致，未关联断点')
+        hs.pending_if(mapping != scheduler._dynamic_identity_names, '账号身份联合复核不一致，未关联断点')
         second_name = mapping.get(anonymous.index)
     else:
         second_name, mask = match_identity(second_frame, identities)
-    if second_name != first_name or hs.mask_f1(first_mask, mask) < .92:
-        raise hs.PendingError('账号身份两帧不一致，未关联断点')
+    hs.pending_if(second_name != first_name or hs.mask_f1(first_mask, mask) < .92, '账号身份两帧不一致，未关联断点')
     if old.get('actions') and not old_mask:
         raise hs.PendingError('唯一账号已确认，但匿名旧动作缺身份证据，须先对账')
     account = hs.Account(anonymous.index, first_name, anonymous.tab_x)

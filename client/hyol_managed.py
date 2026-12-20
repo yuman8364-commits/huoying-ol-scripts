@@ -1,4 +1,5 @@
 """Start managed mode with the user's existing in-game settings unchanged."""
+import hyol_scheduler as hs
 TITLE = 'managed_settings_title_current.bmp'
 TITLE_ROI = (750,190,1170,290)
 TITLE_ORIGIN = (875,224)
@@ -26,14 +27,13 @@ def task_settled_for_managed(runner, task):
     rec = runner.record(task)
     if not rec.get('home_returned') or rec.get('followup_check_due'):
         return False
-    if rec.get('status') == 'done' and rec.get('task_completed'):
-        if task == 'daruma':
-            from hyol_daruma_task import verified
-            return verified(rec)
-        if task == 'escort':
-            from hyol_escort import verified
-            return verified(rec)
-        return task != 'training_record' or rec.get('all_goals_complete') is True
+    if rec.get('status') == 'done':
+        # Old managed handoffs had no ranking counters. Preserve their handoff
+        # only, never treat them as proof of a completed ranking request.
+        if task == 'ranking' and 'remaining' not in rec and 'zero_verified' not in rec:
+            return rec.get('task_completed') is True and rec.get('home_returned') is True
+        from hyol_daily_common import task_complete
+        return task_complete(task, rec)
     if (task != 'arena' or rec.get('status') != 'pending'
             or rec.get('outcome') != 'quota_exhausted' or rec.get('task_completed') is not False
             or type(rec.get('tickets_remaining')) is not int or rec['tickets_remaining'] != 0):
@@ -65,7 +65,7 @@ def active_observation(s, frame):
 
 def first_card_prompt_visible(s, frame):
     """The complete first-day card text and its own button must agree."""
-    return all(s.template(name, roi, frame, threshold=.98)[0] for name,roi in (
+    return all(hs.visible(s, name, roi, frame, threshold=.98) for name,roi in (
         (TITLE, TITLE_ROI), (CARD_PROMPT, CARD_PROMPT_ROI),
         (CARD_CONFIRM, CARD_CONFIRM_ROI)))
 
@@ -73,35 +73,28 @@ def first_card_prompt_visible(s, frame):
 def validate_card_intent(s, account):
     """Tie the card confirmation to this day's original start receipt."""
     from pathlib import Path
-    import re
-    import hyol_scheduler as hs
-    actions = s.state.accounts[account.name].get('actions', {})
-    budget = s.state.accounts[account.name].get('network_retries', {}).get('start_managed', {})
-    attempts = budget.get('attempts')
+    from hyol_network_retry import read_chain
+    ledger, budget, numbered = read_chain(s, account, 'start_managed')
+    attempts = budget.get('attempts', 0)
     day = s.state.day
-    if (isinstance(attempts, bool) or not isinstance(attempts, int) or not 1 <= attempts <= 3
-            or budget.get('source_day') != day):
+    if not attempts or budget.get('source_day') != day:
         raise hs.PendingError('托管卡确认缺少本日原启动预算，未点击')
-    receipts = [(key,row) for key,row in actions.items()
-                if re.fullmatch(r'start_managed_network_\d+', key)
-                and isinstance(row, dict) and row.get('status') == 'pending']
-    if not receipts:
-        raise hs.PendingError('托管卡确认没有对应未决启动，未点击')
-    for key,row in receipts:
-        number = int(key.rsplit('_', 1)[1])
-        if (not 1 <= number <= attempts or row.get('origin') or row.get('checkpoint_conflict')
+    receipts = [(n, row) for n, row in numbered.items() if row['status'] == 'pending']
+    hs.require_observation(receipts, '托管卡确认没有对应未决启动，未点击')
+    for number, row in receipts:
+        evidence = row.get('before_evidence')
+        if (number > attempts or row.get('origin')
                 or not str(row.get('updated_at', '')).startswith(day+'T')
-                or not Path(row.get('before_evidence', '')).is_file()):
+                or not isinstance(evidence, str) or not Path(evidence).is_file()):
             raise hs.PendingError('托管原启动凭据有冲突或缺失，未确认托管卡')
-    previous = actions.get(CARD_ACTION, {})
-    if previous and (previous.get('origin') or previous.get('checkpoint_conflict')
-                     or not str(previous.get('updated_at', '')).startswith(day+'T')):
+    previous = ledger['actions'].get(CARD_ACTION, {})
+    if (not isinstance(previous, dict) or previous and (previous.get('origin') or previous.get('checkpoint_conflict')
+            or not str(previous.get('updated_at', '')).startswith(day+'T'))):
         raise hs.PendingError('托管卡原确认凭据存在冲突，保留待核实')
 
 
 def confirm_first_card(s, account, frame):
     """Send one audited confirmation; disappearance alone never proves success."""
-    import hyol_scheduler as hs
     if not first_card_prompt_visible(s, frame):
         return False
     validate_card_intent(s, account)
@@ -112,11 +105,9 @@ def confirm_first_card(s, account, frame):
         validate_card_intent(s, account)
         return (s.state.action_status(account.name, CARD_ACTION) == 'new'
                 and first_card_prompt_visible(s, fresh))
-    if not s.click_template(account, CARD_CONFIRM, CARD_CONFIRM_ROI, 50,16,
-            CARD_ACTION, [TITLE, CARD_PROMPT, CARD_CONFIRM], irreversible=True,
-            threshold=.98, anchor_threshold=.98,
-            frame_predicate=still_current):
-        raise hs.PendingError('托管卡确认提示在点击前变化，未重复启动')
+    hs.require_click(s, account, CARD_CONFIRM, CARD_CONFIRM_ROI, 50, 16, CARD_ACTION,
+                     [TITLE, CARD_PROMPT, CARD_CONFIRM], irreversible=True, threshold=.98, anchor_threshold=.98,
+                     frame_predicate=still_current, missing='托管卡确认提示在点击前变化，未重复启动')
     s.event('managed_first_card_confirmation_sent', account,
             detail='本日原启动对应的1张已有托管卡确认已发送，等待托管中十帧核实')
     return True
@@ -127,7 +118,6 @@ def reconcile_card_confirmation(s, account):
     if s.state.action_status(account.name, CARD_ACTION) == 'pending':
         # The start network receipts may already be committed, so validate the
         # card receipt itself here rather than inventing another start intent.
-        import hyol_scheduler as hs
         row = s.state.accounts[account.name]['actions'][CARD_ACTION]
         if (row.get('origin') or row.get('checkpoint_conflict')
                 or not str(row.get('updated_at', '')).startswith(s.state.day+'T')):
@@ -137,10 +127,8 @@ def reconcile_card_confirmation(s, account):
 
 def option_rois(s, checkbox_roi, label_roi, frame):
     """Keep each label and checkbox attached to the positively identified panel."""
-    import hyol_scheduler as hs
     ok, _score, x, y = s.template(TITLE, TITLE_ROI, frame, threshold=.98)
-    if not ok:
-        raise hs.PendingError('托管设置正文或消费选项未确认')
+    hs.require_observation(ok, '托管设置正文或消费选项未确认')
     dx, dy = x-TITLE_ORIGIN[0], y-TITLE_ORIGIN[1]
     def shifted(roi):
         return roi[0]+dx, roi[1]+dy, roi[2]+dx, roi[3]+dy
@@ -150,7 +138,7 @@ def option_rois(s, checkbox_roi, label_roi, frame):
 def stopped_panel_visible(s, frame):
     """Require the known panel and orange start control, never badge absence alone."""
     import numpy as np
-    if not s.template(TITLE, TITLE_ROI, frame, threshold=.98)[0]:
+    if not hs.visible(s, TITLE, TITLE_ROI, frame, threshold=.98):
         return False
     ok, _score, x, y = s.template('managed_start_button.bmp', (651,619,1051,919), frame, threshold=.98)
     if not ok:
@@ -163,14 +151,13 @@ def stopped_panel_visible(s, frame):
 
 
 def option_state(s, key, checkbox_roi, label_roi, frame):
-    import hyol_scheduler as hs
     checkbox_roi, label_roi = option_rois(s, checkbox_roi, label_roi, frame)
     label = 'managed_spend_'+key+'_label.bmp'
-    if (not s.template(TITLE, TITLE_ROI, frame, threshold=.98)[0]
-            or not s.template(label, label_roi, frame, threshold=.98)[0]):
+    if (not hs.visible(s, TITLE, TITLE_ROI, frame, threshold=.98)
+            or not hs.visible(s, label, label_roi, frame, threshold=.98)):
         raise hs.PendingError('托管设置正文或消费选项未确认：'+key)
-    checked = s.template(CHECKED, checkbox_roi, frame, threshold=.98)[0]
-    unchecked = s.template(UNCHECKED, checkbox_roi, frame, threshold=.98)[0]
+    checked = hs.visible(s, CHECKED, checkbox_roi, frame, threshold=.98)
+    unchecked = hs.visible(s, UNCHECKED, checkbox_roi, frame, threshold=.98)
     if checked == unchecked:
         raise hs.PendingError('托管消费选项状态未知或冲突：'+key)
     return 'checked' if checked else 'unchecked'
@@ -178,10 +165,8 @@ def option_state(s, key, checkbox_roi, label_roi, frame):
 
 def preserve_existing_options(s, account):
     """Observe the start panel; never inspect/toggle settings as an execution gate."""
-    import hyol_scheduler as hs
     frame = s.capture()
-    if not stopped_panel_visible(s, frame):
-        raise hs.PendingError('托管面板标题或开始按钮未确认；未更改任何设置')
+    hs.require_observation(stopped_panel_visible(s, frame), '托管面板标题或开始按钮未确认；未更改任何设置')
     evidence = s.save_raw_evidence(frame, account, 'managed_settings_preserved', 'observed')
     s.event('managed_settings_preserved', account, evidence=str(evidence),
             detail='沿用游戏内现有设置，仅开始托管；设置修改点击0')
@@ -196,15 +181,14 @@ def prepare_non_spending_options(s, account):
 def exit_visible_status(s, account, frame):
     """Stop the small in-game status panel before managed movement changes it."""
     import time
-    import hyol_scheduler as hs
     from hyol_navigation import hot_spring_visible,home_visible
     title='managed_status_title_current.bmp'
     button='managed_status_exit_current.bmp'
     title_roi=(40,600,180,665)
     button_roi=(100,675,215,740)
     def visible(current):
-        return (s.template(title,title_roi,current,threshold=.98)[0]
-                and s.template(button,button_roi,current,threshold=.98)[0])
+        return (hs.visible(s, title,title_roi,current,threshold=.98)
+                and hs.visible(s, button,button_roi,current,threshold=.98))
     records=s.state.accounts[account.name]
     row=records.get('managed_status_exit',{})
     pending=row.get('status')=='pending'
@@ -224,9 +208,8 @@ def exit_visible_status(s, account, frame):
         before=str(s.save_raw_evidence(frame,account,'managed_status_exit','before'))
         row=dict(status='pending',phase='exit_requested',before_evidence=before,at=hs.now_iso())
         records['managed_status_exit']=row;s.state.save_account(account.name)
-        if not s.click_template(account,button,button_roi,36,12,action,[title,button],
-                irreversible=True,threshold=.98,anchor_threshold=.98):
-            raise hs.PendingError('退出托管按钮在点击前变化，保留退出请求')
+        hs.require_click(s, account, button, button_roi, 36, 12, action, [title,button], irreversible=True,
+                         threshold=.98, anchor_threshold=.98, missing='退出托管按钮在点击前变化，保留退出请求')
     deadline=time.monotonic()+10;stable=0
     while time.monotonic()<deadline:
         s.check_stop();frame=s.capture()

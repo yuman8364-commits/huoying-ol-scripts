@@ -1,10 +1,10 @@
 """Weekend Daruma challenge. All coordinates are normalized 1920x1032 client pixels."""
 from __future__ import annotations
 
+from collections import deque
 import statistics
 import time
 import atexit
-import ctypes
 from pathlib import Path
 from dataclasses import dataclass
 from datetime import datetime
@@ -13,12 +13,16 @@ import numpy as np
 from PIL import Image, ImageGrab
 
 import hyol_scheduler as hs
+from hyol_daily_common import checkpoint
+from hyol_opencv import native_cv2 as cv2
+from hyol_gdi import GDISurface
 
 
 HOTSPOT = (450, 69, 550, 145)
 # Limited-time activities rotate the menu rows. Match the same text template
 # anywhere in the proven left menu rather than assuming its September row.
 MENU = (475, 340, 690, 745)
+CATALOGUE_ARROWS = (('list_down', (595, 753, 645, 800)), ('list_up', (515, 753, 565, 800)))
 WEEKEND_PAGE = (880, 245, 1190, 360)
 GAME_PAGE = (920, 220, 1300, 325)
 REWARD_DIGIT = (1289, 642, 1317, 666)
@@ -33,77 +37,14 @@ BOTTOM_TRACK_ROI = (900, 615, 1200, 690)
 OBTAINED_SLOTS = tuple((754, 402 + 45 * i, 798, 444 + 45 * i) for i in range(6))
 
 
-class _BarCapture:
+class _BarCapture(GDISurface):
     """Reusable screen-sized GDI surface for the timing bar only."""
-
-    class _BitmapInfoHeader(ctypes.Structure):
-        _fields_ = [('size', ctypes.c_uint32), ('width', ctypes.c_int32),
-                    ('height', ctypes.c_int32), ('planes', ctypes.c_uint16),
-                    ('bits_per_pixel', ctypes.c_uint16), ('compression', ctypes.c_uint32),
-                    ('image_size', ctypes.c_uint32), ('x_pixels_per_meter', ctypes.c_int32),
-                    ('y_pixels_per_meter', ctypes.c_int32), ('colors_used', ctypes.c_uint32),
-                    ('colors_important', ctypes.c_uint32)]
-
-    def __init__(self, bounds: tuple[int, int, int, int]):
-        self.bounds = bounds
-        self.width = bounds[2] - bounds[0]
-        self.height = bounds[3] - bounds[1]
-        self.user32 = ctypes.windll.user32
-        self.gdi32 = ctypes.windll.gdi32
-        self.user32.GetDC.argtypes = [ctypes.c_void_p]
-        self.user32.GetDC.restype = ctypes.c_void_p
-        self.user32.ReleaseDC.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
-        self.gdi32.CreateCompatibleDC.argtypes = [ctypes.c_void_p]
-        self.gdi32.CreateCompatibleDC.restype = ctypes.c_void_p
-        self.gdi32.CreateDIBSection.argtypes = [ctypes.c_void_p, ctypes.POINTER(self._BitmapInfoHeader),
-                                                 ctypes.c_uint, ctypes.POINTER(ctypes.c_void_p),
-                                                 ctypes.c_void_p, ctypes.c_uint]
-        self.gdi32.CreateDIBSection.restype = ctypes.c_void_p
-        self.gdi32.SelectObject.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
-        self.gdi32.SelectObject.restype = ctypes.c_void_p
-        self.gdi32.BitBlt.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int,
-                                     ctypes.c_int, ctypes.c_int, ctypes.c_void_p,
-                                     ctypes.c_int, ctypes.c_int, ctypes.c_uint32]
-        self.gdi32.BitBlt.restype = ctypes.c_int
-        self.gdi32.DeleteObject.argtypes = [ctypes.c_void_p]
-        self.gdi32.DeleteDC.argtypes = [ctypes.c_void_p]
-        self.screen_dc = self.user32.GetDC(None)
-        self.memory_dc = self.gdi32.CreateCompatibleDC(self.screen_dc)
-        header = self._BitmapInfoHeader(ctypes.sizeof(self._BitmapInfoHeader), self.width,
-                                        -self.height, 1, 32, 0, self.width * self.height * 4,
-                                        0, 0, 0, 0)
-        self.bits = ctypes.c_void_p()
-        self.bitmap = self.gdi32.CreateDIBSection(self.screen_dc, ctypes.byref(header),
-                                                   0, ctypes.byref(self.bits), None, 0)
-        if not (self.screen_dc and self.memory_dc and self.bitmap and self.bits.value):
-            self.close()
-            raise hs.SafetyError('达摩低延迟截图设备初始化失败')
-        self.old_bitmap = self.gdi32.SelectObject(self.memory_dc, self.bitmap)
-        self.pixel_buffer = (ctypes.c_uint8 * (self.width * self.height * 4)).from_address(self.bits.value)
+    error = hs.SafetyError
+    init_error = bind_error = '达摩低延迟截图设备初始化失败'
+    copy_error = '达摩低延迟判定条截图失败'
 
     def capture(self) -> tuple[np.ndarray, float, float]:
-        began = time.perf_counter()
-        ok = self.gdi32.BitBlt(self.memory_dc, 0, 0, self.width, self.height,
-                               self.screen_dc, self.bounds[0], self.bounds[1], 0x00CC0020)
-        ended = time.perf_counter()
-        if not ok:
-            raise hs.SafetyError('达摩低延迟判定条截图失败')
-        bgra = np.ctypeslib.as_array(self.pixel_buffer).reshape(self.height, self.width, 4)
-        rgb = bgra[:, :, 2::-1].copy().astype(np.int16)
-        return rgb, (began + ended) / 2, ended - began
-
-    def close(self) -> None:
-        if getattr(self, 'memory_dc', None) and getattr(self, 'old_bitmap', None):
-            self.gdi32.SelectObject(self.memory_dc, self.old_bitmap)
-        if getattr(self, 'bitmap', None):
-            self.gdi32.DeleteObject(self.bitmap)
-            self.bitmap = None
-        if getattr(self, 'memory_dc', None):
-            self.gdi32.DeleteDC(self.memory_dc)
-            self.memory_dc = None
-        if getattr(self, 'screen_dc', None):
-            self.user32.ReleaseDC(None, self.screen_dc)
-            self.screen_dc = None
+        return self._capture(dtype=np.int16, include_conversion=False)
 
 
 _bar_capture: _BarCapture | None = None
@@ -141,15 +82,13 @@ def _single_digit(r, prefix: str, roi: tuple[int, int, int, int], frame: Image.I
 
 def reward_remaining(r, frame: Image.Image | None = None) -> int:
     frame = frame or r.scheduler.capture()
-    if not _visible(r, 'daruma_weekend_page.bmp', WEEKEND_PAGE, frame, .93):
-        raise hs.PendingError('达摩剩余奖励次数读取时，周末福利页未确认')
+    hs.require_observation(_visible(r, 'daruma_weekend_page.bmp', WEEKEND_PAGE, frame, .93), '达摩剩余奖励次数读取时，周末福利页未确认')
     return _single_digit(r, 'daruma_reward_digit_', REWARD_DIGIT, frame)
 
 
 def chance_remaining(r, frame: Image.Image | None = None) -> int:
     frame = frame or r.scheduler.capture()
-    if not _visible(r, 'daruma_game_page.bmp', GAME_PAGE, frame, .93):
-        raise hs.PendingError('达摩今日剩余机会读取时，挑战页未确认')
+    hs.require_observation(_visible(r, 'daruma_game_page.bmp', GAME_PAGE, frame, .93), '达摩今日剩余机会读取时，挑战页未确认')
     return _single_digit(r, 'daruma_chance_digit_', CHANCE_DIGIT, frame)
 
 
@@ -157,24 +96,25 @@ def _stable_count(read, r) -> int:
     first = read(r)
     r.scheduler.wait_interruptible(.25)
     second = read(r)
-    if first != second:
-        raise hs.PendingError(f'达摩次数尚未稳定：{first}→{second}')
+    hs.pending_if(first != second, f'达摩次数尚未稳定：{first}→{second}')
     return second
 
 
-def _catalogue_arrow_enabled(s, key, roi, frame):
-    from hyol_anniversary import name,color_fraction
-    asset=name(key)
-    ok,_score,x,y=s.template(asset,roi,frame,threshold=.98)
-    if not ok:return False
-    with Image.open(hs.ASSETS/asset) as marker:
-        width,height=marker.size
-    return color_fraction(frame,(x,y,x+width,y+height),'gold')>.04
+def _catalogue_arrow_enabled(s, key, roi, frame, *, standalone=False):
+    from hyol_anniversary import name, color_fraction
+    asset = name(key)
+    ok, _, x, y = (s.match(frame, asset, roi, .98) if standalone
+                   else s.template(asset, roi, frame, threshold=.98))
+    if not ok:
+        return False
+    with Image.open(s.asset(asset) if standalone else hs.ASSETS/asset) as marker:
+        width, height = marker.size
+    return color_fraction(frame, (x, y, x+width, y+height), 'gold') > .04
 
 
 def _find_weekend_catalogue(r, menu_asset):
     """Search the verified rotating catalogue with bounded, guarded paging."""
-    from hyol_anniversary import shell_visible, matches, color_fraction, name, _move_clear
+    from hyol_anniversary import shell_visible, name, _move_clear
     s, visited = r.scheduler, set()
     frame = s.capture()
     for page in range(4):
@@ -183,14 +123,11 @@ def _find_weekend_catalogue(r, menu_asset):
         if not shell_visible(s, frame):
             return False
         signature = hs.image_hash(frame.crop(MENU))
-        selected = None
-        for key, roi in (('list_down', (595,753,645,800)), ('list_up', (515,753,565,800))):
+        for key, roi in CATALOGUE_ARROWS:
             if ((signature,key) not in visited and _catalogue_arrow_enabled(s,key,roi,frame)):
-                selected = key, roi
                 break
-        if selected is None:
+        else:
             return False
-        key, roi = selected
         visited.add((signature,key))
         if not s.click_template(r.account,name(key),roi,12,12,
                 'daruma_catalogue_'+key+'_'+str(page+1),[name('shell')],
@@ -202,10 +139,8 @@ def _find_weekend_catalogue(r, menu_asset):
         _move_clear(s)
         s.wait_interruptible(.3)
         frame=s.capture()
-        if not shell_visible(s,frame):
-            raise hs.PendingError('周末活动目录翻页后页面未核实，保留原页面')
-        if hs.image_hash(frame.crop(MENU)) == signature:
-            raise hs.PendingError('周末活动目录翻页未推进，停止重复点击并保留页面')
+        hs.require_observation(shell_visible(s,frame), '周末活动目录翻页后页面未核实，保留原页面')
+        hs.pending_if(hs.image_hash(frame.crop(MENU)) == signature, '周末活动目录翻页未推进，停止重复点击并保留页面')
         r.event('daruma_catalogue_page_observed',page=page+2,
                 detail='已核实活动目录翻页，继续查找周末活动文字')
     return _visible(r,menu_asset,MENU,frame,.95 if menu_asset.endswith('_core.bmp') else .91)
@@ -215,37 +150,33 @@ def _open_weekend(r) -> None:
     from hyol_anniversary import shell_visible
     s = r.scheduler
     frame = s.capture()
-    if _visible(r, 'daruma_game_page.bmp', GAME_PAGE, frame, .93):
-        return
-    if _visible(r, 'daruma_weekend_page.bmp', WEEKEND_PAGE, frame, .93):
+    if (_visible(r, 'daruma_game_page.bmp', GAME_PAGE, frame, .93)
+            or _visible(r, 'daruma_weekend_page.bmp', WEEKEND_PAGE, frame, .93)):
         return
     from hyol_navigation import home_visible
     if home_visible(s, frame):
         r.return_to_main()
         frame = s.capture()
     if not shell_visible(s,frame):
-        if not s.main_ready(frame):
-            raise hs.PendingError('达摩入口要求当前账号在木叶主界面或已核实的达摩页面')
+        hs.require_observation(s.main_ready(frame), '达摩入口要求当前账号在木叶主界面或已核实的达摩页面')
         r.click('daruma_hotspot.bmp', HOTSPOT, 27, 27, 'daruma_open_hotspot',
                 ['anchor_top_menu.bmp'], threshold=.91)
     # The catalogue animates in after the hotspot click. Wait for the stable
     # text core, rather than choosing a legacy full-row asset from that first
     # transitional frame (the timed badge can cover its right edge).
-    menu_asset=('daruma_weekend_menu_core.bmp' if (hs.ASSETS/'daruma_weekend_menu_core.bmp').is_file()
-                else 'daruma_weekend_menu.bmp')
+    core = (hs.ASSETS / 'daruma_weekend_menu_core.bmp').is_file()
+    menu_asset = 'daruma_weekend_menu_core.bmp' if core else 'daruma_weekend_menu.bmp'
+    threshold = .95 if core else .91
     try:
-        from hyol_anniversary import shell_visible
         deadline = time.monotonic() + 8
         while True:
             frame = s.capture()
-            if _visible(r,menu_asset,MENU,frame,.95 if menu_asset.endswith('_core.bmp') else .91):
+            if _visible(r, menu_asset, MENU, frame, threshold):
                 break
             if shell_visible(s,frame):
-                if not _find_weekend_catalogue(r,menu_asset):
-                    raise hs.PendingError('已核实活动目录，但其中未找到周末活动')
+                hs.require_observation(_find_weekend_catalogue(r,menu_asset), '已核实活动目录，但其中未找到周末活动')
                 break
-            if time.monotonic() >= deadline:
-                raise hs.PendingError('活动目录加载后仍未确认，保留原页面')
+            hs.pending_if(time.monotonic() >= deadline, '活动目录加载后仍未确认，保留原页面')
             s.wait_interruptible(.2)
     except hs.PendingError as exc:
         # Opening the hotspot can leave its initial activity over the role
@@ -255,7 +186,7 @@ def _open_weekend(r) -> None:
         from hyol_identity_overlays import inspect, dismiss_identity_overlays
         frame = getattr(s, '_last_frame', None)
         frame = frame if frame is not None else s.capture()
-        from hyol_anniversary import shell_visible, _close
+        from hyol_anniversary import _close
         catalogue = shell_visible(s,frame)
         overlay = inspect(s, frame)
         if not catalogue and (overlay is None or overlay[0] != 'recharge_activity'):
@@ -278,9 +209,8 @@ def _open_weekend(r) -> None:
                 entry_evidence=str(evidence), task_credit=False, reward_credit=False)
         raise hs.PendingError('达摩当前可见活动菜单未确认周末活动；已关闭已核实活动页并回村，'
                               f'原任务保留pending；截图={evidence}') from exc
-    r.click(menu_asset, MENU, 30 if menu_asset.endswith('_core.bmp') else 65,
-            8 if menu_asset.endswith('_core.bmp') else 15,'daruma_open_weekend',
-            [menu_asset],threshold=.95 if menu_asset.endswith('_core.bmp') else .91)
+    r.click(menu_asset, MENU, 30 if core else 65, 8 if core else 15,
+            'daruma_open_weekend', [menu_asset], threshold=threshold)
     r.wait('daruma_weekend_page.bmp', WEEKEND_PAGE, 8)
 
 
@@ -288,8 +218,7 @@ def _go_game(r) -> None:
     frame = r.scheduler.capture()
     if _visible(r, 'daruma_game_page.bmp', GAME_PAGE, frame, .93):
         return
-    if not _visible(r, 'daruma_weekend_page.bmp', WEEKEND_PAGE, frame, .93):
-        raise hs.PendingError('达摩挑战入口页未确认')
+    hs.require_observation(_visible(r, 'daruma_weekend_page.bmp', WEEKEND_PAGE, frame, .93), '达摩挑战入口页未确认')
     r.click('daruma_go.bmp', (1190, 635, 1330, 710), 47, 18, 'daruma_go',
             ['daruma_weekend_page.bmp'], threshold=.91)
     r.wait('daruma_game_page.bmp', GAME_PAGE, 8)
@@ -346,56 +275,65 @@ def moving_column(baseline: np.ndarray, frame: np.ndarray) -> int | None:
 def _flame_columns(frame: np.ndarray) -> list[int]:
     # The flame is brighter than all five static bar bands. Starting the game
     # repaints several wide bands, so pre-game frame subtraction is unreliable.
-    red, green, blue = frame[:, :, 0], frame[:, :, 1], frame[:, :, 2]
-    score = ((red >= 220) & (green >= 155) & (blue < 115)).sum(axis=0)
-    mask = score >= 5
-    groups: list[tuple[int, int]] = []
-    start = None
-    for x, active in enumerate(mask):
-        if active and start is None:
-            start = x
-        elif not active and start is not None:
-            groups.append((start, x))
-            start = None
-    if start is not None:
-        groups.append((start, len(mask)))
-    narrow = [(a, b) for a, b in groups if 5 <= b - a <= 30 and int(score[a:b].max()) >= 8]
-    return [BAR[0] + int((a + b - 1) / 2) for a, b in narrow]
+    if cv2 is not None and frame.size and frame.shape[2] == 3 and frame.dtype in (np.uint8, np.int16):
+        mask = cv2.inRange(frame, (220, 155, -32768), (32767, 32767, 114))
+        score = cv2.reduce(mask, 0, cv2.REDUCE_SUM, dtype=cv2.CV_32S)[0] // 255
+    else:
+        red, green, blue = frame[:, :, 0], frame[:, :, 1], frame[:, :, 2]
+        score = ((red >= 220) & (green >= 155) & (blue < 115)).sum(axis=0)
+    # Pad both ends so edge-touching runs also have two transitions.
+    selected = np.concatenate(([False], score >= 5, [False]))
+    edges = np.flatnonzero(selected[1:] != selected[:-1])
+    return [BAR[0] + int((a + b - 1) // 2) for a, b in edges.reshape(-1, 2)
+            if 5 <= b - a <= 30 and score[a:b].max() >= 8]
 
 
 def judgment_column_from_trace(path: str) -> int | None:
     with np.load(path) as trace:
-        frames = trace['frames']
-        left, top, right, bottom = (int(x) for x in trace['roi'])
-        if not (left <= BAR[0] and top <= BAR[1] and right >= BAR[2] and bottom >= BAR[3]):
-            return None
-        fixed: list[int] = []
-        for frame in frames:
-            bar = frame[BAR[1]-top:BAR[3]-top, BAR[0]-left:BAR[2]-left]
-            columns = _flame_columns(bar.astype(np.int16))
-            near = [x for x in columns if abs(x-TARGET_X) <= 95]
-            far = [x for x in columns if abs(x-TARGET_X) >= 150]
-            if len(near) == 1 and far:
-                fixed.append(near[0])
+        return _trace_judgment(trace['frames'], trace['roi'])
+
+
+def _trace_judgment(frames, roi):
+    left, top, right, bottom = map(int, roi)
+    if not (left <= BAR[0] and top <= BAR[1] and right >= BAR[2] and bottom >= BAR[3]):
+        return None
+    fixed = []
+    for frame in frames:
+        bar = frame[BAR[1]-top:BAR[3]-top, BAR[0]-left:BAR[2]-left]
+        columns = _flame_columns(bar if bar.dtype == np.uint8 else bar.astype(np.int16, copy=False))
+        near = [x for x in columns if abs(x - TARGET_X) <= 95]
+        if len(near) == 1 and any(abs(x - TARGET_X) >= 150 for x in columns):
+            fixed.append(near[0])
     if len(fixed) < 3 or max(fixed) - min(fixed) > 8:
         return None
     return int(round(statistics.median(fixed)))
+
+
+def _white_pixels(frame):
+    red, green, blue = frame.transpose(2, 0, 1)
+    return (red >= 210) & (green >= 210) & (blue >= 210)
+
+
+def _white_columns(frame, cv):
+    if cv is not None and frame.shape[2:] == (3,) and frame.dtype in (np.uint8, np.int16):
+        mask = cv.inRange(frame, (210, 210, 210), (32767, 32767, 32767))
+        return cv.reduce(mask, 0, cv.REDUCE_SUM, dtype=cv.CV_32S)[0] >= 2*255
+    mask = _white_pixels(frame) if frame.shape[2:] == (3,) else (frame[:, :, :3] >= 210).all(2)
+    return mask.sum(0) >= 2
 
 
 def bottom_selected(frame: np.ndarray) -> bool:
     if frame.shape != (BOTTOM_SELECTION[3] - BOTTOM_SELECTION[1],
                        BOTTOM_SELECTION[2] - BOTTOM_SELECTION[0], 3):
         return False
-    white = (frame[:, :, :3] >= 210).all(axis=2)
-    return int(white.sum()) >= 180
+    return int(np.count_nonzero(_white_pixels(frame))) >= 180
 
 
 def selected_bottom_bounds(frame: np.ndarray) -> tuple[int, int] | None:
     if frame.shape != (BOTTOM_TRACK_ROI[3] - BOTTOM_TRACK_ROI[1],
                        BOTTOM_TRACK_ROI[2] - BOTTOM_TRACK_ROI[0], 3):
         return None
-    bright = (frame[:, :, :3] >= 210).all(axis=2)
-    columns = np.flatnonzero(bright.sum(axis=0) >= 2)
+    columns = np.flatnonzero(_white_columns(frame, cv2))
     if len(columns) < 65:
         return None
     left = BOTTOM_TRACK_ROI[0] + int(columns[0])
@@ -406,13 +344,14 @@ def selected_bottom_bounds(frame: np.ndarray) -> tuple[int, int] | None:
 
 
 def obtained_count(before: Image.Image, current: Image.Image) -> int:
-    first = np.asarray(before.convert('RGB'), dtype=np.int16)
-    now = np.asarray(current.convert('RGB'), dtype=np.int16)
+    left, top, _, _ = OBTAINED_SLOTS[0]
+    region = left, top, *OBTAINED_SLOTS[-1][2:]
+    first, now = (hs.rgb_region(frame, region) for frame in (before, current))
     filled = []
     for x1, y1, x2, y2 in OBTAINED_SLOTS:
-        difference = float(np.abs(first[y1:y2, x1:x2] - now[y1:y2, x1:x2]).mean())
-        filled.append(difference >= 30.0)
-    if any(filled[i] and not all(filled[:i]) for i in range(1, len(filled))):
+        area = np.s_[y1-top:y2-top, x1-left:x2-left]
+        filled.append(float(np.abs(first[area] - now[area]).mean()) >= 30.0)
+    if filled != sorted(filled, reverse=True):
         raise hs.PendingError(f'达摩奖励图标顺序异常：{filled}')
     return sum(filled)
 
@@ -426,29 +365,50 @@ class Motion:
     capture_seconds: float
 
 
+def _sweep_fit(samples, *, forward):
+    # The pointer teleports to the left edge at the end of a sweep. Fit only
+    # the current uninterrupted sweep; adjacent-frame deltas are too noisy.
+    recent = []
+    for row in reversed(samples):
+        if recent:
+            x = recent[-1][1]
+            if forward and row[1] == x:
+                recent[-1] = row  # retain the first capture of a repeated position
+                continue
+            if len(recent) == 40 or (forward and x < row[1]-30) or abs(x-row[1]) > 100:
+                break
+        recent.append(row)
+    recent.reverse()
+    if forward and recent:
+        # Keep up to forty distinct positions from this same sweep. At 30 Hz,
+        # 0.65s supplied too few points to resolve the final seven-pixel band;
+        # 1.3s averages Flash's quantized positions without weakening any fit,
+        # direction, prediction-horizon or uncertainty gate.
+        cutoff = recent[-1][0] - 1.3
+        recent = [row for row in recent if row[0] >= cutoff]
+    if len(recent) < 6 or recent[-1][0] - recent[0][0] < .18:
+        return None
+    dtype = None if forward else float
+    start = recent[0][0]
+    ts = np.asarray([row[0]-start for row in recent], dtype=dtype)
+    xs = np.asarray([row[1] for row in recent], dtype=dtype)
+    velocity, intercept = np.polyfit(ts, xs, 1)
+    errors = xs - (velocity*ts + intercept)
+    residual = float(np.abs(errors).max())
+    if not 80 <= (velocity if forward else abs(velocity)) <= 2500 or residual > (7 if forward else 9):
+        return None
+    return recent, ts, velocity, velocity*ts[-1]+intercept, errors, residual
+
+
 def estimate_motion(samples: list[tuple[float, int, float]]) -> Motion | None:
     if len(samples) < 6:
         return None
-    recent = samples[-40:]
-    # The pointer teleports to the left edge at the end of a sweep. Fit only
-    # the current uninterrupted sweep; adjacent-frame deltas are too noisy.
-    for i in range(len(recent) - 1, 0, -1):
-        if abs(recent[i][1] - recent[i - 1][1]) > 100:
-            recent = recent[i:]
-            break
-    if len(recent) < 6 or recent[-1][0] - recent[0][0] < .18:
+    fit = _sweep_fit(samples, forward=False)
+    if fit is None:
         return None
-    elapsed = np.asarray([row[0] - recent[0][0] for row in recent], dtype=float)
-    positions = np.asarray([row[1] for row in recent], dtype=float)
-    velocity, intercept = np.polyfit(elapsed, positions, 1)
-    if float(np.max(np.abs(positions - (velocity * elapsed + intercept)))) > 9:
-        return None
-    if not 80 <= abs(velocity) <= 2500:
-        return None
-    captured_at, _observed_x, capture_seconds = recent[-1]
-    fitted_x = int(round(velocity * elapsed[-1] + intercept))
-    return Motion(fitted_x, velocity, 1 if velocity > 0 else -1,
-                  captured_at, capture_seconds)
+    recent, _, velocity, x, _, _ = fit
+    captured_at, _, capture_seconds = recent[-1]
+    return Motion(int(round(x)), velocity, 1 if velocity > 0 else -1, captured_at, capture_seconds)
 
 
 def predicted_hit_seconds(motion: Motion, target_x: int, latency_seconds: float,
@@ -469,13 +429,12 @@ def _pointer_still_moving(s, baseline: np.ndarray) -> bool:
     return a is not None and b is not None and abs(a - b) >= 4
 
 
-def _fast_strike(r, motion: Motion, delay: float, click_label: str) -> float | None:
+def _fast_strike(r, motion: Motion, delay: float, click_label: str, *, expected_point=None) -> float | None:
     s = r.scheduler
     if s.no_content_clicks or s.active != r.account:
         raise hs.SafetyError('达摩敲击没有当前账号内容点击权限')
     _trusted_geometry(s)
-    if s.state.action_status(r.account.name, click_label) != 'new':
-        raise hs.PendingError('达摩敲击动作结果未核实，禁止重复输入')
+    hs.pending_if(s.state.action_status(r.account.name, click_label) != 'new', '达摩敲击动作结果未核实，禁止重复输入')
     target_at = time.perf_counter() + delay
     s.state.set_action(r.account.name, click_label, 'pending',
                        f'敲击前落盘 x={motion.x},v={motion.velocity:.1f},dir={motion.direction}')
@@ -488,10 +447,11 @@ def _fast_strike(r, motion: Motion, delay: float, click_label: str) -> float | N
     s.check_stop()
     _trusted_geometry(s)
     s.check_input_pause()
+    if expected_point is None:
+        raise hs.SafetyError('未确认达摩敲击的鼠标位置')
+    hs.Win32.verify_pointer(s.hwnd, *expected_point)
     t = time.perf_counter()
-    hs.Win32.user32.mouse_event(hs.Win32.MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
-    time.sleep(.018)
-    hs.Win32.user32.mouse_event(hs.Win32.MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
+    hs.Win32.press_left(.018)
     s.click_count += 1
     s.content_click_count += 1
     post_bar, post_at, _post_duration = _raw_bar(s)
@@ -507,7 +467,7 @@ def _fast_strike(r, motion: Motion, delay: float, click_label: str) -> float | N
     return t
 
 
-def _record_strike_animation(r, action: str) -> str:
+def _record_strike_animation(r, action: str, *, analyze=False):
     """Capture a short read-only trace so an ambiguous hit can be reviewed."""
     trace_roi = (740, 420, 1340, 785)
     geometry = _trusted_geometry(r.scheduler)
@@ -528,31 +488,52 @@ def _record_strike_animation(r, action: str) -> str:
     directory = hs.LOGS / 'daruma_traces'
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / f'{action}.npz'
-    np.savez_compressed(path, frames=np.stack(frames), timestamps=np.asarray(timestamps),
+    captured = np.stack(frames)
+    del frames
+    np.savez_compressed(path, frames=captured, timestamps=np.asarray(timestamps),
                         roi=np.asarray(trace_roi), screen_roi=np.asarray(capture.bounds),
                         window=np.asarray(geometry.window), content=np.asarray(geometry.content))
-    return str(path)
+    # Preserve the compressed replay; the live path already owns those pixels.
+    return (str(path), _trace_judgment(captured, trace_roi)) if analyze else str(path)
+
+
+def _close_game(r, action):
+    r.click('daruma_game_close.bmp', (1330, 288, 1385, 345), 16, 16, action, ['daruma_game_page.bmp'])
+    _open_weekend(r)
+
+
+def _game_over(r, frame):
+    return _visible(r, 'daruma_game_over.bmp', (925, 415, 1170, 510), frame, .84)
+
+
+def _bottom_bounds(s):
+    geometry = _trusted_geometry(s)
+    bounds = _screen_roi(geometry, BOTTOM_TRACK_ROI)
+    frame = ImageGrab.grab(bbox=bounds, all_screens=True).convert('RGB')
+    if geometry != _trusted_geometry(s) or frame.size != (bounds[2]-bounds[0], bounds[3]-bounds[1]):
+        raise hs.SafetyError('达摩采样期间窗口位置或截图尺寸变化')
+    l, t, r, b = BOTTOM_TRACK_ROI
+    if frame.size != (r-l, b-t):
+        frame = frame.resize((r-l, b-t), Image.Resampling.BILINEAR)
+    return selected_bottom_bounds(np.asarray(frame))
 
 
 def _play_once(r, before_reward: int, before_chance: int, *, resume: bool = False) -> None:
     s, rec = r.scheduler, r.record('weekend')
-    index = int(rec.get('attempts_started', 0)) if resume else int(rec.get('attempts_started', 0)) + 1
+    index = int(rec.get('attempts_started', 0)) + (0 if resume else 1)
     base = f'daruma_{hs.slug(r.account.name)}_{s.state.day}_{index}'
     start_action = base + '_start'
     start_status = s.state.action_status(r.account.name, start_action)
-    if (resume and start_status not in ('pending', 'done')) or (not resume and start_status != 'new'):
-        raise hs.PendingError('达摩上局动作未对账；禁止重复启动或敲击')
+    hs.require_observation(start_status in (('pending', 'done') if resume else ('new',)),
+                           '达摩上局动作未对账；禁止重复启动或敲击')
     frame = s.capture()
     if resume:
         pre_path = rec.get('last_before_evidence', '')
-        if not pre_path:
-            raise hs.PendingError('达摩续局缺少开始前证据，不能猜测机会数')
+        hs.require_observation(pre_path, '达摩续局缺少开始前证据，不能猜测机会数')
     else:
         pre_path = s.save_raw_evidence(frame, r.account, base + '_before', 'before')
-        rec['hits_verified'] = 0
-        rec.update(last_before_evidence=str(pre_path), last_chance_before=before_chance,
-                   last_reward_before=before_reward)
-        r.save()
+        checkpoint(r, rec, hits_verified=0, last_before_evidence=str(pre_path),
+                   last_chance_before=before_chance, last_reward_before=before_reward)
     with Image.open(pre_path) as image:
         before_game = image.convert('RGB')
     observed = obtained_count(before_game, frame)
@@ -561,132 +542,132 @@ def _play_once(r, before_reward: int, before_chance: int, *, resume: bool = Fals
         prior_root = base + ('_strike' if recorded == 0 else f'_strike_{observed}')
         retry = int(rec.get('layer_retry', 0))
         prior = prior_root if retry == 0 else f'{prior_root}_retry_{retry}'
-        if s.state.action_status(r.account.name, prior) != 'pending':
-            raise hs.PendingError('达摩奖励图标增加，但上一敲击动作状态不符')
+        hs.pending_if(s.state.action_status(r.account.name, prior) != 'pending', '达摩奖励图标增加，但上一敲击动作状态不符')
         s.commit_action(r.account, prior, f'已获得图标{recorded}→{observed}')
-        rec['hits_verified'] = observed
-        rec['layer_retry'] = 0
         recorded = observed
-        r.save()
+        checkpoint(r, rec, hits_verified=observed, layer_retry=0)
     elif observed != recorded:
         raise hs.PendingError(f'达摩已获得图标与断点不符：画面{observed}，断点{recorded}')
-    if observed == len(OBTAINED_SLOTS) and _visible(
-            r, 'daruma_game_over.bmp', (925, 415, 1170, 510), frame, .84):
+
+    def settle(*, strike=None, stopped_x=None, motion=None, gained=None):
+        # A six-icon receipt is already aligned with the last verified action.
+        # Ordinary game-over needs both a stopped flame and a one-reward decrease.
+        six_icons = strike is None
+        evidence = rec['last_after_evidence']
+        current_chance = _stable_count(chance_remaining, r)
+        if current_chance >= before_chance:
+            raise hs.PendingError('达摩结算页机会变化未核实' if six_icons else f'达摩敲击后机会未减少，结果不明：{evidence}')
+        if s.state.action_status(r.account.name, start_action) == 'pending':
+            s.commit_action(r.account, start_action, f'游戏机会{before_chance}→{current_chance}')
+        if six_icons:
+            checkpoint(r, rec, six_icons_verified=True, game_over_verified=True,
+                       final_game_evidence=evidence, last_chance_after=current_chance)
+        elif s.state.action_status(r.account.name, strike) == 'pending':
+            s.commit_action(r.account, strike, f'游戏已结束，图标{recorded}→{gained}，奖励待核实')
+        _close_game(r, base + '_close')
+        current_reward = _stable_count(reward_remaining, r)
+        offset = 0 if six_icons else stopped_x - TARGET_X
+        if abs(offset) > 10 and motion is not None:
+            adjustment = offset / motion.velocity
+            rec['timing_correction_seconds'] = round(max(-.08, min(.08,
+                float(rec.get('timing_correction_seconds', 0.0)) + adjustment)), 5)
+            r.event('daruma_timing_adjusted', stopped_x=stopped_x,
+                    direction=motion.direction, correction=rec['timing_correction_seconds'])
+        if current_reward != before_reward - 1:
+            hs.pending_if(six_icons, f'达摩六图标结算后奖励次数未按1减少：{before_reward}→{current_reward}')
+            checkpoint(r, rec, remaining=current_reward)
+            if current_reward == before_reward and current_chance > 0:
+                r.event('daruma_miss_verified', reward_remaining=current_reward,
+                        chance_remaining=current_chance, stopped_x=stopped_x, evidence=evidence)
+                return
+            raise hs.PendingError(f'达摩敲击未核实奖励次数减少1：{before_reward}→{current_reward}；证据：{evidence}')
+        hs.pending_if(abs(offset) > 10, f'达摩奖励次数减少，但指针未停在Perfect中心：{stopped_x}；证据：{evidence}')
+        checkpoint(r, rec, remaining=current_reward, perfect_count=int(rec.get('perfect_count', 0))+1, last_error='')
+        r.event('daruma_perfect_verified', before=before_reward, remaining=current_reward,
+                chance_before=before_chance, chance_after=current_chance, evidence=evidence)
+
+    if observed == len(OBTAINED_SLOTS) and _game_over(r, frame):
         final_action = base + '_strike_6'
         trace = rec.get('last_animation_trace', '')
         if (s.state.action_status(r.account.name, final_action) != 'done'
                 or not Path(trace).is_file()
                 or not Path(rec.get('last_after_evidence', '')).is_file()):
             raise hs.PendingError('达摩六个图标与最终动作证据未对齐')
-        current_chance = _stable_count(chance_remaining, r)
-        if current_chance >= before_chance:
-            raise hs.PendingError('达摩结算页机会变化未核实')
-        if s.state.action_status(r.account.name, start_action) == 'pending':
-            s.commit_action(r.account, start_action, f'游戏机会{before_chance}→{current_chance}')
-        rec.update(six_icons_verified=True, game_over_verified=True,
-                   final_game_evidence=rec['last_after_evidence'],
-                   last_chance_after=current_chance)
-        r.save()
-        r.click('daruma_game_close.bmp', (1330, 288, 1385, 345), 16, 16,
-                base + '_close', ['daruma_game_page.bmp'])
-        _open_weekend(r)
-        current_reward = _stable_count(reward_remaining, r)
-        if current_reward != before_reward - 1:
-            raise hs.PendingError(f'达摩六图标结算后奖励次数未按1减少：{before_reward}→{current_reward}')
-        rec.update(remaining=current_reward,
-                   perfect_count=int(rec.get('perfect_count', 0)) + 1,
-                   last_error='')
-        r.save()
-        r.event('daruma_perfect_verified', before=before_reward, remaining=current_reward,
-                chance_before=before_chance, chance_after=current_chance,
-                evidence=rec['last_after_evidence'])
-        return
+        return settle()
     strike_root = base + ('_strike' if recorded == 0 else f'_strike_{recorded + 1}')
     retry = int(rec.get('layer_retry', 0))
-    if retry > 2 and not rec.get('calibration_retry_authorized'):
-        raise hs.PendingError('达摩同层空击已达安全上限；保留当前局，禁止再次敲击')
+    hs.pending_if(retry > 2 and not rec.get('calibration_retry_authorized'), '达摩同层空击已达安全上限；保留当前局，禁止再次敲击')
     strike_action = strike_root if retry == 0 else f'{strike_root}_retry_{retry}'
     baseline = np.asarray(frame.crop(BAR).convert('RGB'), dtype=np.int16)
-    if s.state.action_status(r.account.name, strike_action) == 'pending' and resume:
-        prior_path = rec.get('last_after_evidence', '')
-        if not prior_path:
-            raise hs.PendingError('达摩上次敲击未决且缺少敲击后证据')
-        with Image.open(prior_path) as prior_image:
-            prior_frame = prior_image.convert('RGB')
-        if (obtained_count(before_game, prior_frame) != recorded
-                or _visible(r, 'daruma_game_over.bmp', (925, 415, 1170, 510), prior_frame, .84)
-                or not _pointer_still_moving(s, baseline)):
-            raise hs.PendingError('达摩上次敲击结果仍不确定，禁止重复输入')
+
+    def record_miss(*, resuming=False):
         s.commit_action(r.account, strike_action, '图标未增加、游戏未结束且指针仍在移动；本次为空击')
         rec['layer_retry'] = retry + 1
-        if rec['layer_retry'] > 2:
-            raise hs.PendingError('达摩同层空击超过2次，保留当前局人工核查')
+        hs.pending_if(resuming and rec['layer_retry'] > 2, '达摩同层空击超过2次，保留当前局人工核查')
         rec['hammer_side'] = 'right' if rec.get('hammer_side', 'left') == 'left' else 'left'
         rec.pop('preferred_direction', None)
         r.save()
+
+    if s.state.action_status(r.account.name, strike_action) == 'pending' and resume:
+        prior_path = rec.get('last_after_evidence', '')
+        hs.require_observation(prior_path, '达摩上次敲击未决且缺少敲击后证据')
+        with Image.open(prior_path) as prior_image:
+            prior_frame = prior_image.convert('RGB')
+        if (obtained_count(before_game, prior_frame) != recorded
+                or _game_over(r, prior_frame)
+                or not _pointer_still_moving(s, baseline)):
+            raise hs.PendingError('达摩上次敲击结果仍不确定，禁止重复输入')
+        record_miss(resuming=True)
         retry = rec['layer_retry']
         strike_action = f'{strike_root}_retry_{retry}'
-    if s.state.action_status(r.account.name, strike_action) != 'new':
-        raise hs.PendingError('达摩本层敲击尚未核实，禁止重复输入')
+    hs.pending_if(s.state.action_status(r.account.name, strike_action) != 'new', '达摩本层敲击尚未核实，禁止重复输入')
     if resume and start_status == 'pending' and chance_remaining(r, frame) < before_chance:
         s.commit_action(r.account, start_action, '游戏机会已减少，当前局仍在进行')
     if not resume:
         guarded = s.content_guard(r.account, ['daruma_game_page.bmp'], anchor_threshold=.92)
         ok, _score, sx, sy = s.template('daruma_start.bmp', (890, 480, 1200, 600), guarded, threshold=.92)
-        if not ok:
-            raise hs.PendingError('达摩开始按钮未确认，未消耗本局机会')
+        hs.require_observation(ok, '达摩开始按钮未确认，未消耗本局机会')
         start_point = s.screen_point(sx + 105, sy + 46)
         s.state.set_action(r.account.name, start_action, 'pending', '开始前写入，等待游戏机会变化核实')
-        rec['attempts_started'] = index
-        r.save()
+        checkpoint(r, rec, attempts_started=index)
         s.check_input_pause()
         hs.Win32.move(*start_point)
         time.sleep(.035)
         s.check_input_pause()
-        hs.Win32.user32.mouse_event(hs.Win32.MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
-        time.sleep(.018)
-        hs.Win32.user32.mouse_event(hs.Win32.MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
+        _trusted_geometry(s)
+        hs.Win32.verify_pointer(s.hwnd, *start_point)
+        hs.Win32.press_left(.018)
         s.click_count += 1
         s.content_click_count += 1
         s.event('daruma_game_started', r.account, attempt=index, reward_before=before_reward,
                 chance_before=before_chance, evidence=str(pre_path))
-    if _visible(r, 'daruma_game_over.bmp', (925, 415, 1170, 510), frame, .84):
-        raise hs.PendingError('达摩游戏已结束但结束结果未对账，禁止继续敲击')
+    hs.pending_if(_game_over(r, frame), '达摩游戏已结束但结束结果未对账，禁止继续敲击')
     # Hover first, then locate the current lowest rim. A weak strike can slide
     # that rim sideways by 50 px, so a fixed click can land outside its body.
     s.check_input_pause()
     hs.Win32.move(*s.screen_point(*DRUM_POINT))
     s.wait_interruptible(.12)
-    tracked = np.asarray(ImageGrab.grab(bbox=BOTTOM_TRACK_ROI, all_screens=True).convert('RGB'),
-                         dtype=np.int16)
-    bounds = selected_bottom_bounds(tracked)
-    if bounds is None:
-        raise hs.PendingError('达摩最下层当前位置无法测定，零敲击')
+    bounds = _bottom_bounds(s)
+    hs.pending_if(bounds is None, '达摩最下层当前位置无法测定，零敲击')
     centre = round((bounds[0] + bounds[1]) / 2)
     side = rec.get('hammer_side', 'left')
     strike_point = (centre + (20 if side == 'right' else -20), 650)
-    rec['last_bottom_bounds'] = bounds
-    rec['last_bottom_click'] = strike_point
-    r.save()
+    checkpoint(r, rec, last_bottom_bounds=bounds, last_bottom_click=strike_point)
     point = s.screen_point(*strike_point)
     s.check_input_pause()
     hs.Win32.move(*point)
     selection_deadline = time.perf_counter() + .28
-    selected_ok = False
     while time.perf_counter() < selection_deadline:
-        selected = np.asarray(ImageGrab.grab(bbox=BOTTOM_TRACK_ROI, all_screens=True).convert('RGB'),
-                              dtype=np.int16)
-        observed_bounds = selected_bottom_bounds(selected)
+        observed_bounds = _bottom_bounds(s)
         if observed_bounds is not None and abs(sum(observed_bounds) / 2 - centre) <= 8:
-            selected_ok = True
             break
         time.sleep(.015)
-    if not selected_ok:
+    else:
         evidence = s.save_raw_evidence(s.capture(), r.account, base + '_bottom_not_selected', 'pending')
         raise hs.PendingError(f'达摩最下层未出现白色选中轮廓，零敲击：{evidence}')
-    samples: list[tuple[float, int, float]] = []
+    samples = deque(maxlen=48)
     timings: list[float] = []
-    recent_velocities: list[float] = []
+    recent_velocities = deque(maxlen=5)
     deadline = time.perf_counter() + 7.0
     strike_at = None
     last_motion = None
@@ -698,25 +679,22 @@ def _play_once(r, before_reward: int, before_chance: int, *, resume: bool = Fals
         if column is None:
             continue
         samples.append((midpoint, column, elapsed))
-        samples = samples[-48:]
         motion = estimate_motion(samples)
         if motion is None:
             continue
         recent_velocities.append(motion.velocity)
-        recent_velocities = recent_velocities[-5:]
         if len(recent_velocities) < 5 or max(recent_velocities) - min(recent_velocities) > 16:
             continue
         last_motion = motion
         capture_latency = statistics.median(timings[-8:]) / 2
-        if capture_latency > .006:
-            raise hs.PendingError('达摩低延迟截图超过12毫秒，本轮零敲击')
+        hs.pending_if(capture_latency > .006, '达摩低延迟截图超过12毫秒，本轮零敲击')
         # The event crosses the centre when the down message reaches Flash.
         latency = min(.30, max(0.0, float(rec.get(
             'measured_judgment_latency_seconds', capture_latency + .008 + correction))))
         wait = predicted_hit_seconds(motion, TARGET_X, latency, time.perf_counter())
         if wait is None:
             continue
-        strike_at = _fast_strike(r, motion, wait, strike_action)
+        strike_at = _fast_strike(r, motion, wait, strike_action, expected_point=point)
         if strike_at is not None:
             break
     rec['last_capture_latency_ms'] = round(statistics.median(timings) * 1000, 2) if timings else None
@@ -727,9 +705,8 @@ def _play_once(r, before_reward: int, before_chance: int, *, resume: bool = Fals
     if strike_at is None:
         evidence = s.save_raw_evidence(s.capture(), r.account, base + '_timing_unknown', 'pending')
         raise hs.PendingError(f'达摩移动指针未可靠定位，零敲击；保留现场：{evidence}')
-    trace_path = _record_strike_animation(r, strike_action)
+    trace_path, judgment_x = _record_strike_animation(r, strike_action, analyze=True)
     rec['last_animation_trace'] = trace_path
-    judgment_x = judgment_column_from_trace(trace_path)
     rec['last_judgment_x'] = judgment_x
     if judgment_x is not None and last_motion is not None:
         correction_by_trace = (judgment_x - TARGET_X) / last_motion.velocity
@@ -744,24 +721,18 @@ def _play_once(r, before_reward: int, before_chance: int, *, resume: bool = Fals
     # can make one hit look like two. Let it clear before counting icons.
     s.wait_interruptible(.7)
     end_deadline = time.monotonic() + (10 if recorded + 1 == len(OBTAINED_SLOTS) else 4)
-    after = s.capture()
-    ended = _visible(r, 'daruma_game_over.bmp', (925, 415, 1170, 510), after, .84)
-    gained = obtained_count(before_game, after)
-    while time.monotonic() < end_deadline and not ended and (
-            gained != recorded + 1 or gained == len(OBTAINED_SLOTS)):
-        s.wait_interruptible(.15)
+    while True:
         after = s.capture()
-        ended = _visible(r, 'daruma_game_over.bmp', (925, 415, 1170, 510), after, .84)
+        ended = _game_over(r, after)
         gained = obtained_count(before_game, after)
+        if time.monotonic() >= end_deadline or ended or gained == recorded + 1 < len(OBTAINED_SLOTS):
+            break
+        s.wait_interruptible(.15)
     after_path = s.save_raw_evidence(after, r.account, base + '_after', 'after')
-    rec['last_after_evidence'] = str(after_path)
-    rec['last_strike_at'] = strike_at
-    r.save()
+    checkpoint(r, rec, last_after_evidence=str(after_path), last_strike_at=strike_at)
     if gained == recorded + 1:
         s.commit_action(r.account, strike_action, f'最下层命中，已获得图标{recorded}→{gained}')
-        rec['hits_verified'] = gained
-        rec['layer_retry'] = 0
-        r.save()
+        checkpoint(r, rec, hits_verified=gained, layer_retry=0)
         r.event('daruma_layer_hit_verified', layer=gained, evidence=str(after_path))
     elif gained != recorded:
         raise hs.PendingError(f'达摩敲击后图标数量跳变：{recorded}→{gained}；{after_path}')
@@ -770,8 +741,7 @@ def _play_once(r, before_reward: int, before_chance: int, *, resume: bool = Fals
             if rec.pop('calibration_single_strike', False):
                 r.save()
                 raise hs.PendingError(f'达摩校准敲击已核实图标{gained}，先复核动画再敲下一层：{trace_path}')
-            if gained >= len(OBTAINED_SLOTS):
-                raise hs.PendingError(f'达摩六层已敲中但结算页尚未出现；保留画面：{after_path}')
+            hs.pending_if(gained >= len(OBTAINED_SLOTS), f'达摩六层已敲中但结算页尚未出现；保留画面：{after_path}')
             return _play_once(r, before_reward, before_chance, resume=True)
         if rec.pop('calibration_single_strike', False):
             if _pointer_still_moving(s, baseline):
@@ -783,11 +753,7 @@ def _play_once(r, before_reward: int, before_chance: int, *, resume: bool = Fals
             r.save()
             raise hs.PendingError(f'达摩校准敲击未增加图标，禁止继续输入；动画：{trace_path}')
         if _pointer_still_moving(s, baseline):
-            s.commit_action(r.account, strike_action, '图标未增加、游戏未结束且指针仍在移动；本次为空击')
-            rec['layer_retry'] = retry + 1
-            rec['hammer_side'] = 'right' if rec.get('hammer_side', 'left') == 'left' else 'left'
-            rec.pop('preferred_direction', None)
-            r.save()
+            record_miss()
             if rec['layer_retry'] <= 2:
                 r.event('daruma_miss_retry_opposite', layer=recorded + 1,
                         next_hammer_side=rec['hammer_side'], evidence=str(after_path))
@@ -800,42 +766,9 @@ def _play_once(r, before_reward: int, before_chance: int, *, resume: bool = Fals
     stopped_x = moving_column(baseline, np.asarray(after.crop(BAR).convert('RGB'), dtype=np.int16))
     if stopped_x is None:
         stopped_x = judgment_x
-    rec['last_stopped_x'] = stopped_x
-    r.save()
-    if stopped_x is None:
-        raise hs.PendingError(f'达摩结束后指针位置未知，不能判定Perfect：{after_path}')
-    current_chance = _stable_count(chance_remaining, r)
-    if current_chance >= before_chance:
-        raise hs.PendingError(f'达摩敲击后机会未减少，结果不明：{after_path}')
-    if s.state.action_status(r.account.name, start_action) == 'pending':
-        s.commit_action(r.account, start_action, f'游戏机会{before_chance}→{current_chance}')
-    if s.state.action_status(r.account.name, strike_action) == 'pending':
-        s.commit_action(r.account, strike_action, f'游戏已结束，图标{recorded}→{gained}，奖励待核实')
-    r.click('daruma_game_close.bmp', (1330, 288, 1385, 345), 16, 16,
-            base + '_close', ['daruma_game_page.bmp'])
-    _open_weekend(r)
-    current_reward = _stable_count(reward_remaining, r)
-    if abs(stopped_x - TARGET_X) > 10 and last_motion is not None:
-        adjustment = (stopped_x - TARGET_X) / last_motion.velocity
-        rec['timing_correction_seconds'] = round(max(-.08, min(.08,
-            float(rec.get('timing_correction_seconds', 0.0)) + adjustment)), 5)
-        r.event('daruma_timing_adjusted', stopped_x=stopped_x,
-                direction=last_motion.direction, correction=rec['timing_correction_seconds'])
-    if current_reward != before_reward - 1:
-        rec['remaining'] = current_reward
-        r.save()
-        if current_reward == before_reward and current_chance > 0:
-            r.event('daruma_miss_verified', reward_remaining=current_reward,
-                    chance_remaining=current_chance, stopped_x=stopped_x, evidence=str(after_path))
-            return
-        raise hs.PendingError(f'达摩敲击未核实奖励次数减少1：{before_reward}→{current_reward}；证据：{after_path}')
-    if abs(stopped_x - TARGET_X) > 10:
-        raise hs.PendingError(f'达摩奖励次数减少，但指针未停在Perfect中心：{stopped_x}；证据：{after_path}')
-    rec.update(perfect_count=int(rec.get('perfect_count', 0)) + 1,
-               remaining=current_reward, last_error='')
-    r.save()
-    r.event('daruma_perfect_verified', before=before_reward, remaining=current_reward,
-            chance_before=before_chance, chance_after=current_chance, evidence=str(after_path))
+    checkpoint(r, rec, last_stopped_x=stopped_x)
+    hs.pending_if(stopped_x is None, f'达摩结束后指针位置未知，不能判定Perfect：{after_path}')
+    return settle(strike=strike_action, stopped_x=stopped_x, motion=last_motion, gained=gained)
 
 
 def run(r) -> None:
@@ -849,23 +782,19 @@ def run(r) -> None:
         if final_path.is_file() and before_path.is_file():
             with Image.open(final_path) as final_image, Image.open(before_path) as before_image:
                 if (obtained_count(before_image, final_image) == 6
-                        and _visible(r, 'daruma_game_over.bmp', (925, 415, 1170, 510),
-                                     final_image, .84)
+                        and _game_over(r, final_image)
                         and _visible(r, 'daruma_chance_digit_0.bmp', CHANCE_DIGIT,
                                      final_image, .95)):
                     base = f'daruma_{hs.slug(r.account.name)}_{s.state.day}_{int(rec["attempts_started"])}'
                     final_action = base + '_strike_6'
-                    if s.state.action_status(r.account.name, final_action) != 'pending':
-                        raise hs.PendingError('达摩六图标证据与最后一击动作状态不符')
+                    hs.pending_if(s.state.action_status(r.account.name, final_action) != 'pending', '达摩六图标证据与最后一击动作状态不符')
                     s.commit_action(r.account, final_action,
                                     f'结算画面六图标、机会0；{final_path}')
                     start_action = base + '_start'
                     if s.state.action_status(r.account.name, start_action) == 'pending':
                         s.commit_action(r.account, start_action, '结算画面机会0')
-                    rec.update(hits_verified=6, six_icons_verified=True,
-                               game_over_verified=True, final_game_evidence=str(final_path),
-                               last_chance_after=0)
-                    r.save()
+                    checkpoint(r, rec, hits_verified=6, six_icons_verified=True, game_over_verified=True,
+                               final_game_evidence=str(final_path), last_chance_after=0)
                     r.event('daruma_finished_evidence_reconciled', evidence=str(final_path),
                             hits=6, chance_remaining=0)
     if 'preferred_direction' in rec:
@@ -879,24 +808,19 @@ def run(r) -> None:
     if _visible(r, 'daruma_game_page.bmp', GAME_PAGE):
         if not _visible(r, 'daruma_start.bmp', (890, 480, 1200, 600)):
             previous = rec.get('last_before_evidence', '')
-            if not previous:
-                raise hs.PendingError('达摩挑战仍在进行，但缺少上局开始前证据')
+            hs.require_observation(previous, '达摩挑战仍在进行，但缺少上局开始前证据')
             try:
                 before_frame = Image.open(previous).convert('RGB')
             except OSError as exc:
                 raise hs.PendingError('达摩上局证据无法读取，不能猜测剩余机会') from exc
             previous_chance = chance_remaining(r, before_frame)
             previous_reward = int(rec.get('last_reward_before', rec.get('remaining', -1)))
-            if not 1 <= previous_reward <= 3:
-                raise hs.PendingError('达摩上局奖励次数未核实，禁止续敲')
+            hs.require_observation(1 <= previous_reward <= 3, '达摩上局奖励次数未核实，禁止续敲')
             _play_once(r, previous_reward, previous_chance, resume=True)
         else:
-            r.click('daruma_game_close.bmp', (1330, 288, 1385, 345), 16, 16,
-                    'daruma_close_unstarted', ['daruma_game_page.bmp'])
-            _open_weekend(r)
+            _close_game(r, 'daruma_close_unstarted')
     remaining = _stable_count(reward_remaining, r)
-    rec['remaining'] = remaining
-    r.save()
+    checkpoint(r, rec, remaining=remaining)
     if remaining == 0:
         rec['zero_verified'] = True
     while remaining > 0:
@@ -904,14 +828,11 @@ def run(r) -> None:
         _open_weekend(r)
         _go_game(r)
         chance = _stable_count(chance_remaining, r)
-        if chance == 0:
-            raise hs.PendingError(f'达摩奖励剩余{remaining}，但今日机会已耗尽')
+        hs.pending_if(chance == 0, f'达摩奖励剩余{remaining}，但今日机会已耗尽')
         _play_once(r, remaining, chance)
         remaining = int(rec['remaining'])
     final = s.save_raw_evidence(s.capture(), r.account, 'daruma_reward_zero', 'verified')
-    rec.update(remaining=0, zero_verified=True, zero_evidence=str(final))
-    r.save()
+    checkpoint(r, rec, remaining=0, zero_verified=True, zero_evidence=str(final))
     r.click('daruma_weekend_close.bmp', (1330, 288, 1385, 345), 16, 16,
             'daruma_weekend_close_zero', ['daruma_weekend_page.bmp'])
-    if not s.wait_until_main(10):
-        raise hs.PendingError('达摩奖励次数0，但关闭活动页后未确认回村')
+    hs.require_observation(s.wait_until_main(10), '达摩奖励次数0，但关闭活动页后未确认回村')

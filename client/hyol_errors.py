@@ -1,5 +1,10 @@
 """Shared exception identities for scheduler adapters."""
 
+def invalid_if(invalid, reason):
+    if invalid:
+        raise ValueError(reason)
+
+
 class SafetyError(RuntimeError):
     pass
 

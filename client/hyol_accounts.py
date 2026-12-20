@@ -1,6 +1,7 @@
 """Discover account identities from the current game, without shipped account data."""
 from __future__ import annotations
 
+from contextlib import contextmanager
 from copy import deepcopy
 import os
 from pathlib import Path
@@ -18,8 +19,8 @@ def state_directory(config, root, *, environ=None):
     environ = os.environ if environ is None else environ
     value = config.get('SharedStateDirectory', '').strip()
     if value:
-        path = Path(os.path.expandvars(value))
-        return (path if path.is_absolute() else Path(root)/path).resolve()
+        from hyol_app_paths import configured_state_directory
+        return configured_state_directory(value, root, environ)
     legacy = Path(root)/'state'
     # An upgrade keeps its existing ledgers. Empty folders in a clean package
     # do not take precedence over the common per-user directory.
@@ -27,6 +28,10 @@ def state_directory(config, root, *, environ=None):
         return legacy.resolve()
     local = environ.get('LOCALAPPDATA')
     return (Path(local)/'HYOLClient'/'state' if local else Path(root)/'state').resolve()
+
+
+def _diagnostic_id(scheduler):
+    return getattr(getattr(scheduler, 'diagnostics', None), 'identifier', None) or uuid.uuid4().hex
 
 
 def identity_registry_path(scheduler):
@@ -38,8 +43,7 @@ def identity_registry_path(scheduler):
         return context.directory/'account_identities.json'
     directory = getattr(scheduler, '_portable_identity_directory', None)
     if directory is None:
-        identifier = getattr(getattr(scheduler, 'diagnostics', None), 'identifier', None) or uuid.uuid4().hex
-        directory = Path(scheduler.shared_state_directory)/'runs'/identifier
+        directory = Path(scheduler.shared_state_directory)/'runs'/_diagnostic_id(scheduler)
         scheduler._portable_identity_directory = directory
     return Path(directory)/'account_identities.json'
 
@@ -48,8 +52,7 @@ def game_session_token(scheduler):
     import hyol_scheduler as hs
     pid = hs.Win32.pid(scheduler.hwnd)
     handle = hs.Win32.kernel32.OpenProcess(hs.Win32.PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
-    if not handle:
-        raise hs.PendingError('无法核实游戏会话起点')
+    hs.require_observation(handle, '无法核实游戏会话起点')
     try:
         creation, end, kernel, user = (ctypes.c_ulonglong() for _ in range(4))
         if not hs.Win32.kernel32.GetProcessTimes(handle, ctypes.byref(creation), ctypes.byref(end),
@@ -83,102 +86,131 @@ def session_is_alive(token):
         return True
 
 
-def resolve_observations(observations, identities, *, id_factory=None):
-    """Enroll stable new glyphs, then require a unique assignment of every observation.
+def _same_mask(first, mask):
+    return mask is first or mask.dtype == first.dtype and np.array_equal(first, mask)
 
-    Existing keys remain compatible with historical ledgers. New accounts have
-    opaque UUID keys; display labels never determine ownership or permissions.
-    Nothing is written until the complete assignment has passed all three frames.
-    """
+
+def _stable(masks):
     import hyol_scheduler as hs
-    from hyol_checkpoints import (encode_mask, identity_mask_scores,
-                                 joint_identity_assignment)
-    refs = deepcopy(identities)
+    if len(masks) < 3:
+        return False
+    first = masks[0]
+    if first.dtype.kind in 'bui' and all(_same_mask(first, mask) for mask in masks[1:]):
+        return int(first.sum()) >= 50  # All three glyphs coincide, so every pair scores 1.
+    return (min(int(mask.sum()) for mask in masks) >= 50
+            and all(hs.mask_f1(a, b) >= .92 for a, b in itertools.combinations(masks, 2)))
+
+
+def _resolver(observations, identities, id_factory=None):
+    """Each subset has its own enrollments and shares only pure comparisons."""
+    import hyol_scheduler as hs
+    from hyol_checkpoints import encode_mask, identity_scorer, assign_identity_scores
+    from functools import cache
+
+    score = identity_scorer()
     id_factory = id_factory or (lambda: 'account_'+uuid.uuid4().hex)
+
+    def compare(masks, refs):
+        first, *later = masks
+        initial = score(first, refs)
+        return [initial] + [initial if _same_mask(first, mask) else score(mask, refs) for mask in later]
+
+    @cache
+    def original(slot):
+        masks = observations[slot]
+        if _stable(masks):
+            return compare(masks, identities)
+
+    def unresolved(rows):
+        return {key for row in rows for key, value in row.items()
+                if value >= .80 and identities.get(key, {}).get('has_unresolved_work')}
+
+    def resolve(slots):
+        refs = dict(identities)
+
+        def enroll(slot):
+            key = id_factory()
+            hs.pending_if(key in refs, '新账号标识重复，保留原身份资料')
+            mask = observations[slot][0]
+            refs[key] = dict(mask=encode_mask(mask), shape=list(mask.shape), account_id=key,
+                             display_label=f'账号{len(refs)+1}', origin='automatic_three_frame_observation')
+
+        def rows(slot):
+            initial = original(slot)
+            if initial is None:
+                raise hs.PendingError(f'第{slot}个标签的身份特征未连续三帧确认')
+            return initial if len(refs) == len(identities) else compare(observations[slot], refs)
+
+        for slot in slots:
+            scores = rows(slot)
+            if all(max(row.values(), default=0) < .92 for row in scores):
+                if unresolved(scores):
+                    raise hs.PendingError(f'第{slot}个标签与历史未决身份相似，先核实原身份')
+                enroll(slot)
+
+        def matrices():
+            # Identical score matrices have identical winners and assignments.
+            # All three observations still participate in stability and scoring.
+            samples = list(zip(*(rows(s)[:3] for s in slots)))
+            return [dict(zip(slots, row)) for i, row in enumerate(samples) if not i or row != samples[0]]
+
+        # Only add a lookalike if all three frames place each existing match
+        # uniquely on a different tab. Never let new candidates influence peers.
+        frames = matrices()
+        matches = {slot: {key for frame in frames for key, value in frame[slot].items() if value >= .92}
+                   for slot in slots}
+        owners = {}
+        for key in set.union(*matches.values()):
+            rankings = [sorted(((row[key], slot) for slot, row in matrix.items()), reverse=True)
+                        for matrix in frames]
+            winner = rankings[0][0][1]
+            if all(best[0] >= .92 and best[1] == winner and (not rest or best[0] > rest[0][0])
+                   for best, *rest in rankings):
+                owners[key] = winner
+        before = len(refs)
+        for slot, names in matches.items():
+            nearby = unresolved(frame[slot] for frame in frames) if names else set()
+            if names and all(owners.get(key, slot) != slot for key in names | nearby):
+                enroll(slot)
+        if len(refs) != before:
+            frames = matrices()
+        mapping = assign_identity_scores(frames[0], refs)[0]
+        if not mapping or any(assign_identity_scores(frame, refs)[0] != mapping for frame in frames[1:]):
+            raise hs.PendingError('账号身份重复或存在歧义，未关联历史断点')
+        return mapping, refs
+
+    return resolve
+
+
+def resolve_observations(observations, identities, *, id_factory=None):
+    """Enroll stable glyphs only after three unambiguous one-to-one checks."""
+    refs = deepcopy(identities)
     if not observations:
         return {}, refs
-    for slot, masks in observations.items():
-        if (len(masks) < 3 or min(int(mask.sum()) for mask in masks) < 50
-                or any(hs.mask_f1(first, second) < .92
-                       for first, second in itertools.combinations(masks, 2))):
-            raise hs.PendingError(f'第{slot}个标签的身份特征未连续三帧确认')
-        scores = [identity_mask_scores(mask, refs) for mask in masks]
-        if all(max(row.values(), default=0) < .92 for row in scores):
-            # An unstable old role must not be disguised as a fresh identity.
-            close = {key for row in scores for key, score in row.items()
-                     if score >= .80 and refs[key].get('has_unresolved_work')}
-            if close:
-                raise hs.PendingError(f'第{slot}个标签与历史未决身份相似，先核实原身份')
-            key = id_factory()
-            if key in refs:
-                raise hs.PendingError('新账号标识重复，保留原身份资料')
-            refs[key] = dict(mask=encode_mask(masks[0]), shape=list(masks[0].shape),
-                             account_id=key, display_label=f'账号{len(refs)+1}',
-                             origin='automatic_three_frame_observation')
-    # A newly seen role can resemble a role already observed on another tab.
-    # Do not let that occupied candidate suppress enrollment of the new glyphs.
-    # Add a candidate only when every above-floor identity has a different,
-    # unique strongest observation in all three frames. The final assignment
-    # still has to pass the original .92 floor and .08 global ambiguity gap.
-    matrices = [{slot: identity_mask_scores(masks[i], refs)
-                 for slot, masks in observations.items()} for i in range(3)]
-    owners = {}
-    for key in refs:
-        winners = []
-        for matrix in matrices:
-            ranked = sorted(((row[key], slot) for slot, row in matrix.items()), reverse=True)
-            if (ranked[0][0] < .92 or len(ranked) > 1 and ranked[0][0] == ranked[1][0]):
-                break
-            winners.append(ranked[0][1])
-        if len(winners) == 3 and len(set(winners)) == 1:
-            owners[key] = winners[0]
-    additions = []
-    for slot, masks in observations.items():
-        matching = {key for matrix in matrices for key, score in matrix[slot].items() if score >= .92}
-        if matching and all(key in owners and owners[key] != slot for key in matching):
-            unresolved = {key for matrix in matrices for key, score in matrix[slot].items()
-                          if score >= .80 and refs[key].get('has_unresolved_work')}
-            if any(key not in owners or owners[key] == slot for key in unresolved):
-                continue
-            additions.append((slot, masks[0]))
-    for slot, mask in additions:
-        key = id_factory()
-        if key in refs:
-            raise hs.PendingError('新账号标识重复，保留原身份资料')
-        refs[key] = dict(mask=encode_mask(mask), shape=list(mask.shape), account_id=key,
-                         display_label=f'账号{len(refs)+1}', origin='automatic_three_frame_observation')
-    assignments = [joint_identity_assignment({slot:masks[i] for slot,masks in observations.items()}, refs)[0]
-                   for i in range(3)]
-    if not assignments[0] or any(mapping != assignments[0] for mapping in assignments[1:]):
-        raise hs.PendingError('账号身份重复或存在歧义，未关联历史断点')
-    return assignments[0], refs
+    resolve = _resolver(observations, refs, id_factory)
+    return resolve(tuple(observations))
 
 
 def resolve_available_observations(observations, identities):
-    """Quarantine ambiguous tabs; never pick one side of a duplicate identity."""
+    """Require the same owner across every largest valid subset of tabs."""
     import hyol_scheduler as hs
-    successful = []
     slots = tuple(observations)
-    # At most six tabs: inspect all largest valid subsets, retaining only
-    # identities whose ownership is invariant across every possible subset.
+    resolve = _resolver(observations, deepcopy(identities))
+    common = None
     for size in range(len(slots) - 1, 0, -1):
         for chosen in itertools.combinations(slots, size):
             try:
-                mapping, _refs = resolve_observations({s: observations[s] for s in chosen}, identities)
+                mapping, _ = resolve(chosen)
             except hs.PendingError:
                 continue
-            successful.append(mapping)
-        if successful:
+            owners = {(slot, key if key in identities else None) for slot, key in mapping.items()}
+            common = owners if common is None else common & owners
+        if common is not None:
             break
-    common = set.intersection(*(set(row) for row in successful)) if successful else set()
-    for slot in tuple(common):
-        owners = {row[slot] if row[slot] in identities else None for row in successful}
-        if len(owners) != 1:
-            common.remove(slot)
-    if not common:
-        raise hs.PendingError('账号身份重复或存在歧义，没有可独立确认的账号')
-    mapping, refs = resolve_observations({s: observations[s] for s in slots if s in common}, identities)
-    return mapping, refs, {s: '账号身份重复或存在歧义，保留本号原断点' for s in slots if s not in mapping}
+    hs.require_observation(common, '账号身份重复或存在歧义，没有可独立确认的账号')
+    survivors = dict(common)
+    mapping, refs = resolve(tuple(s for s in slots if s in survivors))
+    return mapping, refs, {s:'账号身份重复或存在歧义，保留本号原断点' for s in slots if s not in mapping}
 
 
 def _has_unresolved_work(directory, key):
@@ -188,10 +220,7 @@ def _has_unresolved_work(directory, key):
     for path in Path(directory).glob('????-??-??/'+stem+'*.json'):
         record = read_checkpoint(path)
         if any(isinstance(row, dict) and row.get('status') == 'pending'
-               for row in record.get('actions', {}).values()):
-            return True
-        if any(isinstance(row, dict) and row.get('status') == 'pending'
-               for row in record.values()):
+               for ledger in (record.get('actions', {}), record) for row in ledger.values()):
             return True
     return False
 
@@ -200,33 +229,24 @@ def collect_current_identity(scheduler, account, frame=None):
     """Only observe: caller owns the foreground lease and tab selection."""
     import hyol_scheduler as hs
     from hyol_checkpoints import current_identity_mask
+    from hyol_team_controls import observation_frames
     masks, badges = [], []
-    for sample in range(5):
-        scheduler.check_stop()
-        frame = frame if sample == 0 and frame is not None else scheduler.capture()
-        if getattr(frame, '_hyol_chrome_only', False):
-            raise hs.PendingError('当前标签没有可用游戏内容区域；原始浏览器帧不能登记身份')
+    for frame in observation_frames(scheduler, 5, first=frame if frame is not None else ..., check_stop=True):
+        hs.pending_if(getattr(frame, '_hyol_chrome_only', False), '当前标签没有可用游戏内容区域；原始浏览器帧不能登记身份')
         if scheduler.offline_dialog_visible(frame):
             raise hs.AccountOffline(account, '当前标签显示掉线弹窗')
-        if scheduler._generic_active_tab_x(frame) != account.tab_x:
-            raise hs.PendingError('采集身份时当前标签变化，未注册账号')
+        hs.pending_if(scheduler._generic_active_tab_x(frame) != account.tab_x, '采集身份时当前标签变化，未注册账号')
         masks.append(current_identity_mask(frame, scheduler.templates))
         badges.append(is_captain(scheduler, frame))
-        if (len(masks) >= 3 and min(int(mask.sum()) for mask in masks[-3:]) >= 50
-                and all(hs.mask_f1(first, second) >= .92
-                        for first, second in itertools.combinations(masks[-3:], 2))):
+        if _stable(masks[-3:]):
             masks, badges = masks[-3:], badges[-3:]
             break
-        if sample < 4:
-            scheduler.wait_interruptible(.35)
-    if (min(int(mask.sum()) for mask in masks) < 50
-            or any(hs.mask_f1(first, second) < .92
-                   for first, second in itertools.combinations(masks, 2))):
-        if any(scheduler.template(asset,roi,frame,threshold=.98)[0] for asset,roi in (
+    else:
+        if hs.any_visible(scheduler, frame, (
                 ('team_result_confirm.bmp',hs.TEAM_BATTLE_RESULT_ROI),
                 ('arena_result_confirm.bmp',(651,449,1151,829)),
                 ('survival_result_confirm.bmp',(701,519,1151,819)),
-                (hs.TEAM_BATTLE_START_TEMPLATE,hs.TEAM_BATTLE_START_ROI))):
+                (hs.TEAM_BATTLE_START_TEMPLATE,hs.TEAM_BATTLE_START_ROI)), threshold=.98):
             raise hs.PendingError(f'第{account.index}个标签仍在战斗或结算，姓名不可见；先结束原战斗并回到主界面，保留原记录')
         raise hs.PendingError(f'第{account.index}个标签身份被遮挡或变化')
     observed = getattr(scheduler, '_observed_captain_tabs', {})
@@ -236,9 +256,10 @@ def collect_current_identity(scheduler, account, frame=None):
 
 
 def is_captain(scheduler, frame):
+    import hyol_scheduler as hs
     from hyol_arena_3v3 import page_visible, captain
     if page_visible(frame,scheduler.templates):return captain(frame,scheduler.templates)
-    return any(scheduler.template(asset,(0,69,45,149),frame,threshold=.95)[0] for asset in (
+    return any(hs.visible(scheduler, asset, (0,69,45,149), frame, threshold=.95) for asset in (
         'team_personal_leader_core.bmp','team_personal_leader_white_core.bmp',
         'team_personal_leader_text_core_current.bmp'))
 
@@ -246,28 +267,23 @@ def is_captain(scheduler, frame):
 def _final_result(scheduler, frame):
     """Require both the finished-battle scroll and its acknowledgement control."""
     import hyol_scheduler as hs
-    header = 'team_reward_result_header_current.bmp'
-    reward = scheduler.template(header, (700,300,1200,500), frame, threshold=.98)
-    if reward[0]:
-        button = scheduler.template(hs.TEAM_REWARD_RESULT_TEMPLATE, hs.TEAM_REWARD_RESULT_ROI, frame, threshold=.98)
-        if button[0]:
-            return hs.TEAM_REWARD_RESULT_TEMPLATE, button[2], button[3], (header,reward[2],reward[3])
-    rankdown = scheduler.template('arena_rankdown_banner.bmp', (700,220,1250,430), frame, threshold=.98)
-    if rankdown[0]:
-        for asset in ('arena_rankdown_confirm.bmp','arena_rankdown_confirm_idle_current.bmp'):
-            button = scheduler.template(asset, (800,600,1150,760), frame, threshold=.98)
-            if button[0]:
-                return asset, button[2], button[3], ('arena_rankdown_banner.bmp',rankdown[2],rankdown[3])
-    banner = next(((asset, x, y) for asset, roi in (
-        ('arena_victory_banner.bmp', hs.ARENA_VICTORY_ROI),
-        ('arena_defeat_banner.bmp', (780, 300, 1150, 650)))
-        for ok, _score, x, y in [scheduler.template(asset, roi, frame, threshold=.95)] if ok), None)
-    if banner is None:
-        return None
-    for asset in ('team_result_confirm.bmp', 'arena_result_confirm.bmp', 'ranking_result_confirm.bmp'):
-        ok, _score, x, y = scheduler.template(asset, hs.TEAM_BATTLE_RESULT_ROI, frame, threshold=.98)
-        if ok:
-            return asset, x, y, banner
+    results = ('team_result_confirm.bmp', 'arena_result_confirm.bmp', 'ranking_result_confirm.bmp')
+    for header, roi, cutoff, buttons, controls in (
+            ('team_reward_result_header_current.bmp', (700,300,1200,500), .98,
+             (hs.TEAM_REWARD_RESULT_TEMPLATE,), hs.TEAM_REWARD_RESULT_ROI),
+            ('arena_rankdown_banner.bmp', (700,220,1250,430), .98,
+             ('arena_rankdown_confirm.bmp', 'arena_rankdown_confirm_idle_current.bmp'), (800,600,1150,760)),
+            ('arena_victory_banner.bmp', hs.ARENA_VICTORY_ROI, .95, results, hs.TEAM_BATTLE_RESULT_ROI),
+            ('arena_defeat_banner.bmp', (780,300,1150,650), .95, results, hs.TEAM_BATTLE_RESULT_ROI)):
+        found, _, x, y = hs.locate_template(scheduler, header, roi, frame, cutoff)
+        if not found:
+            continue
+        for name in buttons:
+            ok, _, bx, by = hs.locate_template(scheduler, name, controls, frame, .98)
+            if ok:
+                return name, bx, by, (header, x, y)
+        if buttons is results:
+            break  # The first visible victory/defeat banner owns the shared controls.
     return None
 
 
@@ -283,6 +299,15 @@ def _same_tab_title(left, right):
     # 5..30 crop. Keep every title glyph through y=25 and ignore that edge.
     # Preserve the mask shape and receipt hashes; only comparison is trimmed.
     return np.array_equal(left, right) or hs.mask_f1(left[:21], right[:21]) >= .95
+
+
+def _result_frames(scheduler, first=...):
+    for i in range(3):
+        if i:
+            scheduler.wait_interruptible(.35)
+        scheduler.check_stop()
+        scheduler.ensure_window()
+        yield first if not i and first is not ... else scheduler.capture()
 
 
 def _reconcile_result_cleanup(scheduler, account, frame):
@@ -308,22 +333,16 @@ def _reconcile_result_cleanup(scheduler, account, frame):
                 candidates.append(identifier)
     if not candidates:
         return frame
-    for sample in range(3):
-        scheduler.check_stop()
-        scheduler.ensure_window()
-        frame = scheduler.capture()
+    for frame in _result_frames(scheduler):
         if (scheduler._generic_active_tab_x(frame) != account.tab_x
                 or not _same_tab_title(title,_tab_title_mask(frame,account.tab_x))
                 or scheduler.offline_dialog_visible(frame) or not scheduler.main_ready(frame)
                 or _final_result(scheduler,frame) is not None):
             raise hs.PendingError('原结算关闭后主界面变化，未补记关闭完成')
-        if sample < 2:
-            scheduler.wait_interruptible(.35)
     after = str(scheduler.save_raw_evidence(frame,account,'normal_member_result','verified'))
     latest = read_checkpoint(path)
     for identifier in candidates:
-        if latest.get(identifier) != rows[identifier]:
-            raise hs.PendingError('结算关闭凭据被更新，请重新核实')
+        hs.pending_if(latest.get(identifier) != rows[identifier], '结算关闭凭据被更新，请重新核实')
         latest[identifier] = dict(rows[identifier],status='done',home_returned=True,
                                  evidence=after,finished_at=hs.now_iso(),reconciled_without_input=True)
     hs.atomic_json(path,latest)
@@ -342,18 +361,17 @@ def dismiss_current_final_result(scheduler, account, frame=None, *, _layers=0,
     """
     import hyol_scheduler as hs
     from hyol_checkpoints import read_checkpoint
-    if (scheduler.no_content_clicks
-            or getattr(scheduler, '_identity_observation_only', False)):
-        return frame if frame is not None else scheduler.capture()
+    read_only = scheduler.no_content_clicks or getattr(scheduler, '_identity_observation_only', False)
     frame = frame if frame is not None else scheduler.capture()
+    if read_only:
+        return frame
     expected = _final_result(scheduler, frame)
     if expected is None:
         return _reconcile_result_cleanup(scheduler,account,frame)
     if not allow_reward_confirmation and expected[3][0] not in (
             'arena_victory_banner.bmp', 'arena_defeat_banner.bmp'):
         raise hs.PendingError('检查仅可关闭明确的胜负提示，领奖或其他结算保留给原任务核实')
-    if _layers >= 3:
-        raise hs.PendingError('已确认的结算层数超过安全上限，未继续确认')
+    hs.pending_if(_layers >= 3, '已确认的结算层数超过安全上限，未继续确认')
     title = _tab_title_mask(frame,account.tab_x)
 
     def require_result(current):
@@ -364,13 +382,8 @@ def dismiss_current_final_result(scheduler, account, frame=None, *, _layers=0,
                 or result is None or result[0] != expected[0] or result[3][0] != expected[3][0]):
             raise hs.PendingError('队员结算或当前标签变化，未点击确认')
 
-    for sample in range(3):
-        scheduler.check_stop()
-        scheduler.ensure_window()
-        frame = frame if sample == 0 else scheduler.capture()
+    for frame in _result_frames(scheduler, frame):
         require_result(frame)
-        if sample < 2:
-            scheduler.wait_interruptible(.35)
 
     path = scheduler.shared_state_directory/'normal_result_cleanup.json'
     receipts = read_checkpoint(path)
@@ -385,42 +398,13 @@ def dismiss_current_final_result(scheduler, account, frame=None, *, _layers=0,
     hs.atomic_json(path, receipts)
     scheduler.event('normal_member_result_observed', account, receipt=identifier,
                     evidence=before, observations=3, battle_credit=False)
-    names = ('active', 'generic_current_tab_x', 'current_account_only', '_verified_current_mask')
-    missing = object()
-    prior = {name:getattr(scheduler, name, missing) for name in names}
-    guard_override = scheduler.__dict__.get('content_guard', missing)
-    original_guard = scheduler.content_guard
 
-    def result_guard(selected, page_anchors=(), anchor_threshold=None):
-        if selected != account:
-            raise hs.SafetyError('结算确认仅允许当前已观察标签')
-        current = original_guard(selected, page_anchors, anchor_threshold=anchor_threshold)
-        require_result(current)
-        return current
-
-    try:
-        # Only this selected tab's finished scroll gets a temporary UI lease.
-        # Restore normal account and task guards before returning to discovery.
-        scheduler.active = account
-        scheduler.generic_current_tab_x = account.tab_x
-        scheduler.current_account_only = account.name
-        scheduler._verified_current_mask = None
-        scheduler.content_guard = result_guard
+    # Only the observed tab's finished scroll gets a temporary UI lease.
+    with _observed_close(scheduler, account, require_result, '结算确认仅允许当前已观察标签'):
         dx, dy = (62,15) if expected[3][0] == 'arena_rankdown_banner.bmp' else (55,18)
-        if not scheduler.click_template(account, expected[0], hs.TEAM_BATTLE_RESULT_ROI,
-                dx, dy, 'normal_member_result_confirm_'+identifier, [expected[0]],
-                threshold=.98, anchor_threshold=.98):
-            raise hs.PendingError('队员结算确认按钮已变化')
-    finally:
-        if guard_override is missing:
-            scheduler.__dict__.pop('content_guard', None)
-        else:
-            scheduler.content_guard = guard_override
-        for name, value in prior.items():
-            if value is missing:
-                scheduler.__dict__.pop(name, None)
-            else:
-                setattr(scheduler, name, value)
+        hs.require_click(scheduler, account, expected[0], hs.TEAM_BATTLE_RESULT_ROI, dx, dy,
+                         'normal_member_result_confirm_'+identifier, [expected[0]], threshold=.98,
+                         anchor_threshold=.98, missing='队员结算确认按钮已变化')
 
     deadline = time.monotonic()+12
     stable = 0
@@ -443,32 +427,26 @@ def dismiss_current_final_result(scheduler, account, frame=None, *, _layers=0,
             # Give this outer receipt fresh time to observe the returned page.
             deadline = time.monotonic()+12
             stable = 0
-        if (expected[3][0] == 'arena_rankdown_banner.bmp' and following is None
-                and not scheduler.template('arena_rankdown_banner.bmp',(700,220,1250,430),frame,threshold=.95)[0]):
-            from hyol_identity_overlays import inspect, dismiss_identity_overlays
-            parent = inspect(scheduler,frame)
-            if parent is not None and parent[0] == 'arena_lobby':
-                frame = dismiss_identity_overlays(scheduler,account,frame)
-                deadline = time.monotonic()+12
-                stable = 0
-        if expected[0] == 'ranking_result_confirm.bmp' and following is None:
-            # Ranking acknowledgements return to their own lobby first.
-            # Close only that positively recognized parent through the same
-            # guarded UI journal; no ranking result/count is credited here.
-            from hyol_identity_overlays import inspect, dismiss_identity_overlays
-            parent = inspect(scheduler,frame)
-            if parent is not None and parent[0] == 'preparation_panel_ranking_page':
-                frame = dismiss_identity_overlays(scheduler,account,frame,
-                    only_kind='preparation_panel_ranking_page')
-                deadline = time.monotonic()+12
-                stable = 0
+        if following is None:
+            # Some acknowledgements return to a known lobby first. Closing
+            # that verified parent gives neither battle nor reward credit.
+            rankdown = (expected[3][0] == 'arena_rankdown_banner.bmp'
+                        and not hs.visible(scheduler, 'arena_rankdown_banner.bmp', (700,220,1250,430), frame, threshold=.95))
+            if rankdown or expected[0] == 'ranking_result_confirm.bmp':
+                from hyol_identity_overlays import inspect
+                target = 'arena_lobby' if rankdown else 'preparation_panel_ranking_page'
+                parent = inspect(scheduler, frame)
+                if parent is not None and parent[0] == target:
+                    options = {} if rankdown else {'only_kind': target}
+                    frame = dismiss_identity_overlays(scheduler, account, frame, **options)
+                    deadline = time.monotonic()+12
+                    stable = 0
         if scheduler.main_ready(frame) and _final_result(scheduler, frame) is None:
             stable += 1
             if stable == 3:
                 after = str(scheduler.save_raw_evidence(frame, account, 'normal_member_result', 'verified'))
                 receipts = read_checkpoint(path)
-                if receipts.get(identifier) != row:
-                    raise hs.PendingError('结算关闭凭据被并发更新，请重新核实')
+                hs.pending_if(receipts.get(identifier) != row, '结算关闭凭据被并发更新，请重新核实')
                 receipts[identifier] = dict(row, status='done', home_returned=True,
                                              evidence=after, finished_at=hs.now_iso())
                 hs.atomic_json(path, receipts)
@@ -481,37 +459,67 @@ def dismiss_current_final_result(scheduler, account, frame=None, *, _layers=0,
     raise hs.PendingError('队员结算确认已发送，主界面尚未连续确认；保留关闭凭据')
 
 
+@contextmanager
+def _observation_scope(scheduler, **updates):
+    missing = object()
+    prior = {}
+    # Restoring a bound method onto the instance would hide the class guard.
+    if 'content_guard' in updates:
+        prior['content_guard'] = scheduler.__dict__.get('content_guard', missing)
+    for name in updates:
+        if name != 'content_guard':
+            prior[name] = scheduler.no_content_clicks if name == 'no_content_clicks' else getattr(scheduler, name, missing)
+    try:
+        for name, value in updates.items():
+            setattr(scheduler, name, value)
+        yield
+    finally:
+        for name, value in prior.items():
+            if value is missing:
+                scheduler.__dict__.pop(name, None)
+            else:
+                setattr(scheduler, name, value)
+
+
+def _observed_close(scheduler, account, verify, mismatch):
+    """Scope a single confirmed dialog close, including the fresh dispatch guard."""
+    import hyol_scheduler as hs
+    original_guard = scheduler.content_guard
+
+    def guard(selected, page_anchors=(), anchor_threshold=None):
+        if selected != account:
+            raise hs.SafetyError(mismatch)
+        current = original_guard(selected, page_anchors, anchor_threshold=anchor_threshold)
+        verify(current)
+        return current
+
+    return _observation_scope(scheduler, active=account, generic_current_tab_x=account.tab_x,
+                              current_account_only=account.name, _verified_current_mask=None, content_guard=guard)
+
+
 def observe_accounts(scheduler):
     """Read all visible tabs before registering or binding any content action."""
-    missing = object()
-    prior = getattr(scheduler, '_capture_binding_probe', missing)
-    scheduler._capture_binding_probe = True
-    try:
+    with _observation_scope(scheduler, _capture_binding_probe=True):
         return _observe_accounts(scheduler)
-    finally:
-        if prior is missing:
-            scheduler.__dict__.pop('_capture_binding_probe', None)
-        else:
-            scheduler._capture_binding_probe = prior
 
 
 def _capture_observed_account(scheduler):
     capture = getattr(scheduler, 'capture_account_observation', None)
-    previous = scheduler.no_content_clicks
-    scheduler.no_content_clicks = True
-    try:
+    with _observation_scope(scheduler, no_content_clicks=True):
         return capture() if callable(capture) else scheduler.capture()
-    finally:
-        scheduler.no_content_clicks = previous
 
 
 def _select_observed_account(scheduler, account):
-    previous = scheduler.no_content_clicks
-    scheduler.no_content_clicks = True
-    try:
+    with _observation_scope(scheduler, no_content_clicks=True):
         scheduler.chrome_click(account.tab_x, 10, f'observe_account:{account.index}', account)
-    finally:
-        scheduler.no_content_clicks = previous
+
+
+def _selected(scheduler, frame, x):
+    import hyol_scheduler as hs
+    try:
+        return scheduler._generic_active_tab_x(frame) == x
+    except hs.PendingError:
+        return False
 
 
 def wait_observed_tab(scheduler, account, frame, expected_markers):
@@ -522,17 +530,11 @@ def wait_observed_tab(scheduler, account, frame, expected_markers):
     stable = 0
     while True:
         scheduler.check_stop()
-        if tab_close_positions(frame) != expected_markers:
-            raise hs.PendingError('身份采集前标签布局改变；未注册账号或点击内容')
-        try:
-            selected = scheduler._generic_active_tab_x(frame) == account.tab_x
-        except hs.PendingError:
-            selected = False
-        stable = stable + 1 if selected else 0
+        hs.pending_if(tab_close_positions(frame) != expected_markers, '身份采集前标签布局改变；未注册账号或点击内容')
+        stable = stable + 1 if _selected(scheduler, frame, account.tab_x) else 0
         if stable >= 2:
             return frame
-        if time.monotonic() >= deadline:
-            raise hs.PendingError('切号后标签高亮未稳定，未采集或注册账号')
+        hs.pending_if(time.monotonic() >= deadline, '切号后标签高亮未稳定，未采集或注册账号')
         scheduler.wait_interruptible(.2)
         frame = _capture_observed_account(scheduler)
 
@@ -542,11 +544,9 @@ def _observe_accounts(scheduler):
     from hyol_multi_solo import tab_close_positions, active_tab_centers
     first = tab_close_positions(_capture_observed_account(scheduler))
     scheduler.wait_interruptible(.3)
-    if first != tab_close_positions(_capture_observed_account(scheduler)):
-        raise hs.PendingError('游戏标签位置变化，未注册账号')
+    hs.pending_if(first != tab_close_positions(_capture_observed_account(scheduler)), '游戏标签位置变化，未注册账号')
     centers = active_tab_centers(first)
-    if not 1 <= len(centers) <= 6:
-        raise hs.PendingError('当前支持1～6个稳定游戏标签')
+    hs.require_observation(1 <= len(centers) <= 6, '当前支持1～6个稳定游戏标签')
     scheduler.config['TabXs'] = ','.join(map(str, centers))
     scheduler._observed_captain_tabs = {}
     scheduler.event('account_scan_started', count=len(centers))
@@ -559,11 +559,7 @@ def _observe_accounts(scheduler):
             scheduler.event('account_user_deferred', account, content_clicks=0)
             continue
         frame = _capture_observed_account(scheduler)
-        try:
-            selected = scheduler._generic_active_tab_x(frame) == x
-        except hs.PendingError:
-            selected = False
-        if not selected:
+        if not _selected(scheduler, frame, x):
             _select_observed_account(scheduler, account)
             scheduler.wait_interruptible(.35)
             frame = _capture_observed_account(scheduler)
@@ -572,7 +568,7 @@ def _observe_accounts(scheduler):
             if getattr(frame, '_hyol_chrome_only', False):
                 raise hs.PendingError('content_surface_unavailable: 当前标签没有游戏内容区域，保留原断点')
             if (scheduler.offline_dialog_visible(frame)
-                    or scheduler.template('offline_login_prompt.bmp',(780,450,1140,660),frame,threshold=.98)[0]):
+                    or hs.visible(scheduler, 'offline_login_prompt.bmp', (780,450,1140,660), frame, threshold=.98)):
                 raise hs.AccountOffline(account, '当前标签显示掉线弹窗')
             from hyol_identity_overlays import dismiss_identity_overlays
             for repaint in range(4):
@@ -593,7 +589,7 @@ def _observe_accounts(scheduler):
                     if (repaint == 3 or scheduler.content_click_count != clicks_before
                             or scheduler._generic_active_tab_x(fresh) != x
                             or scheduler.offline_dialog_visible(fresh)
-                            or not any(scheduler.template(asset,hs.TEAM_BATTLE_RESULT_ROI,fresh,threshold=.98)[0]
+                            or not any(hs.visible(scheduler, asset, hs.TEAM_BATTLE_RESULT_ROI, fresh, threshold=.98)
                                        for asset in ('team_result_confirm.bmp','arena_result_confirm.bmp'))):
                         raise
                     scheduler.event('account_result_repaint_wait',account,attempt=repaint+1,content_clicks=0)
@@ -634,15 +630,16 @@ def register_observations(scheduler, observations):
             mapping, accepted_refs, rejected = resolve_available_observations(observations, refs)
         except hs.PendingError:
             mapping = None
-        from hyol_checkpoints import encode_mask, identity_mask_scores
+        from hyol_checkpoints import encode_mask, identity_scorer
+        scores = identity_scorer()
         save = getattr(scheduler, 'save_raw_evidence', None)
         evidence = {str(slot): str(save(frame, hs.Account(slot, f'当前窗口标签{slot}', 0),
                     'identity_registration', 'pending'))
                     for slot, frame in getattr(scheduler, '_account_observation_frames', {}).items()}
-        report = hs.LOGS/('identity_registration_'+scheduler.diagnostics.identifier+'.json')
+        report = hs.LOGS/f'identity_registration_{_diagnostic_id(scheduler)}.json'
         hs.atomic_json(report, dict(detail=str(exc), evidence=evidence,
             observations={str(slot): [dict(mask=encode_mask(mask), shape=list(mask.shape),
-                scores=identity_mask_scores(mask, refs)) for mask in masks]
+                scores=scores(mask, refs)) for mask in masks]
                 for slot, masks in observations.items()}, content_clicks=scheduler.content_click_count))
         scheduler.event('identity_registration_partial' if mapping else 'identity_registration_pending',
                         detail=str(exc), report=str(report), evidence=evidence, unavailable=rejected)
@@ -657,8 +654,7 @@ def register_observations(scheduler, observations):
             refs[key]['display_label'] = f'标签{slot}'
             refs[key]['scope'] = 'current_run'
     # Recheck before merging so an unrelated updater cannot be overwritten.
-    if read_checkpoint(path) != original:
-        raise hs.PendingError('账号注册资料被另一入口更新，请重新观察')
+    hs.pending_if(read_checkpoint(path) != original, '账号注册资料被另一入口更新，请重新观察')
     if refs != original and not scheduler.no_content_clicks:
         hs.atomic_json(path, refs)
     scheduler._dynamic_identity_materials = refs
@@ -688,8 +684,8 @@ def discover_accounts(scheduler):
     scheduler.config['TabAccountNames'] = ','.join(a.name for a in accounts)
     scheduler.account_logs = {a.name:hs.JsonlLogger(hs.LOGS/'accounts'/(hs.slug(a.name)+'.jsonl')) for a in accounts}
     scheduler.active = None
-    scheduler.state.global_state['verified_solo_tab_map'] = {a.name:a.tab_x for a in accounts}
-    scheduler.state.global_state['tab_map'] = {a.name:a.tab_x for a in accounts}
+    tab_map = {a.name:a.tab_x for a in accounts}
+    scheduler.state.global_state.update(verified_solo_tab_map=tab_map, tab_map=tab_map.copy())
     if not scheduler.no_content_clicks:
         scheduler.state.save_global()
     scheduler.event('dynamic_accounts_bound', mapping=mapping, unavailable=unavailable,
@@ -718,19 +714,19 @@ def bind_visible_identity(scheduler, anonymous):
     try:
         mapping, _refs = register_observations(scheduler, {anonymous.index:masks})
     except hs.PendingError:
-        if scheduler.config.get('CurrentWindowOnly') == '1':
-            raise hs.PendingError('独立任务仅运行当前窗口；本窗口身份不能唯一确认，未切换其他标签')
         # Similar server glyphs may need the complete simultaneous assignment.
         # This scope permits only observed title tabs; game content remains
         # disabled until the original selected role has been observed again.
-        read_only = scheduler.no_content_clicks
+        read_only = getattr(scheduler, 'no_content_clicks', True)
         observation_only = getattr(scheduler, '_identity_observation_only', False)
-        scheduler.no_content_clicks = True
-        scheduler._identity_observation_only = True
         try:
+            if getattr(scheduler, 'config', None) is None:
+                raise  # No verified scope for inspecting other tabs.
+            hs.pending_if(scheduler.config.get('CurrentWindowOnly') == '1', '独立任务仅运行当前窗口；本窗口身份不能唯一确认，未切换其他标签')
+            scheduler.no_content_clicks = True
+            scheduler._identity_observation_only = True
             _centers, observations, _frames, _unavailable = observe_accounts(scheduler)
-            if anonymous.index not in observations:
-                raise hs.PendingError('原当前账号未连续确认，未启动任务')
+            hs.pending_if(anonymous.index not in observations, '原当前账号未连续确认，未启动任务')
             scheduler.chrome_click(anonymous.tab_x,10,'restore_current_account_observation',anonymous)
             scheduler.wait_interruptible(.8)
             fresh, _frame = collect_current_identity(scheduler,anonymous)
@@ -738,23 +734,18 @@ def bind_visible_identity(scheduler, anonymous):
             scheduler.no_content_clicks = read_only
             scheduler._identity_observation_only = observation_only
         mapping, refs = register_observations(scheduler,observations)
-        if anonymous.index not in mapping:
-            raise hs.PendingError('原当前账号未连续确认，未启动任务')
+        hs.pending_if(anonymous.index not in mapping, '原当前账号未连续确认，未启动任务')
+        current = {slot:rows[-1] for slot,rows in observations.items()}
         for mask in fresh:
-            current = {slot:rows[-1] for slot,rows in observations.items()}
             current[anonymous.index] = mask
-            if joint_identity_assignment(current,refs)[0] != mapping:
-                raise hs.PendingError('返回原标签后身份变化，未启动任务')
-        scheduler._dynamic_identity_masks = {slot:rows[-1] for slot,rows in observations.items()}
+            hs.pending_if(joint_identity_assignment(current,refs)[0] != mapping, '返回原标签后身份变化，未启动任务')
+        scheduler._dynamic_identity_masks = current
         scheduler._dynamic_identity_masks[anonymous.index] = fresh[-1]
-        scheduler._dynamic_identity_names = mapping
     else:
         # A new single-role binding must not inherit an earlier tab assignment.
-        # Keep exactly the context that passed this three-frame observation.
         scheduler._dynamic_identity_masks = {anonymous.index:masks[-1]}
-        scheduler._dynamic_identity_names = mapping
-    if anonymous.index not in mapping:
-        raise hs.PendingError('当前窗口身份仍有歧义，保留原断点；未启动其他账号任务')
+    scheduler._dynamic_identity_names = mapping
+    hs.pending_if(anonymous.index not in mapping, '当前窗口身份仍有歧义，保留原断点；未启动其他账号任务')
     return mapping[anonymous.index]
 
 

@@ -4,14 +4,16 @@ from __future__ import annotations
 import os
 from pathlib import Path
 import sqlite3
-import tkinter as tk
-from tkinter import ttk
 
+from hyol_ui_common import browse_table, button, choice, packed_frame, sync_rows, tk, ttk
 from hyol_task_progress import ProgressReader, TASK_LABELS, local_day, task_status_text
 
 
-class ProgressView(ttk.Frame):
-    def __init__(self, master, root, *, reader=None, current_only=False):
+class ProgressView(ttk.Frame if ttk else object):
+    _labels = None
+    _detail_text = ''
+
+    def __init__(self, master, root, *, reader=None, current_only=False, auto_refresh=True):
         super().__init__(master, padding=4)
         self.reader = reader or ProgressReader(root)
         self.current_only = current_only
@@ -22,42 +24,28 @@ class ProgressView(ttk.Frame):
         self.day = tk.StringVar(value=local_day())
         self.run = tk.StringVar(value='今日累计')
         self.note = tk.StringVar(value='只读浏览；查看进度不会点击游戏。')
-        controls = ttk.Frame(self)
-        controls.pack(fill='x')
+        controls = packed_frame(self)
         ttk.Label(controls, text='日期').pack(side='left')
-        self.days = ttk.Combobox(controls, width=12, state='readonly', textvariable=self.day)
-        self.days.pack(side='left', padx=4)
-        self.runs = ttk.Combobox(controls, width=28, state='readonly', textvariable=self.run)
-        self.runs.pack(side='left', padx=4)
+        self.days = choice(controls, self.day, 12, side='left', padx=4)
+        self.runs = choice(controls, self.run, 28, side='left', padx=4)
         if current_only:
             for widget in controls.winfo_children():
                 widget.pack_forget()
             ttk.Label(controls, text='本轮运行').pack(side='left')
-        ttk.Button(controls, text='刷新', command=self.refresh).pack(side='left')
-        ttk.Button(controls, text='打开截图', command=self.open_evidence).pack(side='right')
+        button(controls, '刷新', self.refresh, side='left')
+        button(controls, '打开截图', self.open_evidence, side='right')
         self.days.bind('<<ComboboxSelected>>', self._change_day)
         self.runs.bind('<<ComboboxSelected>>', lambda _e: self.refresh())
-        table = ttk.Frame(self)
-        table.pack(fill='both', expand=True, pady=4)
-        columns = ('label', 'health', *TASK_LABELS)
-        self.tree = ttk.Treeview(table, columns=columns, show='headings', height=6, selectmode='browse')
-        for column in columns:
-            self.tree.heading(column, text={'label': '标签', 'health': '账号状态'}.get(column, TASK_LABELS.get(column, column)))
-            self.tree.column(column, width=112 if column == 'mail' else 100 if column == 'health' else 72, minwidth=60, stretch=False)
-        vertical = ttk.Scrollbar(table, orient='vertical', command=self.tree.yview)
-        horizontal = ttk.Scrollbar(table, orient='horizontal', command=self.tree.xview)
-        self.tree.configure(yscrollcommand=vertical.set, xscrollcommand=horizontal.set)
-        self.tree.grid(row=0, column=0, sticky='nsew')
-        vertical.grid(row=0, column=1, sticky='ns')
-        horizontal.grid(row=1, column=0, sticky='ew')
-        table.rowconfigure(0, weight=1)
-        table.columnconfigure(0, weight=1)
+        table = packed_frame(self, fill='both', expand=True, pady=4)
+        self.tree = browse_table(table, horizontal=True)
+        self._sync_columns()
         self.tree.bind('<ButtonRelease-1>', self._select)
         self.detail = tk.Text(self, height=4, wrap='word', state='disabled', font=('Microsoft YaHei UI', 9))
         self.detail.pack(fill='x')
         ttk.Label(self, textvariable=self.note, wraplength=1000).pack(anchor='w', pady=(3, 0))
         self.refresh()
-        self._timer = self.after(2000, self._tick)
+        # A parent already polling this same snapshot can own the refresh timer.
+        self._timer = self.after(2000, self._tick) if auto_refresh else None
 
     def destroy(self):
         # __init__ may fail before reader/_timer exist; closing must stay safe.
@@ -82,10 +70,23 @@ class ProgressView(ttk.Frame):
         self.day.set(local_day())
         self.selection = None
         self.snapshot = {'rows': []}
-        self.detail.configure(state='normal')
-        self.detail.delete('1.0','end')
-        self.detail.configure(state='disabled')
+        self._set_detail('')
         self.refresh()
+
+    def _sync_columns(self):
+        labels = tuple(TASK_LABELS.items())
+        if labels == self._labels:
+            return
+        x = self.tree.xview() if self._labels is not None else ()
+        titles = dict(label='标签', health='账号状态', **TASK_LABELS)
+        self.tree.configure(columns=tuple(titles))
+        for column, text in titles.items():
+            self.tree.heading(column, text=text)
+            width = 112 if column == 'mail' else 100 if column == 'health' else 72
+            self.tree.column(column, width=width, minwidth=60, stretch=False)
+        if x:
+            self.tree.xview_moveto(x[0])
+        self._labels = labels
 
     def _tick(self):
         # A cancelled or already destroyed widget must not re-arm itself.
@@ -114,18 +115,13 @@ class ProgressView(ttk.Frame):
                 self.run_ids[self.run.get()] = run_id
             self.runs.configure(values=('今日累计', *self.run_ids))
             self.snapshot = snapshot
-            current = set(self.tree.get_children())
+            self._sync_columns()
+            rows = {}
             for row in snapshot['rows']:
-                key = str(row['index'])
-                values = [row['label'], row['health']]
-                values.extend(task_status_text(task, row['tasks'][task]) for task in TASK_LABELS)
-                if key in current:
-                    self.tree.item(key, values=values)
-                    current.remove(key)
-                else:
-                    self.tree.insert('', 'end', iid=key, values=values)
-            for key in current:
-                self.tree.delete(key)
+                tasks = row['tasks']
+                statuses = (task_status_text(key, tasks[key]) if key in tasks else '—' for key in TASK_LABELS)
+                rows[str(row['index'])] = (row['label'], row['health'], *statuses)
+            sync_rows(self.tree, rows)
             updated = snapshot['updated_at'] or '暂无记录'
             warning = '；'.join(snapshot['warnings'][:2])
             self.note.set(f'最近记录：{updated}  |  {warning or "只读浏览；标签位置以所选运行的核验记录为准。"}')
@@ -139,15 +135,16 @@ class ProgressView(ttk.Frame):
         column = self.tree.identify_column(event.x)
         if not key or not column:
             return
-        index = int(column[1:]) - 3
-        if 0 <= index < len(TASK_LABELS):
-            self.selection = (int(key), tuple(TASK_LABELS)[index])
+        task = self.tree.column(column, 'id')
+        if task in TASK_LABELS:
+            self.selection = (int(key), task)
             self._show_detail(*self.selection)
 
     def _show_detail(self, index, task):
         row = next((row for row in self.snapshot['rows'] if row['index'] == index), None)
-        if row is None:
-            return
+        if row is None or task not in TASK_LABELS or task not in row['tasks']:
+            self.selection = None
+            return self._set_detail('')
         rec = row['tasks'][task]
         lines = [f'{row["label"]} · {row.get("account") or "身份待核实"} · {TASK_LABELS[task]} · {task_status_text(task, rec)}']
         fields = dict(completed='已核实轮次/次数', verified_battles='已核实战斗总数',
@@ -169,10 +166,16 @@ class ProgressView(ttk.Frame):
             lines.append(f'{str(event.get("ts", ""))[11:19]} {event.get("event", "")} {event.get("detail", "")}')
         if rec['evidence_paths']:
             lines.append('截图：' + rec['evidence_paths'][-1])
+        self._set_detail('\n'.join(lines))
+
+    def _set_detail(self, text):
+        if self._detail_text == text:
+            return
         self.detail.configure(state='normal')
         self.detail.delete('1.0', 'end')
-        self.detail.insert('end', '\n'.join(lines))
+        self.detail.insert('end', text)
         self.detail.configure(state='disabled')
+        self._detail_text = text
 
     def open_evidence(self):
         if not self.selection:

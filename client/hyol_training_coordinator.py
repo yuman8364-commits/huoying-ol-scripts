@@ -10,35 +10,32 @@ import uuid
 import hyol_scheduler as hs
 import hyol_training_record as training
 from hyol_checkpoints import complete
+from hyol_daily_common import checkpoint, pending as mark_pending
 from hyol_training_policy import arena_policy, local_day, selected_arena_policy
 
 
 @contextmanager
 def task_context(runner, request):
     scheduler = runner.scheduler
-    names = ('current', 'selected_tasks', 'training_request', 'training_yield_each_battle', 'interleave_after_end')
+    task = request['task']
+    updates = dict(current=task, selected_tasks=(task,), training_request=request,
+                   training_yield_each_battle=True, interleave_after_end=True)
     missing = object()
-    old = {name: getattr(runner, name, missing) for name in names}
-    navigator = getattr(scheduler, 'navigator', None)
-    scheduler_request = getattr(scheduler, 'training_request', missing)
+    original = [(scheduler, 'navigator', getattr(scheduler, 'navigator', None)),
+                (scheduler, 'training_request', getattr(scheduler, 'training_request', missing))]
+    original.extend((runner, name, getattr(runner, name, missing)) for name in updates)
     try:
-        runner.current = request['task']
-        runner.selected_tasks = (request['task'],)
-        runner.training_request = request
-        runner.training_yield_each_battle = True
-        runner.interleave_after_end = True
+        for name, value in updates.items():
+            setattr(runner, name, value)
         scheduler.navigator = runner
         scheduler.training_request = request
         yield
     finally:
-        scheduler.navigator = navigator
-        if scheduler_request is missing:scheduler.__dict__.pop('training_request', None)
-        else:scheduler.training_request = scheduler_request
-        for name, value in old.items():
+        for owner, name, value in original:
             if value is missing:
-                runner.__dict__.pop(name, None)
+                owner.__dict__.pop(name, None)
             else:
-                setattr(runner, name, value)
+                setattr(owner, name, value)
         runner.save()
 
 
@@ -58,19 +55,19 @@ class Driver:
     def finish(self, reason='目标缺口已补足', *, exhausted=False):
         status = ('exhausted' if exhausted else 'operation_complete'
                   if self.request.get('quantity_state') == 'requires_goal_rescan' else 'satisfied')
-        self.request.update(status=status, stop_reason=reason,
-                            finished_at=hs.now_iso(), home_returned=True)
-        self.r.save()
+        checkpoint(self.r, self.request, status=status, stop_reason=reason, finished_at=hs.now_iso(), home_returned=True)
         return True
+
+    @staticmethod
+    def daily_complete(record):
+        record.update(status='done', task_completed=True, home_returned=True, finished_at=hs.now_iso(), last_error='')
 
 
 class RankingDriver(Driver):
     def step(self):
-        if self.request.get('unit','count') != 'count':
-            raise training.TrainingPending('排位目标单位不是挑战次数，未将次数结算当成胜场或积分')
+        training.TrainingPending.require(self.request.get('unit','count') == 'count', '排位目标单位不是挑战次数，未将次数结算当成胜场或积分')
         rec = self.r.record('ranking')
-        phase = rec.get('phase', 'ready')
-        self.s.switch_account_for_combat(self.r.account, 'ranking', running=phase != 'ready')
+        self.s.switch_account_for_combat(self.r.account, 'ranking', running=rec.get('phase', 'ready') != 'ready')
         result = self.r.ranking()
         self.waiting = rec.get('phase', 'ready') != 'ready'
         self.request['settled'] = rec.get('completed', 0)-self.request['base_completed']
@@ -84,35 +81,32 @@ class RankingDriver(Driver):
         if result in ('yield_after_end', 'yield_waiting_result', 'yield_after_battle'):
             return False
         if rec.get('zero_verified') is True:
-            rec.update(status='done', task_completed=True, home_returned=True,
-                       finished_at=hs.now_iso(), last_error='')
+            self.daily_complete(rec)
             return self.finish('当天排位次数已用完', exhausted=self.request['settled'] < self.request['required'])
         raise training.TrainingPending('排位未取得目标满足或次数归零证据')
 
 
 class CombatDriver(Driver):
+    interval = .4
+
     def __init__(self, runner, request):
         super().__init__(runner, request)
         self.mode = request['task']
         self.slot = hs.CombatSlot(runner.account, self.mode,
                                   next_index=self.s._next_combat_index(runner.account, self.mode))
         self.prepared = False
-        self.interval = .4
 
     def _close_partial(self, *, satisfied=True):
         s, r = self.s, self.r
         frame = s.capture()
         anchor = 'arena_ready_anchor.bmp' if self.mode == 'arena' else 'survival_anchor.bmp'
         roi = (851,199,1451,449) if self.mode == 'arena' else (201,69,601,419)
-        if not s.template(anchor, roi, frame)[0]:
-            raise training.TrainingPending('本次修行录目标已满足，原任务页面仍待核实')
+        training.TrainingPending.require(hs.visible(s, anchor, roi, frame), '本次修行录目标已满足，原任务页面仍待核实')
         evidence = str(s.save_raw_evidence(frame, r.account, 'training_'+self.mode+'_target', 'verified'))
-        if not s.click_template(r.account, 'survival_close.bmp', (1550,60,1700,200), 20,20,
-                                'training_'+self.mode+'_target_close', [anchor,'survival_close.bmp'],
-                                threshold=.84,anchor_threshold=.84):
-            raise training.TrainingPending('修行录目标收尾关闭按钮未确认')
-        if not s.wait_until_main(12):
-            raise training.TrainingPending('修行录子任务收尾尚未核实回村')
+        training.TrainingPending.require(s.click_template(
+            r.account, 'survival_close.bmp', (1550,60,1700,200), 20,20, 'training_'+self.mode+'_target_close',
+            [anchor,'survival_close.bmp'], threshold=.84, anchor_threshold=.84), '修行录目标收尾关闭按钮未确认')
+        training.TrainingPending.require(s.wait_until_main(12), '修行录子任务收尾尚未核实回村')
         self.request['evidence'] = evidence
         if self.mode == 'arena' and satisfied:
             saved = s.state.global_state.get('arena_requests', {}).get(r.account.name)
@@ -139,15 +133,12 @@ class CombatDriver(Driver):
         if req['unit'] == 'count':
             req['settled'] = req.get('battles_settled',0)
             return req['settled'] >= req['required']
-        if req['unit'] != 'points':
-            raise training.TrainingPending('生存目标单位未有可靠结果读数，未将挑战次数或积分当成胜场')
+        training.TrainingPending.require(req['unit'] == 'points', '生存目标单位未有可靠结果读数，未将挑战次数或积分当成胜场')
         score = self.s._survival_observed_score(frame)
-        if score is None:
-            raise training.TrainingPending('生存当前积分未唯一识别，暂停本号新挑战')
+        training.TrainingPending.require(score is not None, '生存当前积分未唯一识别，暂停本号新挑战')
         if req.get('base_score') is None:
             req['base_score'] = score
-        req['settled'] = max(0, score-req['base_score'])
-        req.update(current_score=score, quantity_state='verified')
+        req.update(settled=max(0, score-req['base_score']), current_score=score, quantity_state='verified')
         return req['unit'] == 'points' and req['settled'] >= req['required']
 
     def step(self):
@@ -188,8 +179,7 @@ class CombatDriver(Driver):
             s.switch_account_for_combat(r.account, self.mode, running=False)
         if slot.complete:
             if s.state.module_status(r.account.name, self.mode) == 'done':
-                r.record(self.mode).update(status='done', task_completed=True, home_returned=True,
-                                          finished_at=hs.now_iso(), last_error='')
+                self.daily_complete(r.record(self.mode))
             return self.finish('本次竞技场结束条件已核实' if self.mode == 'arena' else '本轮生存可用挑战已结束')
         if slot.running:
             self.waiting = True
@@ -203,12 +193,12 @@ class CombatDriver(Driver):
         if self._target_met(frame):
             return self._close_partial()
         if req['execution_day'] != local_day():
-            return self._close_for_day_change()
+            self._close_partial(satisfied=False)
+            req.update(status='deferred', stop_reason='执行日期已改变，原场已结算；下次重新扫描当天额度')
+            return True
         old_index = slot.next_index
-        if self.mode == 'arena':
-            s._start_arena_slot(slot)
-        else:
-            s._start_survival_slot(slot)
+        start = s._start_arena_slot if self.mode == 'arena' else s._start_survival_slot
+        start(slot)
         if slot.running:
             req['started'] = req.get('started', 0)+1
             req['last_attempt'] = old_index
@@ -219,14 +209,7 @@ class CombatDriver(Driver):
                 req.update(available=observed.get('remaining_before'), quota_unit='current_grade_challenges',
                            grade=observed.get('grade'))
         self.waiting = slot.running
-        if slot.complete:
-            return self.finish('当天任务可用次数已用完', exhausted=True)
-        return False
-
-    def _close_for_day_change(self):
-        self._close_partial(satisfied=False)
-        self.request.update(status='deferred', stop_reason='执行日期已改变，原场已结算；下次重新扫描当天额度')
-        return True
+        return self.finish('当天任务可用次数已用完', exhausted=True) if slot.complete else False
 
 
 class QuizDriver(Driver):
@@ -272,8 +255,7 @@ class EscortDriver(Driver):
         date_changed = self.request['execution_day'] != local_day()
         if (settled >= self.request['required'] or date_changed) and not rec.get('active'):
             from hyol_navigation import return_to_leaf
-            if not return_to_leaf(self.s, self.r.account):
-                raise training.TrainingPending('本次押镖目标已满足，回村尚未核实')
+            training.TrainingPending.require(return_to_leaf(self.s, self.r.account), '本次押镖目标已满足，回村尚未核实')
             if date_changed:
                 self.request.update(status='deferred', home_returned=True, stop_reason='原押送已恢复，跨日后重新读取当天额度')
                 return True
@@ -297,9 +279,8 @@ class TreasureDriver(Driver):
         if complete(rec):
             archives = rec.setdefault('training_cycles', [])
             archives.append({key:deepcopy(value) for key,value in rec.items() if key != 'training_cycles'})
-            history = archives
             rec.clear()
-            rec.update(status='new', phase='ready', training_cycles=history,
+            rec.update(status='new', phase='ready', training_cycles=archives,
                        training_action_suffix=request['id'])
         # Rewards, traps and transformations do not prove one completed map.
         # Keep the original finite timer unless the activity supplies a real
@@ -325,11 +306,11 @@ class TreasureDriver(Driver):
                 rec['verified_map_goal_reached'] = True
         done = self.driver.step()
         self.waiting = not done
-        if done:
-            if not rec.get('map_completion_evidence'):
-                self.request.update(available=None, quantity_state='requires_goal_rescan', settled=None)
-            return self.finish('本次挖宝有界周期已停止并回村，仅定向核实藏宝图目标；不将弹窗数当地图数')
-        return False
+        if not done:
+            return False
+        if not rec.get('map_completion_evidence'):
+            self.request.update(available=None, quantity_state='requires_goal_rescan', settled=None)
+        return self.finish('本次挖宝有界周期已停止并回村，仅定向核实藏宝图目标；不将弹窗数当地图数')
 
 
 class AtomicDriver(Driver):
@@ -382,13 +363,11 @@ class AccountPlan:
         active = self.rec.get('active_job')
         pending = training.unresolved_supported_tasks(runner)
         if isinstance(active, dict) and active.get('status') in ('running','waiting','pending'):
-            if len(pending) > 1:
-                raise training.TrainingPending('多个原子任务未决，保留原凭据等待对账')
+            training.TrainingPending.require(len(pending) <= 1, '多个原子任务未决，保留原凭据等待对账')
             self.driver = self.driver_factory(runner, active)
             self.rec.update(phase='resuming_supported', current_task=active['task'])
         elif pending:
-            if len(pending) > 1:
-                raise training.TrainingPending('多个原子任务未决，未打开修行录')
+            training.TrainingPending.require(len(pending) <= 1, '多个原子任务未决，未打开修行录')
             task = pending[0]
             if task not in self.rec.get('planned_tasks', ()):
                 raise training.TrainingPending('原'+task+'尚未结算，先沿原任务恢复')
@@ -452,14 +431,24 @@ class AccountPlan:
             self.errors['date'] = '原任务已恢复；执行日期已改变，下次重新扫描当天目标和额度'
             self._finish()
             return
+        jobs = iter(self.rec['jobs'])
+        seen = {}
         for item in plan['tasks']:
             if item['status'] != 'ready':continue
             if item['task'] in self.exhausted:
                 item.update(status='deferred',stop_reason=self.exhausted[item['task']])
                 continue
-            policy = arena_policy(self.day,selected_arena_policy(self.r))['mode'] if item['task'] == 'arena' else 'goal'
+            policy = 'goal'
+            if item['task'] == 'arena':
+                policy = (item.get('date_policy') or arena_policy(self.day, selected_arena_policy(self.r)))['mode']
             key = job_key(item['task'], item['goals'], self.day, policy, self.r.account.name)
-            previous = next((job for job in self.rec['jobs'] if job['id'] == key), None)
+            # Preserve the first receipt and stop reading once its key is found.
+            if key not in seen:
+                for job in jobs:
+                    seen.setdefault(job['id'], job)
+                    if job['id'] == key:
+                        break
+            previous = seen.get(key)
             if previous:
                 item.update(status='pending', stop_reason=previous.get('stop_reason','本次目标已处理，等待数量复查'))
                 continue
@@ -490,12 +479,11 @@ class AccountPlan:
             return
         remaining = self.rec.get('remaining', [])
         verified = not remaining and not self.errors
-        supported_remaining = [row for row in remaining if row.get('task')]
-        self.rec.update(status='done' if verified else 'pending', phase='verified' if verified else 'pending',
-                        task_completed=verified, all_goals_complete=verified,
-                        supported_tasks_complete=not self.errors and not supported_remaining,
-                        current_task='', home_returned=True, finished_at=hs.now_iso())
-        self.r.save()
+        supported_remaining = any(row.get('task') for row in remaining)
+        checkpoint(self.r, self.rec, status='done' if verified else 'pending', phase='verified' if verified else 'pending',
+                   task_completed=verified, all_goals_complete=verified,
+                   supported_tasks_complete=not self.errors and not supported_remaining,
+                   current_task='', home_returned=True, finished_at=hs.now_iso())
         self.done = True
         self.r.event('training_goals_rechecked', remaining=len(remaining), all_goals_complete=verified)
 
@@ -543,15 +531,14 @@ class AccountPlan:
         self.next_at = time.monotonic()+(self.driver.interval if self.driver else .05)
 
     def pending(self, error):
-        self.errors[self.rec.get('current_task') or 'scan'] = str(error)
+        reason = str(error)
+        self.errors[self.rec.get('current_task') or 'scan'] = reason
         request = self.rec.get('active_job')
         if request:
-            request.update(status='pending', stop_reason=str(error))
-        self.rec.update(status='pending', task_completed=False, last_error=str(error), phase='pending',
-                        home_returned=False)
-        self.r.save()
+            request.update(status='pending', stop_reason=reason)
+        mark_pending(self.r, self.rec, reason, task_completed=False, phase='pending', home_returned=False)
         self.done = True
-        self.r.event('training_account_pending', task=self.rec.get('current_task'), detail=str(error))
+        self.r.event('training_account_pending', task=self.rec.get('current_task'), detail=reason)
 
 
 def run_plans(runners, *, owner=None, driver_factory=None):
@@ -561,33 +548,29 @@ def run_plans(runners, *, owner=None, driver_factory=None):
     for runner in runners:
         try:plans.append(AccountPlan(runner, driver_factory=driver_factory))
         except hs.PendingError as exc:
-            rec = runner.record('training_record')
-            rec.update(status='pending', task_completed=False, last_error=str(exc))
-            runner.save()
+            mark_pending(runner, runner.record('training_record'), str(exc), task_completed=False)
             runner.event('training_account_pending', detail=str(exc))
     sequence = 0
     waiting_turns = 0
-    while any(not plan.done for plan in plans):
+    while active := [plan for plan in plans if not plan.done]:
         scheduler.check_stop()
-        if scheduler.check_pause_boundary():
-            raise training.TrainingPending('已暂停修行录轮转，原任务凭据已保存')
+        training.TrainingPending.require(not scheduler.check_pause_boundary(), '已暂停修行录轮转，原任务凭据已保存')
         now = time.monotonic()
-        active = [plan for plan in plans if not plan.done]
-        waiting = [plan for plan in active if plan.waiting]
-        ready = [plan for plan in active if plan.next_at <= now
-                 and not (plan.exclusive and waiting)]
-        if not ready:
+        waiting = any(plan.waiting for plan in active)
+        due_waiting, other = [], []
+        for plan in active:
+            if plan.next_at <= now and not (plan.exclusive and waiting):
+                (due_waiting if plan.waiting else other).append(plan)
+        if not due_waiting and not other:
             scheduler.wait_interruptible(min(.4,max(.01,min(plan.next_at for plan in active)-now)))
             continue
         # Bound the priority burst so a continuously due battle cannot starve
         # the scans/starts that make the other accounts concurrent.
-        due_waiting = [plan for plan in ready if plan.waiting]
-        other = [plan for plan in ready if not plan.waiting]
         if due_waiting and (waiting_turns < 2 or not other):
             plan = min(due_waiting,key=lambda p:(p.next_at,p.last_served))
             waiting_turns += 1
         else:
-            plan = min(other or ready,key=lambda p:(p.last_served,p.next_at))
+            plan = min(other,key=lambda p:(p.last_served,p.next_at))
             waiting_turns = 0
         sequence += 1
         plan.last_served = sequence
@@ -629,10 +612,9 @@ def run_multi(owner):
             continue
         runner=owner.runner_for(account)
         parent=runner.record('training_record')
-        if parent.get('active_job') or training.unresolved_supported_tasks(runner):
-            # The child's own mode-aware guard can observe a hidden identity
-            # during its original battle; the generic idle check cannot.
+        # During a pending battle the child's mode-specific guard checks identity.
+        if parent.get('active_job') or training.unresolved_supported_tasks(runner) or owner.check_account(account):
             runners.append(runner)
-        elif owner.check_account(account):runners.append(runner)
-        else:owner.note_skipped(account,'training_record')
+        else:
+            owner.note_skipped(account,'training_record')
     run_plans(runners,owner=owner)

@@ -1,4 +1,5 @@
 """Observe daily rows separately from task execution and claim receipts."""
+from bisect import bisect_left, bisect_right
 from datetime import datetime, timezone, timedelta
 import re
 import time
@@ -31,18 +32,23 @@ def row_locations(s, frame, chosen=None):
     return rows
 
 
+def _position(locations):
+    return tuple(sorted((code, y) for code, (_, y) in locations.items()))
+
+
 def list_position(s, frame):
     """Only named row positions prove scrolling; animated icons do not."""
-    return tuple(sorted((code,y) for code,(_,y) in row_locations(s,frame).items()))
+    return _position(row_locations(s, frame))
 
 
-def scroll_once(runner, direction, frame, label):
+def scroll_once(runner, direction, frame, label, *, before=None):
     s=runner.scheduler
-    before=list_position(s,frame)
+    if before is None:
+        before = list_position(s, frame)
     if not before:return False
     name='daily_scroll_up_current.bmp' if direction=='up' else 'daily_scroll_down_arrow_20261109.bmp'
     roi=(1060,315,1095,370) if direction=='up' else (1060,660,1095,720)
-    if not s.template(name,roi,frame)[0]:return False
+    if not hs.visible(s, name,roi,frame):return False
     # The old down template included a decorative diamond above the arrow.
     # This tightly enrolled arrow head excludes that changing decoration.
     runner.click(name,roi,10,10,label,['daily_practice_anchor.bmp'])
@@ -55,25 +61,30 @@ def scroll_once(runner, direction, frame, label):
 
 
 def compact(value):
-    return re.sub(r'\s+', '', value or '').replace('：', ':').replace('／', '/')
+    return ''.join((value or '').split()).replace('：', ':').replace('／', '/')
 
 
 def parse_rows(data, now=None):
     now = now or datetime.now(timezone(timedelta(hours=8)))
-    lines = []
-    for line in data.get('lines', []):
-        words = line.get('words', [])
-        if words:
-            lines.append((min(w['y'] for w in words), compact(line.get('text', ''))))
-    names = []
-    for y, content in lines:
-        for code, aliases in ALIASES.items():
-            if any(alias in content for alias in aliases) and not (code == 'arena' and '组队竞技' in content):
-                names.append((y, code))
+    minute = now.hour * 60 + now.minute
+    lines = [(min(w['y'] for w in line['words']), compact(line.get('text', '')))
+             for line in data.get('lines', ()) if line.get('words')]
+    aliases = [(alias, code) for code, names in ALIASES.items() for alias in names]
+    names = sorted({(y, code) for y, text in lines for alias, code in aliases
+                    if alias in text and not (code == 'arena' and '组队竞技' in text)})
+    # Locate the next distinct row by height. OCR fragments retain their original reading order.
+    heights = [y for y, _ in names]
+    line_y = [y for y, _ in lines]
+    ordered = line_y == sorted(line_y)
     rows = {}
-    for y, code in sorted(set(names)):
-        upper = min([other for other, _ in names if other > y+10] or [y+55])
-        content = ''.join(value for ly, value in lines if y-12 <= ly < min(upper-5,y+50))
+    for y, code in names:
+        index = bisect_right(heights, y + 10)
+        upper = min(heights[index] - 5, y + 50) if index < len(heights) else y + 50
+        if ordered:
+            row = lines[bisect_left(line_y, y - 12):bisect_left(line_y, upper)]
+            content = ''.join(value for _, value in row)
+        else:
+            content = ''.join(value for ly, value in lines if y - 12 <= ly < upper)
         activity = re.search(r'活跃度:(\d{1,3})/(\d{1,3})', content)
         counter = re.search(r'剩余(?:奖励)?次数:(\d{1,3})/(\d{1,3})', content)
         # The game's 活跃值 column is the reward still available, not progress
@@ -81,7 +92,6 @@ def parse_rows(data, now=None):
         completed = '已完成' in content
         remaining = int(counter[1]) if counter else None
         slots = re.findall(r'(\d{1,2}):(\d{2})[-—~～](\d{1,2}):(\d{2})', content)
-        minute = now.hour*60+now.minute
         opened = None if not slots else any(int(h)*60+int(m) <= minute < int(eh)*60+int(em) for h,m,eh,em in slots)
         label = '日常已完成' if completed else '日常尚未完成' if activity else '日常完成情况未读出'
         if remaining is not None:
@@ -94,11 +104,15 @@ def parse_rows(data, now=None):
     return rows
 
 
-def observe_frame(s, frame, chosen):
+def observe_frame(s, frame, chosen, *, locations=None):
     from hyol_ocr import recognize
+    if locations is None:
+        locations = row_locations(s, frame, chosen)
+    else:
+        locations = {code: locations[code] for code in chosen if code in locations}
     rows={}
-    for code,(x,y) in row_locations(s,frame,chosen).items():
-        done=any(s.template(asset,(990,max(315,y-12),1060,min(715,y+50)),frame,threshold=.96)[0]
+    for code, (_, y) in locations.items():
+        done=any(hs.visible(s, asset,(990,max(315,y-12),1060,min(715,y+50)),frame,threshold=.96)
                  for asset in DONE_ASSETS)
         crop=frame.crop((760,y+16,890,min(715,y+43)))
         data=recognize(crop.resize((crop.width*2,crop.height*2)))
@@ -136,17 +150,17 @@ def scan(runner, tasks=None, *, force=False):
     frame = s.capture()
     from hyol_escort import daily_visible, delivery_layout
     if (delivery_layout(s,frame) is not None
-            or s.template('escort_support_title.bmp',hs.VIEW,frame,threshold=.98)[0]
+            or hs.visible(s, 'escort_support_title.bmp',hs.VIEW,frame,threshold=.98)
             or any(isinstance(rec,dict) and rec.get('active') for key,rec in getattr(runner,'records',{}).items()
                    if key.startswith('escort'))):
         return {}  # Reconcile the original cart before navigating daily panels.
-    if not s.main_ready(frame) and not daily_visible(s, frame):
+    main = s.main_ready(frame)
+    if not main and not daily_visible(s, frame):
         return {}  # A battle/unknown modal is never navigated away for inspection.
-    if not s.verify_identity(runner.account, frame)[0]:
-        raise hs.PendingError('日常检查时账号身份未确认')
+    hs.require_observation(s.verify_identity(runner.account, frame)[0], '日常检查时账号身份未确认')
     result = {}
     deadline=time.monotonic()+45
-    if not daily_visible(s,frame):
+    if main and not daily_visible(s,frame):
         runner.click('daily_practice_toolbar.bmp',(651,69,851,169),20,20,'daily_inspect_open',['anchor_top_menu.bmp'])
         runner.wait('daily_practice_anchor.bmp',(951,119,1501,369))
     try:
@@ -169,10 +183,11 @@ def scan(runner, tasks=None, *, force=False):
                     clear_hover_preview(s)
                     frame=s.capture()
                     if not s.verify_identity(runner.account,frame)[0]:raise hs.PendingError('日常检查时账号发生变化')
-                    position=list_position(s,frame)
+                    locations = row_locations(s, frame)
+                    position = _position(locations)
                     if not position or position in seen:break
                     seen.add(position)
-                    rows=observe_frame(s,frame,target-result.keys())
+                    rows = observe_frame(s, frame, target - result.keys(), locations=locations)
                     if rows:
                         s.wait_interruptible(.15)
                         fresh=s.capture()
@@ -186,7 +201,8 @@ def scan(runner, tasks=None, *, force=False):
                                            account=runner.account.name,run_id=s.diagnostics.identifier)
                                 result[code]=row
                     if target <= result.keys() or time.monotonic()>=deadline:break
-                    if not scroll_once(runner,direction,frame,'daily_inspect_'+direction):break
+                    if not scroll_once(runner, direction, frame, 'daily_inspect_' + direction, before=position):
+                        break
                 if target <= result.keys() or time.monotonic()>=deadline:break
             if time.monotonic()>=deadline:
                 runner.event('daily_inspection_unavailable',detail='日常检查达到45秒上限，已保存读出的项目；其余保留具体未确认状态')
@@ -197,8 +213,8 @@ def scan(runner, tasks=None, *, force=False):
             runner.click('daily_practice_close.bmp',(1370,200,1460,280),17,17,'daily_inspect_close',['daily_practice_anchor.bmp'])
             if not s.wait_until_main(8):raise hs.PendingError('日常检查后未确认返回主界面')
     for code in chosen:
-        row=result.get(code,dict(daily_complete=None,remaining=None,opened=None,source='daily_panel',
-                                 label='日常列表未确认该项目', observed_at=hs.now_iso(),execution_day=s.state.day))
+        row = result.get(code) or dict(daily_complete=None, remaining=None, opened=None, source='daily_panel',
+                                       label='日常列表未确认该项目', observed_at=hs.now_iso(), execution_day=s.state.day)
         runner.record(code)['daily_observation']=row
         cache[code]=row
         runner.event('daily_status_observed',task=code,detail=row['label'],observation=row,evidence=row.get('evidence'))

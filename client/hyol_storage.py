@@ -10,6 +10,33 @@ import warnings
 from hyol_errors import PendingError
 
 
+def save_ledger_row(rows, key, value, save, *args):
+    """Publish one receipt or restore the exact previous row on write failure."""
+    previous = rows.get(key, ...)
+    rows[key] = value
+    try:
+        save(*args)
+    except BaseException:
+        if previous is ...:
+            del rows[key]
+        else:
+            rows[key] = previous
+        raise
+    return value
+
+
+def read_record(path, *, missing=...):
+    try:
+        value = json.loads(Path(path).read_text(encoding='utf-8-sig'))
+    except FileNotFoundError:
+        return {} if missing is ... else missing
+    except (OSError, ValueError) as exc:
+        raise PendingError(f'原断点无法核验，保留原文件：{path}') from exc
+    if not isinstance(value, dict):
+        raise PendingError(f'原断点格式异常，保留原文件：{path}')
+    return value
+
+
 def _scheduler():
     # The compatibility facade remains the source of configurable paths and
     # instrumentation hooks (atomic_json/clock); no Scheduler is constructed.
@@ -125,78 +152,68 @@ class StateStore:
             raise PendingError(f'断点日期与文件不一致：{path}')
         return value or default
 
+    @staticmethod
+    def _save(path, data):
+        hs = _scheduler()
+        save_ledger_row(data, 'updated_at', hs.now_iso(), hs.atomic_json, path, data)
+
     def save_global(self) -> None:
-        self.global_state["updated_at"] = _scheduler().now_iso()
-        _scheduler().atomic_json(self.path, self.global_state)
+        self._save(self.path, self.global_state)
+
+    def _write_account(self, name, data):
+        self._save(self.account_paths[name], data)
 
     def save_account(self, name: str) -> None:
-        self.accounts[name]["updated_at"] = _scheduler().now_iso()
-        _scheduler().atomic_json(self.account_paths[name], self.accounts[name])
+        self._write_account(name, self.accounts[name])
+
+    def _save_row(self, name, table, key, row):
+        account = self.accounts[name]
+        if table in account:
+            save_ledger_row(account[table], key, row, self.save_account, name)
+        else:
+            save_ledger_row(account, table, {key: row}, self.save_account, name)
 
     def module_status(self, name: str, module: str) -> str:
         return str(self.accounts[name].get("modules", {}).get(module, {}).get("status", "new"))
 
     def set_module(self, name: str, module: str, status: str, detail: str = "") -> None:
-        modules = self.accounts[name].setdefault("modules", {})
-        modules[module] = {"status": status, "detail": detail, "updated_at": _scheduler().now_iso()}
-        self.save_account(name)
-        # Keep the append-only pending audit trail, but do not leave a
-        # previously blocked module looking unresolved after a verified
-        # completion.  Market read-only probes are intentionally excluded:
-        # only a coupon-only settlement is strong enough to resolve market
-        # purchase pending records.
+        row = dict(status=status, detail=detail, updated_at=_scheduler().now_iso())
+        self._save_row(name, "modules", module, row)
+        # A read-only market probe cannot resolve a pending purchase.
         if status == "done" and (not module.startswith("market_") or detail == "coupon-only offers settled"):
             self.resolve_pending(name, module)
 
+    def _pending(self, scope, module, detail=...):
+        for i, row in enumerate(self.global_state.get("pending", ())):
+            if (isinstance(row, dict) and row.get("scope") == scope and row.get("module") == module
+                    and row.get("status") not in ("resolved", "cleared")
+                    and (detail is ... or row.get("detail") == detail)):
+                yield i
+
     def add_pending(self, scope: str, module: str, detail: str, retry_at: datetime | None = None) -> None:
-        item = {
-            "scope": scope,
-            "module": module,
-            "detail": detail,
-            "status": "pending",
-            "created_at": _scheduler().now_iso(),
-            "retry_at": (retry_at or datetime.now().astimezone() + timedelta(minutes=10)).isoformat(timespec="seconds"),
-        }
-        target = self.global_state.setdefault("pending", [])
-        if not any(
-            row.get("scope") == scope
-            and row.get("module") == module
-            and row.get("detail") == detail
-            and str(row.get("status", "pending")) not in ("resolved", "cleared")
-            for row in target
-        ):
-            target.append(item)
-            self.save_global()
+        if next(self._pending(scope, module, detail), None) is not None:
+            return
+        when = retry_at or datetime.now().astimezone() + timedelta(minutes=10)
+        item = dict(scope=scope, module=module, detail=detail, status="pending",
+                    created_at=_scheduler().now_iso(), retry_at=when.isoformat(timespec="seconds"))
+        rows = [*self.global_state.get("pending", ()), item]
+        save_ledger_row(self.global_state, "pending", rows, self.save_global)
 
     def resolve_pending(self, scope: str, module: str, detail: str | None = None) -> int:
-        """Mark matching pending rows resolved without deleting audit evidence."""
-        target = self.global_state.setdefault("pending", [])
-        changed = 0
-        resolved_at = _scheduler().now_iso()
-        for row in target:
-            if not isinstance(row, dict):
-                continue
-            if row.get("scope") != scope or row.get("module") != module:
-                continue
-            if str(row.get("status", "pending")) in ("resolved", "cleared"):
-                continue
-            if detail is not None and row.get("detail") != detail:
-                continue
-            row["status"] = "resolved"
-            row["resolved_at"] = resolved_at
-            changed += 1
-        if changed:
-            self.save_global()
-        return changed
+        """Keep every audit entry. Publish resolved rows only after a successful save."""
+        matches = list(self._pending(scope, module, ... if detail is None else detail))
+        if matches:
+            rows = self.global_state["pending"].copy()
+            now = _scheduler().now_iso()
+            for index in matches:
+                rows[index] = dict(rows[index], status="resolved", resolved_at=now)
+            save_ledger_row(self.global_state, "pending", rows, self.save_global)
+        return len(matches)
 
     def unresolved_pending_count(self, since: str | None = None) -> int:
-        return sum(
-            1
-            for row in self.global_state.get("pending", [])
-            if isinstance(row, dict)
-            and str(row.get("status", "pending")) not in ("resolved", "cleared")
-            and (since is None or str(row.get("created_at", "")) >= since)
-        )
+        return sum(1 for row in self.global_state.get("pending", ())
+                   if isinstance(row, dict) and row.get("status") not in ("resolved", "cleared")
+                   and (since is None or str(row.get("created_at", "")) >= since))
 
     def action_status(self, name: str, action: str) -> str:
         return str(self.accounts[name].get("actions", {}).get(action, {}).get("status", "new"))
@@ -206,42 +223,100 @@ class StateStore:
         return dict(value) if isinstance(value, dict) else {}
 
     def set_action(self, name: str, action: str, status: str, detail: str = "") -> None:
-        actions = self.accounts[name].setdefault("actions", {})
+        rows = self.accounts[name].get("actions", {})
+        row = self._action_row(rows, name, action, status, detail)
+        if status == 'done' and row.get('origin'):
+            from hyol_checkpoints import resolve_action
+            resolve_action(self, name, action, detail, save_receipt=lambda: self._save_row(name, "actions", action, row))
+        else:
+            self._save_row(name, "actions", action, row)
+
+    def _action_row(self, actions, name, action, status, detail):
         previous = actions.get(action, {})
-        if status == 'done' and previous.get('checkpoint_conflict'):
-            from hyol_checkpoints import action_versions, read_checkpoint
-            resolutions = read_checkpoint(self.directory / 'checkpoint_resolutions.json')
-            remaining = [row for row in action_versions(previous)[1:]
-                         if row.get('status') == 'pending'
-                         and row.get('origin', {}).get('token') not in resolutions]
-            if remaining:
+        if previous.get('checkpoint_conflict'):
+            from hyol_checkpoints import _action_views, read_resolutions
+            resolutions = read_resolutions(self.directory)
+            if any(row.get('status') == 'pending' and row.get('origin', {}).get('token') not in resolutions
+                   for row in _action_views(previous)[1:]):
                 raise PendingError('动作存在多个未决来源，单次结果不能结清全部原动作：' + action)
+        if previous.get('origin') and status == 'new':
+            raise PendingError('跨日未决动作不能重置：' + action)
+        row = dict(status=status, detail=detail, updated_at=_scheduler().now_iso())
         if previous.get('origin'):
-            if status == 'new':
-                raise PendingError('跨日未决动作不能重置：' + action)
-            if status == 'done':
-                from hyol_checkpoints import resolve_action
-                resolve_action(self, name, action, detail)
-        actions[action] = {"status": status, "detail": detail, "updated_at": _scheduler().now_iso()}
+            row['origin'] = previous['origin']
         if status != 'new' and previous.get('before_evidence'):
-            actions[action]['before_evidence'] = previous['before_evidence']
-        scope = self.accounts[name].get('continuation_scope')
-        survival_scope = self.accounts[name].get('survival_operation_scope') if action.startswith('survival_') else None
-        if survival_scope:
-            if status != 'new':
-                run = 2 if actions.get('survival_second_run_started', {}).get('status') == 'done' else 1
-                actions[action]['operation_id'] = previous.get('operation_id', f'{survival_scope}:run_{run}:{action}')
-        elif scope:
-            actions[action]['operation_id'] = previous.get('operation_id',scope+':'+action)
-        if previous.get('origin'):
-            actions[action]['origin'] = previous['origin']
-        self.save_account(name)
+            row['before_evidence'] = previous['before_evidence']
+        account = self.accounts[name]
+        scope = account.get('continuation_scope')
+        survival = action.startswith('survival_') and account.get('survival_operation_scope')
+        if survival and status != 'new':
+            marker = 'survival_second_run_started'
+            second = row if action == marker else actions.get(marker, {})
+            run = 2 if second.get('status') == 'done' else 1
+            row['operation_id'] = previous.get('operation_id', f'{survival}:run_{run}:{action}')
+        elif scope and not survival:
+            row['operation_id'] = previous.get('operation_id', scope+':'+action)
+        return row
 
     def set_market_offer(self, name: str, key: str, record: dict[str, object]) -> None:
         """Persist one date/batch/slot market quote without erasing old actions."""
-        offers = self.accounts[name].setdefault("market_offers", {})
         value = dict(record)
         value.setdefault("key", key)
         value["updated_at"] = _scheduler().now_iso()
-        offers[key] = value
-        self.save_account(name)
+        self._save_row(name, "market_offers", key, value)
+
+
+def _native_store(store):
+    return type(store) is StateStore and getattr(store.set_action, '__func__', None) is _SET_ACTION
+
+
+def save_input_intent(store, name, action, evidence):
+    """The first durable pending record must already identify its before image."""
+    change = action, 'pending', 'written before click'
+    if _native_store(store):
+        row = store.accounts[name].get('actions', {}).get(action, {})
+        if row.get('checkpoint_conflict'):
+            raise PendingError('动作存在未处理的历史冲突，保留原始凭据：' + action)
+        _commit_local(store, name, [change], (action, str(evidence)))
+    else:
+        store.set_action(name, *change)
+        if isinstance(store.action_record(name, action), dict):
+            store.accounts[name]['actions'][action]['before_evidence'] = str(evidence)
+            store.save_account(name)
+
+
+def save_local_transition(store, name, changes):
+    """Commit a local transition once. Never batch independent input intents."""
+    native = _native_store(store)
+    if native:
+        account = store.accounts[name]
+        actions = account.get('actions', {})
+        # Origin resolutions use a separate file. Check all reset keys before
+        # attempting any of them, even when a resolution needs its own commit.
+        for key, status, _ in changes:
+            if actions.get(key, {}).get('origin'):
+                if status == 'new':
+                    raise PendingError('跨日未决动作不能重置：' + key)
+                native = False
+    if not native:
+        for change in changes:
+            store.set_action(name, *change)
+        return
+    _commit_local(store, name, changes)
+
+
+def _commit_local(store, name, changes, proof=None):
+    account = store.accounts[name]
+    staged = dict(account.get('actions', {}))
+    for change in changes:
+        staged[change[0]] = store._action_row(staged, name, *change)
+    if proof:
+        staged[proof[0]]['before_evidence'] = proof[1]
+    candidate = dict(account, actions=staged)
+    store._write_account(name, candidate)
+    # Existing runners can still hold the original actions dictionary.
+    account.setdefault('actions', {}).update(staged)
+    account['updated_at'] = candidate['updated_at']
+
+
+_SET_ACTION = StateStore.set_action

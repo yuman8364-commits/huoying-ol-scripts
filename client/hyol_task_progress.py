@@ -7,19 +7,24 @@ import os
 import re
 import sqlite3
 from collections import OrderedDict
+from contextlib import suppress
+from functools import cached_property
 from datetime import datetime, timedelta, timezone
-from hyol_progress_index import ProgressLogIndex
+from hyol_daily_common import mail_recovery_pending, pending_mail_action, task_complete
+from hyol_arena_outcome import counted_wins, exhausted_evidence, legacy_win, tickets_empty
+from hyol_progress_index import ProgressLogIndex, bind_tab, change_time
 from pathlib import Path
 
 TASK_LABELS = dict(mail='邮件', welfare='福利', ranking='排位', survival='生存',
-                   quiz='测验', arena='竞技场', daruma='达摩', weekend='周末', treasure='挖宝', managed='托管')
+                   quiz='测验', arena='竞技场', daruma='达摩', weekend='周末', treasure='挖宝',
+                   managed='托管', puzzle='拼图', training_record='修行录', escort='押镖',
+                   anniversary='周年庆签到', arena_3v3='竞技场3v3', grocery='杂货屋')
 STATUSES = dict(new='未执行', running='执行中', done='已完成', pending='待核实',
                 skipped='跳过', unselected='未选择', offline='掉线')
-TASK_LABELS.update(puzzle='拼图',training_record='修行录')
-TASK_LABELS['escort'] = '押镖'
-TASK_LABELS['anniversary'] = '周年庆签到'
-TASK_LABELS['arena_3v3'] = '竞技场3v3'
-TASK_LABELS['grocery'] = '杂货屋'
+# Preserve the original first matching prefix, including arena before arena_3v3.
+_ACTION_PREFIX = re.compile(r'(?:daily_)?(' + '|'.join(map(re.escape, TASK_LABELS)) + r')_')
+_BATTLE_STEP = re.compile(r'survival_battle_step_(\d+)')
+_ERROR_EVIDENCE = re.compile(r'[A-Za-z]:[\\/][^\n；]+?\.(?:png|jpg|jpeg)')
 
 
 def mail_cleanup_required(record):
@@ -44,95 +49,127 @@ def shared_state(root):
     for name in ('HYOL_Daily.ini', 'DAILY_Client.ini', 'ARENA_Client.ini'):
         path = root / name
         if path.is_file():
-            for line in path.read_text(encoding='utf-8-sig').splitlines():
-                key, sep, value = line.partition('=')
-                if sep and key.strip() == 'SharedStateDirectory':
-                    directory = Path(os.path.expandvars(value.strip()))
-                    return directory if directory.is_absolute() else root / directory
+            from hyol_app_paths import config_items, configured_state_directory
+            for _, key, value in config_items(path):
+                if key == 'SharedStateDirectory':
+                    return configured_state_directory(value, root)
     return root / 'state'
 
 
 def action_task(key):
-    for task in TASK_LABELS:
-        if key.startswith((task + '_', 'daily_' + task + '_')):
-            return task
+    match = _ACTION_PREFIX.match(key)
+    if match:
+        return match[1]
     if key == 'start_managed' or key.startswith('start_managed_'):
         return 'managed'
-    if key.startswith(('daruma_', 'puzzle_')):
-        return 'weekend'
     return None
 
 
-def complete(task, rec):
-    if not (rec.get('status') == 'done' and rec.get('task_completed') is True
-            and not rec.get('followup_check_due')):
-        return False
+class _CachedActions(dict):
+    """Derived fields live only as long as the matching read-only ledger."""
+    @cached_property
+    def battles(self):
+        return _confirmed_battles(self)
+
+    @cached_property
+    def action_index(self):
+        grouped = {task: ([], [], []) for task in TASK_LABELS}
+        for key, value in self.items():
+            status = value.get('status') if isinstance(value, dict) else None
+            if key.startswith('mail_') and pending_mail_action(key, value):
+                status = 'pending'
+            if status not in ('pending', 'done'):
+                continue
+            task = action_task(key)
+            if not task:
+                continue
+            pending, claims, results = grouped[task]
+            if status == 'pending':
+                pending.append(key)
+                continue
+            if 'claim' in key or 'reward' in key:
+                claims.append(key)
+            if 'victory' in key or 'defeat' in key or 'result_confirm' in key:
+                results.append(key)
+        return grouped, counted_wins(self, grouped['arena'][2])
+
+
+_EMPTY_ACTIONS = _CachedActions()
+
+
+_RECEIPT_TASKS = {'ranking', 'daruma', 'escort', 'puzzle', 'weekend', 'anniversary', 'training_record'}
+
+
+def complete(task, rec, *, day=None):
     if task == 'managed':
-        return bool(rec.get('evidence'))
-    if task == 'anniversary':
-        from hyol_anniversary import request_satisfied
-        return request_satisfied(rec)
-    if task == 'daruma':
-        from hyol_daruma_task import verified
-        return rec.get('home_returned') is True and verified(rec)
-    if task == 'escort':
-        from hyol_escort import verified
-        return verified(rec)
-    if task in ('puzzle', 'weekend'):
-        from hyol_puzzle import weekend_verified
-        return weekend_verified(rec)
-    if task == 'training_record':
-        return rec.get('home_returned') is True and rec.get('all_goals_complete') is True
-    return rec.get('home_returned') is True and (task != 'ranking' or rec.get('zero_verified') is True)
+        return (rec.get('status') == 'done' and rec.get('task_completed') is True
+                and not rec.get('followup_check_due') and bool(rec.get('evidence')))
+    game_day = None
+    if task in ('puzzle', 'weekend') and day and day < local_day():
+        # Historical views use the receipt's 05:00 boundary. Live runs still use today's gate.
+        game_day = day
+        if stamp := rec.get('finished_at'):
+            from hyol_puzzle import activity_day
+            try:
+                when = datetime.fromisoformat(stamp)
+            except (TypeError, ValueError):
+                return False
+            if when.date().isoformat() != day:
+                return False
+            game_day = activity_day(when)
+    return task_complete(task, rec, game_day=game_day)
+
+
+def _confirmed_battles(records):
+    """Require a result, start and confirmation for the same battle."""
+    result = {}
+    for key, value in records.items():
+        match = _BATTLE_STEP.fullmatch(key)
+        if not match or not isinstance(value, dict) or value.get('status') != 'done':
+            continue
+        evidence = records.get(key + '_start'), records.get('survival_result_confirm_' + match[1])
+        if all(isinstance(row, dict) and row.get('status') == 'done' for row in evidence):
+            result[key] = value
+    return result
+
+
+def _verified_battles(records, day=None):
+    battles = records.battles if isinstance(records, _CachedActions) else _confirmed_battles(records)
+    if day is None:
+        return battles
+    return {key: row for key, row in battles.items()
+            if not row.get('updated_at') or str(row['updated_at']).startswith(day)}
 
 
 def survival_battle_counts(events, account, day, actions=None):
     """Count result/start/confirmation records; scores never imply battles."""
-    def verified(records):
-        result = {}
-        for key, value in records.items():
-            match = re.fullmatch(r'survival_battle_step_(\d+)', key)
-            if not match or not isinstance(value, dict) or value.get('status') != 'done':
-                continue
-            if value.get('updated_at') and not str(value['updated_at']).startswith(day):
-                continue
-            if all(isinstance(records.get(other), dict) and records[other].get('status') == 'done' for other in (
-                    key+'_start', 'survival_result_confirm_'+match[1])):
-                result[key] = value
-        return result
-
-    archived, seen, observed = [], set(), set()
-    archived_records = []
+    first, seen, observed = 0, set(), set()
+    current = _verified_battles(actions, day) if actions is not None else None
     for event in events:
         if event.get('account') != account:
             continue
-        if event.get('event') == 'irreversible_committed' and re.fullmatch(
-                r'survival_battle_step_\d+', str(event.get('target', ''))):
+        if event.get('event') == 'irreversible_committed' and _BATTLE_STEP.fullmatch(str(event.get('target', ''))):
             observed.add(event['target'])
         if event.get('event') != 'survival_first_run_archived':
             continue
-        records = verified(event.get('actions', {}))
+        records = _verified_battles(event.get('actions', {}), day)
         signature = json.dumps(records, sort_keys=True, ensure_ascii=False)
         if signature in seen:
             continue
         seen.add(signature)
-        archived_records.append(records)
-        archived.append(len(records) if actions is not None else len(observed))
-        observed.clear()
-    if actions is None:
-        current = len(observed)
-    else:
-        records = verified(actions)
-        # The archive event precedes clearing the first-round keys. Avoid
-        # counting that same snapshot twice during its atomic-file updates.
-        if archived_records and actions.get('survival_second_run_started', {}).get('status') != 'done':
-            for archive in archived_records:
-                records = {key: value for key, value in records.items()
-                           if key not in archive or value.get('operation_id') != archive[key].get('operation_id')}
-        current = len(records)
-    first = sum(archived)
-    return dict(verified_battles=first+current, verified_first_round_battles=first,
-                verified_current_round_battles=current)
+        if current is None:
+            first += len(observed)
+            observed.clear()
+        else:
+            first += len(records)
+            # The archive can precede clearing the same first-round actions.
+            if actions.get('survival_second_run_started', {}).get('status') != 'done':
+                for key, row in records.items():
+                    if key in current and current[key].get('operation_id') == row.get('operation_id'):
+                        del current[key]
+    count = len(observed if current is None else current)
+    return dict(verified_battles=first + count, verified_first_round_battles=first,
+                verified_current_round_battles=count)
 
 
 def survival_execution_counts(ledger):
@@ -140,17 +177,10 @@ def survival_execution_counts(ledger):
     observations = ledger.get('survival_reward_observations', {})
     actions = ledger.get('actions', {})
     second = actions.get('survival_second_run_started', {}).get('status') == 'done'
-    by_round = {2 if second else 1: actions}
-    archives = ledger.get('survival_round_archives', {})
-    archived = [row.get('actions', {}) for row in archives.values() if isinstance(row, dict)]
-    def battles(records):
-        return {key for key,row in records.items() if re.fullmatch(r'survival_battle_step_\d+',key)
-                and isinstance(row,dict) and row.get('status')=='done'
-                and records.get(key+'_start',{}).get('status')=='done'
-                and records.get('survival_result_confirm_'+key.rsplit('_',1)[-1],{}).get('status')=='done'}
-    counts = {index:len(battles(rows)) for index,rows in by_round.items()}
-    if archived:
-        counts[1] = max([counts.get(1,0), *(len(battles(rows)) for rows in archived)])
+    counts = {2 if second else 1: len(_verified_battles(actions))}
+    for row in ledger.get('survival_round_archives', {}).values():
+        if isinstance(row, dict):
+            counts[1] = max(counts.get(1, 0), len(_verified_battles(row.get('actions', {}))))
     claimed = {int(key.removeprefix('run_')):row for key,row in observations.items()
                if key in ('run_1','run_2') and isinstance(row,dict) and row.get('claimed') is True}
     return dict(completed=sum(counts.get(index,0)>0 for index in claimed),
@@ -187,73 +217,90 @@ class ProgressReader:
         self.log_roots = ([Path(p) for p in log_roots] if log_roots is not None
                           else discover_log_roots(self.root, self.state))
         self.cache = OrderedDict()
-        self.cache_bytes = 0
+        self._verified = {}
         self.max_cache_entries = 32
         self.max_cache_bytes = 8 * 1024 * 1024
-        self._cache_sizes = {}
         # The disk index is disposable: constructing it lazily keeps a locked or
         # unwritable TEMP from ever breaking the client itself.
         self.index = None
-        self._index_error = ''
         self._last_good = None
         self._scope = None
         self.warnings = []
 
-    def _ensure_index(self):
-        if self.index is None:
-            try:
-                self.index = ProgressLogIndex(TASK_LABELS, action_task)
-                self._index_error = ''
-            except (OSError, sqlite3.Error) as exc:
-                self._index_error = str(exc)
-        return self.index
-
     def _discard_index(self):
         index, self.index = self.index, None
         if index is not None:
-            try:
+            with suppress(Exception):
                 index.close()
-            except Exception:
-                pass
 
     def close(self):
         self._discard_index()
+        self._clear_cache()
+
+    def _clear_cache(self):
         self.cache.clear()
-        self._cache_sizes.clear()
-        self.cache_bytes = 0
+        self._verified.clear()
+
+    @property
+    def cache_bytes(self):
+        return (sum(signature[1] for signature, _ in self.cache.values()) +
+                sum(len(raw) for raw, _ in self._verified.values()))
+
+    def _limit_cache(self):
+        # Parsed ledgers take priority. The optional byte copies share the
+        # existing budget and can always be discarded without losing receipts.
+        while self.cache or self._verified:
+            if (len(self.cache) + len(self._verified) <= self.max_cache_entries
+                    and self.cache_bytes <= self.max_cache_bytes):
+                break
+            if self._verified:
+                self._verified.popitem()
+            else:
+                self.cache.popitem(last=False)
+
+    def _content_digest(self, path, raw):
+        """Compare every byte again where ctime cannot prove a file is unchanged."""
+        previous = self._verified.get(path)
+        if previous and previous[0] == raw:
+            return previous[1]
+        digest = hashlib.sha256(raw).digest()
+        self._verified[path] = raw, digest
+        self._limit_cache()
+        return digest
 
     def __del__(self):
-        try:
+        with suppress(Exception):
             self.close()
-        except Exception:
-            pass
 
     def _read(self, path):
         """Small ledger cache only; JSONL history is indexed separately."""
-        path = Path(path)
+        if not isinstance(path, Path):
+            path = Path(path)
         try:
             stat = path.stat()
-            signature = (stat.st_mtime_ns, stat.st_size, stat.st_ino)
+            changed = change_time(stat)
+            raw = path.read_bytes() if changed is None else None
+            signature = (stat.st_mtime_ns, stat.st_size, stat.st_ino,
+                         changed if raw is None else self._content_digest(path, raw))
             previous = self.cache.get(path)
             if previous and previous[0] == signature:
                 self.cache.move_to_end(path)
                 return previous[1]
-            value = json.loads(path.read_text(encoding='utf-8-sig'))
+            value = json.loads((raw if raw is not None else path.read_bytes()).decode('utf-8-sig'))
             if not isinstance(value, dict):
                 raise ValueError('expected object')
-            self.cache_bytes -= self._cache_sizes.pop(path, 0)
+            if 'actions' in value:
+                if not isinstance(value['actions'], dict):
+                    raise ValueError('动作记录格式异常')
+                value['actions'] = _CachedActions(value['actions'])
             self.cache.pop(path, None)
             if stat.st_size <= self.max_cache_bytes:
                 self.cache[path] = (signature, value)
-                self._cache_sizes[path] = stat.st_size
-                self.cache_bytes += stat.st_size
-            while self.cache and (len(self.cache) > self.max_cache_entries or self.cache_bytes > self.max_cache_bytes):
-                old, _ = self.cache.popitem(last=False)
-                self.cache_bytes -= self._cache_sizes.pop(old)
+            self._limit_cache()
             return value
         except FileNotFoundError:
             self.cache.pop(path, None)
-            self.cache_bytes -= self._cache_sizes.pop(path, 0)
+            self._verified.pop(path, None)
             return {}
         except (OSError, ValueError) as exc:
             self.warnings.append('待刷新：' + path.name + ' ' + str(exc))
@@ -271,21 +318,29 @@ class ProgressReader:
         day = day or local_day()
         if not re.fullmatch(r'\d{4}-\d{2}-\d{2}', day):
             raise ValueError('日期须为YYYY-MM-DD')
+        view = (self.state / 'runs' / run_id).resolve() if run_id else self.state
+        if run_id and not view.is_relative_to((self.state / 'runs').resolve()):
+            raise ValueError('本轮状态目录无效')
         self.warnings = []
         scope = (day, run_id)
         if scope != self._scope:
-            self.cache.clear()
-            self._cache_sizes.clear()
-            self.cache_bytes = 0
+            self._clear_cache()
             self._scope = scope
             self._last_good = None  # The previous snapshot belongs to another view.
-        progress_index = self._ensure_index()
-        if progress_index is None:
-            self.warnings.append('进度索引不可用，待刷新：' + self._index_error)
-            return self._degraded(day, run_id)
+        else:
+            self._limit_cache()
+        if self.index is None:
+            try:
+                self.index = ProgressLogIndex(TASK_LABELS, action_task)
+            except (OSError, sqlite3.Error) as exc:
+                self.warnings.append('进度索引不可用，待刷新：' + str(exc))
+                return self._degraded(day, run_id)
         try:
-            snapshot = self._load_with_index(progress_index, scope, day, run_id)
-        except sqlite3.Error as exc:
+            snapshot = self._load_with_index(self.index, scope, day, run_id, view)
+        except (sqlite3.Error, OSError, ValueError, TypeError, OverflowError, AttributeError) as exc:
+            # Malformed JSON can replace a nested mapping with a scalar or a list.
+            if isinstance(exc, AttributeError) and exc.name not in ('get', 'items', 'values'):
+                raise
             # A failed index transaction must never surface partial counts.
             # Drop the broken index (a fresh one is rebuilt on the next refresh)
             # and keep the last verified snapshot for this scope.
@@ -300,21 +355,16 @@ class ProgressReader:
         # snapshot for this scope the panel simply shows an empty unknown view.
         warnings = list(dict.fromkeys(self.warnings))
         if self._last_good is not None:
-            snapshot = dict(self._last_good)
-            snapshot['warnings'] = warnings
-            return snapshot
+            return dict(self._last_good, warnings=warnings)
         return dict(day=day, run_id=run_id, updated_at='', rows=[], runs=[], warnings=warnings)
 
-    def _load_with_index(self, progress_index, scope, day, run_id):
-        if run_id and not (self.state/'runs'/run_id).resolve().is_relative_to((self.state/'runs').resolve()):
-            raise ValueError('本轮状态目录无效')
+    def _load_with_index(self, progress_index, scope, day, run_id, view):
         pattern = ('HYOL_Scheduler_' + run_id + '.jsonl' if run_id else
                    'HYOL_Scheduler_' + day.replace('-', '') + '_*.jsonl')
         paths = [path for root in self.log_roots for path in root.glob(pattern)]
-        observed_summary = progress_index.sync(paths, scope, self.warnings)
+        observed_summary = progress_index.sync(paths, scope, self.warnings, self._content_digest)
         runs = observed_summary.runs
-        global_state = self._read(self.state / (day + '.json')) if not run_id else {}
-        run_global = self._read(self.state/'runs'/run_id/(day+'.json')) if run_id else global_state
+        global_state = self._read(view / (day + '.json'))
         latest = self._read(self.state / 'multi_solo_latest.json') if not run_id else {}
         if not str(latest.get('updated_at', '')).startswith(day):
             latest = {}
@@ -328,7 +378,7 @@ class ProgressReader:
                 if name:
                     accounts[name] = (ledger, self._read(path.with_name(path.stem + '_tasks.json')))
         bindings = {}
-        count = int(latest.get('tab_count') or (6 if day == local_day() and not run_id else 0))
+        count = int(latest.get('tab_count') or (6 if not run_id and day == local_day() else 0))
         if not run_id:
             mapping = global_state.get('verified_solo_tab_map', global_state.get('tab_map', {}))
             for name, x in mapping.items():
@@ -336,102 +386,96 @@ class ProgressReader:
                 if len(matches) == 1:
                     bindings[matches[0]] = name
         for index, name in observed_summary.bindings.items():
-            for old in [key for key, value in bindings.items() if value == name and key != index]:
-                del bindings[old]
-            bindings[index] = name
-        count = observed_summary.count or max(count, len(bindings))
-        health, cells = observed_summary.health, observed_summary.cell_records()
+            bind_tab(bindings, index, name)
+        count = max(observed_summary.count or count, max(bindings, default=0))
+        if count > 6:
+            raise ValueError('任务进度超过六个账号，保留上次核实结果')
+        health, cells = observed_summary.health, observed_summary.cells
         ended_runs, last_events = observed_summary.ended_runs, observed_summary.last_events
         selected = None
         if observed_summary.started is not None:
             selected = set(observed_summary.started.get('tasks', []))
             if observed_summary.started.get('managed_enabled', latest.get('managed_enabled', True)):
                 selected.add('managed')
-        if not run_id:
-            # A resumed task can be saved before its companion action ledger
-            # is written today. Its verified binding still identifies the exact
-            # task file; never drop a pending task just because that ledger is absent.
-            for name in set(bindings.values()):
-                if name in accounts:
-                    continue
-                stems = ['account_' + hashlib.sha256(name.encode('utf-8')).hexdigest()[:10]]
-                if re.fullmatch(r'account_[0-9a-f]{32}', name):
-                    stems.insert(0, name)
-                for stem in stems:
-                    records = self._read(self.state / day / (stem + '_tasks.json'))
-                    if records:
-                        accounts[name] = (self._read(self.state / day / (stem + '.json')), records)
-                        break
+        # A verified binding identifies a resumed task even if the companion
+        # action ledger has not yet been written in this day or run.
+        names = (bindings[i] for i in sorted(bindings)) if run_id else set(bindings.values())
+        for name in names:
+            if name in accounts or (run_id and not name):
+                continue
+            stems = ['account_' + hashlib.sha256(name.encode('utf-8')).hexdigest()[:10]]
+            if re.fullmatch(r'account_[0-9a-f]{32}', name):
+                stems.insert(0, name)
+            for stem in stems:
+                records = self._read(view / day / (stem + '_tasks.json'))
+                if records:
+                    accounts[name] = (self._read(view / day / (stem + '.json')), records)
+                    break
         rows = []
-        for index in range(1, max(count, max(bindings, default=0)) + 1):
+        updated = '' if run_id else str(global_state.get('updated_at', ''))
+        for index in range(1, count + 1):
             name = bindings.get(index)
             ledger, records = accounts.get(name, ({}, {}))
-            actions = ledger.get('actions', {})
-            activity_records = {}
-            activity_actions = {}
-            activity_ledger = {}
-            if run_id and name:
-                run_root = (self.state/'runs'/run_id).resolve()
-                if not run_root.is_relative_to((self.state/'runs').resolve()):
-                    raise ValueError('本轮状态目录无效')
-                stems = ['account_' + hashlib.sha256(name.encode('utf-8')).hexdigest()[:10]]
-                if re.fullmatch(r'account_[0-9a-f]{32}', name):
-                    stems.insert(0, name)
-                for stem in stems:
-                    activity_records = self._read(run_root/day/(stem+'_tasks.json'))
-                    if activity_records:
-                        activity_ledger = self._read(run_root/day/(stem+'.json'))
-                        activity_actions = activity_ledger.get('actions', {})
-                        break
+            actions = ledger.get('actions', _EMPTY_ACTIONS)
+            grouped, arena_wins = actions.action_index
+            request = global_state.get('arena_requests', {}).get(name, {})
             task_rows = {}
             for task in TASK_LABELS:
-                observed = cells.get((name, task), {})
-                rec = dict(records.get(task, {})) if not run_id else dict(observed)
-                if run_id and (task in activity_records or task in ('puzzle', 'weekend', 'training_record')):
-                    rec.update(activity_records.get(task, {}))
+                # Only bound cells reach the panel. Keep mutable lists private
+                # to this refresh even when the action index is unchanged.
+                observed = cells.get((name, task))
+                events = list(observed['events']) if observed else []
+                paths = list(observed['evidence_paths']) if observed else []
+                rec = dict(observed or {}) if run_id else dict(records.get(task, {}))
+                if run_id and (task in records or task == 'puzzle'):
+                    saved = records.get(task, {})
+                    if rec.get('task_completed') and saved.get('status') == 'pending':
+                        rec['task_completed'] = False
+                    rec.update(saved)
                     if task == 'puzzle' and not rec.get('puzzle'):
-                        rec['puzzle'] = activity_records.get('weekend', {}).get('puzzle', {})
-                    if rec.get('status') == 'done' and not complete(task, rec):
-                        rec['status'] = 'pending'
-                task_actions = activity_actions if run_id else actions
+                        rec['puzzle'] = records.get('weekend', {}).get('puzzle', {})
                 if task == 'arena':
-                    from hyol_arena_outcome import exhausted_evidence
-                    known = exhausted_evidence(day,run_global.get('arena_requests',{}).get(name,{}),
-                                               activity_ledger if run_id else ledger)
-                    if known:
+                    if known := exhausted_evidence(day, request, ledger):
                         rec.update(known)
-                rec['events'] = observed.get('events', [])
-                paths = list(observed.get('evidence_paths', []))
-                if rec.get('daily_observation',{}).get('evidence'):
-                    paths.append(rec['daily_observation']['evidence'])
-                if task == 'escort':
-                    legs=rec.get('legs',[])
-                    for leg in (*legs,rec.get('active',{})):
-                        if isinstance(leg,dict):
-                            paths.extend(leg[key] for key in ('before_evidence','completion_evidence') if isinstance(leg.get(key),str))
-                for key, value in rec.items():
-                    if isinstance(value, str) and ('evidence' in key or key.endswith('_path')):
-                        paths.append(value)
-                error = str(rec.get('last_error') or '')
-                paths.extend(re.findall(r'[A-Za-z]:[\\/][^\n；]+?\.(?:png|jpg|jpeg)', error))
-                pending_actions = [key for key, value in task_actions.items()
-                                   if isinstance(value, dict) and value.get('status') == 'pending'
-                                   and action_task(key) == task]
-                if run_id:
-                    status = 'pending' if pending_actions else rec.get('status', 'new')
-                elif pending_actions or rec.get('followup_check_due'):
+                    elif rec.get('status') == request.get('status') == 'done':
+                        # Use the cumulative ledger. This run's log excludes earlier wins.
+                        mode, target = request.get('target_mode'), request.get('target')
+                        if (mode == 'tickets' and not tickets_empty(request)
+                                or mode == 'wins' and 'actions' in ledger and type(target) is int
+                                and arena_wins < target and not (target == 1 and legacy_win(actions))):
+                            rec.update(status='pending', task_completed=False, last_error='竞技场目标与原回执不符，待核实')
+                if events:
+                    updated = max(updated, str(events[-1].get('ts', '')))
+                error = ''
+                if rec:
+                    if rec.get('daily_observation',{}).get('evidence'):
+                        paths.append(rec['daily_observation']['evidence'])
+                    if task == 'escort':
+                        for leg in (*rec.get('legs',[]), rec.get('active',{})):
+                            if isinstance(leg,dict):
+                                paths.extend(leg[key] for key in ('before_evidence','completion_evidence') if isinstance(leg.get(key),str))
+                    for key, value in rec.items():
+                        if isinstance(value, str) and ('evidence' in key or key.endswith('_path')):
+                            paths.append(value)
+                    error = str(rec.get('last_error') or '')
+                    if error:
+                        paths.extend(_ERROR_EVIDENCE.findall(error))
+                pending_actions, claims, results = grouped[task]
+                status = rec.get('status', 'new')
+                if task == 'mail' and mail_recovery_pending(ledger):
                     status = 'pending'
-                elif complete(task, rec):
-                    status = 'done'
-                else:
-                    status = rec.get('status', 'new')
-                    if status == 'done':
-                        status = 'pending'
+                    rec['task_completed'] = False
+                elif pending_actions or (not run_id and rec.get('followup_check_due')):
+                    status = 'pending'
+                elif (status == 'done' and (not run_id or task in records or task in _RECEIPT_TASKS)
+                      and not complete(task, rec, day=day)):
+                    status = 'pending'
+                    if task not in records or task == 'managed' or rec.get('home_returned') is True:
+                        rec['task_completed'] = False
                 if status == 'new' and selected is not None and task not in selected:
                     status = 'unselected'
                 if status == 'running':
-                    recent = observed.get('events', [])
-                    owner = recent[-1].get('run_id') if recent else latest.get('run_id')
+                    owner = events[-1].get('run_id') if events else latest.get('run_id')
                     last = last_events.get(owner, {})
                     try:
                         age = (datetime.now(timezone.utc)-datetime.fromisoformat(last.get('ts',''))).total_seconds()
@@ -442,34 +486,33 @@ class ProgressReader:
                         error = error or '运行已停止，完成条件尚未核实'
                 if name in health and status in ('new', 'running', 'skipped', 'pending'):
                     status = observed_summary.health_status.get(name,'pending')
-                rec.update(status=status, pending_actions=pending_actions,
-                           evidence_paths=list(dict.fromkeys(paths)), last_error=error)
+                rec.update(events=events, status=status, pending_actions=pending_actions.copy(),
+                           evidence_paths=list(dict.fromkeys(paths)) if paths else paths, last_error=error)
                 if pending_actions:
                     rec['task_completed'] = False
-                rec['verified_claims'] = [key for key, value in task_actions.items()
-                                         if isinstance(value, dict) and value.get('status') == 'done'
-                                         and action_task(key) == task and ('claim' in key or 'reward' in key)]
-                rec['verified_results'] = [key for key, value in task_actions.items()
-                                          if isinstance(value, dict) and value.get('status') == 'done'
-                                          and action_task(key) == task and ('victory' in key or 'defeat' in key or 'result_confirm' in key)]
+                rec['verified_claims'], rec['verified_results'] = claims.copy(), results.copy()
                 if task == 'survival':
-                    rec.update(survival_battle_counts(progress_index.survival_events(name), name, day, None if run_id else actions))
-                    source_ledger = activity_ledger if run_id else ledger
-                    if 'survival_reward_observations' in source_ledger:
-                        rec.update(survival_execution_counts(source_ledger))
+                    if run_id:
+                        cached = observed_summary.run_battles
+                        if name not in cached:
+                            cached[name] = survival_battle_counts(progress_index.survival_events(name), name, day)
+                        rec.update(cached[name])
+                    else:
+                        archives = progress_index.survival_events(name, archives_only=True)
+                        rec.update(survival_battle_counts(archives, name, day, actions))
+                    if 'survival_reward_observations' in ledger:
+                        rec.update(survival_execution_counts(ledger))
                 if task == 'arena' and not run_id:
-                    request = global_state.get('arena_requests', {}).get(name, {})
-                    wins = sum(isinstance(v, dict) and v.get('status') == 'done'
-                               for k, v in actions.items() if re.fullmatch(r'arena_attempt_victory_\d+', k))
-                    rec['verified_wins'] = max(0, wins - request.get('base_wins', 0))
+                    rec['verified_wins'] = max(0, arena_wins - request.get('base_wins', 0))
                     rec['requested_wins'] = request.get('requested_wins')
                 if run_id and task == 'arena' and rec.get('outcome') != 'quota_exhausted':
-                    rec['verified_wins'] = progress_index.arena_wins(name)
+                    wins = observed_summary.run_wins
+                    if name not in wins:
+                        wins[name] = progress_index.arena_wins(name)
+                    rec['verified_wins'] = wins[name]
                 task_rows[task] = rec
             rows.append(dict(label=f'标签{index}', index=index, account=name,
                              health=health.get(name, '已绑定' if name else '身份待核实'), tasks=task_rows))
-        used = [e for row in rows for cell in row['tasks'].values() for e in cell.get('events', [])]
-        updated = max([str(global_state.get('updated_at', ''))] + [str(e.get('ts', '')) for e in used])
         return dict(day=day, run_id=run_id, updated_at=updated, rows=rows,
                     runs=sorted(runs.items(), key=lambda row: row[1], reverse=True),
                     warnings=list(dict.fromkeys(self.warnings)))

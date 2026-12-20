@@ -1,158 +1,170 @@
 """Locate normal installations and materialize the clean single-file edition."""
 from __future__ import annotations
 
+from functools import cache
 import hashlib
 import json
 import os
-from pathlib import Path, PurePosixPath
+from pathlib import Path
+import re
+import stat
 import sys
 import tempfile
+import time
 
 
 CONFIG_FILES = frozenset(('HYOL_Daily.ini', 'DAILY_Client.ini', 'TEAM_Client.ini',
                           'ARENA_Client.ini', 'assets/puzzle_backend/uservar.ini'))
 
-# 20261106 ZCode: full per-file sha256 verification still runs whenever any
-# bundled or installed file changes; the cache only skips re-reading files
-# whose (mtime_ns, size) are unchanged since the last fully verified launch.
-# The cache lives beside (not inside) the client directory so the audited
-# install tree keeps its exact published file list.  Write failures are
-# ignored — the cache is a pure optimization and its absence forces the
-# original full verification.
-_VERIFY_CACHE_NAME = '.hyol-resource-cache.json'
-
-
-def _verify_cache_path(destination):
-    return destination.parent / _VERIFY_CACHE_NAME
-
-
-def _load_verify_cache(destination, manifest_sha):
-    try:
-        cache = json.loads(_verify_cache_path(destination).read_text('utf-8'))
-    except (OSError, ValueError):
-        return None
-    if (not isinstance(cache, dict) or cache.get('format') != 1
-            or cache.get('manifest_sha256') != manifest_sha):
-        return None
-    return cache
-
-
-def _stat_fingerprint(path):
-    stat = path.stat()
-    return {'mtime_ns': stat.st_mtime_ns, 'size': stat.st_size}
-
-
-def _stat_matches(path, entry):
-    try:
-        fingerprint = _stat_fingerprint(path)
-    except OSError:
-        return False
-    return (isinstance(entry, dict)
-            and fingerprint['mtime_ns'] == entry.get('mtime_ns')
-            and fingerprint['size'] == entry.get('size'))
-
-
-def _revalidated(cache, checked):
-    """True when every stat matches the last fully verified launch."""
-    sources, targets = cache.get('sources'), cache.get('targets')
-    if not isinstance(sources, dict) or not isinstance(targets, dict):
-        return False
-    for relative, source, target in checked:
-        if not _stat_matches(source, sources.get(relative)):
-            return False
-        if relative in CONFIG_FILES:
-            if not target.is_file():
-                return False
-            continue
-        if not target.is_file() or not _stat_matches(target, targets.get(relative)):
-            return False
-    return True
-
-
-def _write_verify_cache(destination, payload):
-    path = _verify_cache_path(destination)
-    temporary = None
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(dir=path.parent, prefix='.hyol-cache-', delete=False,
-                                         mode='w', encoding='utf-8') as stream:
-            temporary = Path(stream.name)
-            json.dump(payload, stream)
-        os.replace(temporary, path)
-    except OSError:
-        pass
-    finally:
-        if temporary is not None:
-            temporary.unlink(missing_ok=True)
-
 
 def materialize_bundle(bundle, destination):
-    """Keep user settings and journals across launches; verify bundled resources."""
+    """Verify every source before replacing any installed resource. Keep user INIs."""
     bundle, destination = Path(bundle).resolve(), Path(destination).resolve()
-    manifest_bytes = (bundle/'manifest.json').read_bytes()
-    manifest = json.loads(manifest_bytes.decode('utf-8'))
-    if manifest.get('format') != 1 or not isinstance(manifest.get('files'), list):
+    manifest = json.loads((bundle/'manifest.json').read_text(encoding='utf-8'))
+    if not isinstance(manifest, dict) or manifest.get('format') != 1 or not isinstance(manifest.get('files'), list):
         raise ValueError('单文件客户端资源清单无效')
-    checked, seen = [], set()
-    for row in manifest['files']:
-        relative = row['path']
-        path = PurePosixPath(relative)
-        if (not relative or '\\' in relative or ':' in relative or path.is_absolute()
-                or '..' in path.parts or path.as_posix() != relative or relative in seen):
-            raise ValueError('单文件客户端资源路径无效')
-        seen.add(relative)
-        source, target = (bundle/relative).resolve(), (destination/relative).resolve()
-        if not source.is_relative_to(bundle) or not target.is_relative_to(destination):
+
+    @cache
+    def folder(root, name):
+        path = (root/name).resolve()
+        if not path.is_relative_to(root):
             raise ValueError('单文件客户端资源超出目录')
-        checked.append((relative, source, target))
-    digests = {row['path']: row['sha256'] for row in manifest['files']}
-    manifest_sha = hashlib.sha256(manifest_bytes).hexdigest()
-    cache = _load_verify_cache(destination, manifest_sha)
-    if cache is not None and _revalidated(cache, checked):
-        return destination
-    source_stats, target_stats, verified_contents = {}, {}, {}
-    for relative, source, target in checked:
-        content = source.read_bytes()
-        if hashlib.sha256(content).hexdigest() != digests[relative]:
-            raise ValueError('单文件客户端资源校验失败：'+relative)
-        source_stats[relative] = _stat_fingerprint(source)
-        verified_contents[relative] = content
-    # Validate the entire bundle before initializing even one missing config.
-    for relative, source, target in checked:
-        content = verified_contents.pop(relative)
-        if relative in CONFIG_FILES and target.is_file():
-            continue
-        if target.is_file() and hashlib.sha256(target.read_bytes()).hexdigest() == digests[relative]:
-            target_stats[relative] = _stat_fingerprint(target)
-            continue
-        target.parent.mkdir(parents=True, exist_ok=True)
-        temporary = None
+        return path
+
+    def checked_file(root, parent, leaf):
+        path = folder(root, parent) / leaf
         try:
-            with tempfile.NamedTemporaryFile(dir=target.parent, prefix='.hyol-', delete=False) as stream:
-                temporary = Path(stream.name)
-                stream.write(content)
-            os.replace(temporary, target)
-        finally:
-            if temporary is not None:
-                temporary.unlink(missing_ok=True)
-        if relative not in CONFIG_FILES:
-            target_stats[relative] = _stat_fingerprint(target)
-    _write_verify_cache(destination, {
-        'format': 1,
-        'manifest_sha256': manifest_sha,
-        'sources': source_stats,
-        'targets': target_stats,
-    })
+            info = path.lstat()
+        except FileNotFoundError:
+            return path, None
+        if not stat.S_ISREG(info.st_mode) or getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            path = path.resolve()
+            if not path.is_relative_to(root):
+                raise ValueError('单文件客户端资源超出目录')
+            return path, path.stat() if path.is_file() else None
+        return path, info
+
+    seen, changes = set(), {}
+    for row in manifest['files']:
+        name = row.get('path') if isinstance(row, dict) else None
+        if (not isinstance(name, str) or '\\' in name or ':' in name or name in seen
+                or any(part in ('', '.', '..') for part in name.split('/'))):
+            raise ValueError('单文件客户端资源路径无效')
+        seen.add(name)
+        parent, _, leaf = name.rpartition('/')
+        source, _ = checked_file(bundle, parent, leaf)
+        target, info = checked_file(destination, parent, leaf)
+        if target != destination/name:
+            raise ValueError('安装文件被重定向，保留用户数据：'+name)
+        content = source.read_bytes()
+        if hashlib.sha256(content).hexdigest() != row.get('sha256'):
+            raise ValueError('单文件客户端资源校验失败：'+name)
+        if info is not None and (name in CONFIG_FILES or info.st_size == len(content) and target.read_bytes() == content):
+            continue
+        changes[target] = content
+
+    for target, content in changes.items():
+        atomic_bytes(target, content)
     return destination
 
 
+def atomic_bytes(path: Path, payload: bytes, *, durable=False):
+    """Replace one whole file. A locked checkpoint retries only the rename."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(prefix=path.name+'.' if durable else '.hyol-', suffix='.tmp', dir=path.parent)
+    temp = Path(temporary)
+    try:
+        try:
+            with os.fdopen(fd, 'wb', closefd=False) as handle:
+                handle.write(payload)
+                if durable:
+                    handle.flush()
+                    os.fsync(fd)
+        finally:
+            os.close(fd)
+        retries = 10 if durable else 0
+        for attempt in range(retries + 1):
+            try:
+                os.replace(temp, path)
+                return
+            except PermissionError:
+                if attempt == retries:
+                    raise
+                time.sleep(.1)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def local_data_directory(environ=None):
+    env = os.environ if environ is None else environ
+    if env.get('LOCALAPPDATA'):
+        return Path(env['LOCALAPPDATA'])
+    if sys.platform == 'win32':
+        return Path.home()/'AppData'/'Local'
+    if sys.platform == 'darwin':
+        return Path.home()/'Library'/'Application Support'
+    return Path(env.get('XDG_STATE_HOME') or Path.home()/'.local/state')
+
+
+def configured_state_directory(value, root, environ=None):
+    """Interpret the same section-less Windows INI across all readers and hosts."""
+    env = os.environ if environ is None else environ
+    def expand(match):
+        key = match.group(1)
+        if key.upper() == 'LOCALAPPDATA':
+            return str(local_data_directory(env))
+        if not env.get(key):
+            raise ValueError('无法解析共享状态目录环境变量：' + key)
+        return env[key]
+    value = value.strip()
+    if not value:
+        raise ValueError('SharedStateDirectory 不能为空')
+    if os.name != 'nt':
+        value = value.replace('\\', '/')
+        if re.match('^[A-Za-z]:/', value):
+            raise ValueError('请将 Windows 盘符改成本机可用的共享状态目录')
+    value = re.sub(r'%([A-Za-z_][A-Za-z0-9_]*)%', expand, os.path.expandvars(value) if '$' in value else value)
+    return (Path(root)/Path(value).expanduser()).resolve()
+
+
+def config_lines(path):
+    raw = path.read_bytes()
+    try:
+        return raw.decode('utf-8-sig').splitlines()
+    except UnicodeDecodeError:
+        if raw.startswith(b'\xef\xbb\xbf'):
+            raise
+        return raw.decode('gb18030').splitlines()
+
+
+def config_items(path):
+    """Preserve duplicates and source line numbers for shared-state diagnostics."""
+    for number, raw in enumerate(config_lines(path), 1):
+        line = raw.strip()
+        if not line.startswith(('#', ';')) and '=' in line:
+            key, value = line.split('=', 1)
+            yield number, key.strip(), value.strip()
+
+
+_portable_root = None
+
+
+def activate_portable(bundle):
+    """Use per-user writable resources before any runtime modules are imported."""
+    global _portable_root
+    _portable_root = materialize_bundle(bundle, local_data_directory()/'HYOLPortableClient'/'client')
+    return _portable_root
+
+
 def application_root():
+    if _portable_root is not None:
+        return _portable_root
     if not getattr(sys, 'frozen', False):
         return Path(__file__).resolve().parent
     extracted = getattr(sys, '_MEIPASS', None)
     bundle = Path(extracted)/'hyol_bundle' if extracted else None
     if bundle is not None and (bundle/'manifest.json').is_file():
-        local = Path(os.environ.get('LOCALAPPDATA') or Path.home()/'AppData'/'Local')
+        local = local_data_directory()
         return materialize_bundle(bundle, local/'HYOLShareClient'/'client')
     return Path(sys.executable).resolve().parent
 
@@ -160,7 +172,7 @@ def application_root():
 _EDITION_CACHE = None
 
 
-def read_client_edition():
+def read_client_edition(root=None):
     """Display-only edition override from the packaged client INI (cached).
 
     The client INIs are section-less ``key=value`` files, so this is a plain
@@ -172,7 +184,9 @@ def read_client_edition():
         return _EDITION_CACHE
     value = ''
     try:
-        for line in (application_root()/'DAILY_Client.ini').read_text(encoding='utf-8-sig').splitlines():
+        if root is None:
+            root = application_root()
+        for line in config_lines(root/'DAILY_Client.ini'):
             stripped = line.strip()
             if stripped.startswith('ClientEdition='):
                 value = stripped.split('=', 1)[1].strip()

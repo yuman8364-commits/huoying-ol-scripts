@@ -11,8 +11,7 @@ def recognize(image):
     script=hs.ASSETS/'windows_ocr.ps1'
     if not script.is_file():
         script=hs.ROOT/'tools/windows_ocr.ps1'
-    if not script.is_file():
-        raise hs.PendingError('本地文字识别组件缺失，未执行修行录任务')
+    hs.require_observation(script.is_file(), '本地文字识别组件缺失，未执行修行录任务')
     with TemporaryDirectory(prefix='hyol_ocr_') as folder:
         path=Path(folder)/'frame.png'
         image.convert('RGB').resize((image.width*2,image.height*2)).save(path)

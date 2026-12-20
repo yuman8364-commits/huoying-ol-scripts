@@ -11,10 +11,10 @@ from daruma_standalone.engine import DarumaRunner
 from daruma_standalone.vision import IDENTITY, identity_mask
 
 
-def verified(record):
-    return (record.get('zero_verified') is True
+def verified(record, *, require_checkpoint=True):
+    return (isinstance(record, dict) and record.get('zero_verified') is True
             and type(record.get('remaining')) is int and record['remaining'] == 0
-            and bool(record.get('zero_evidence')) and bool(record.get('checkpoint')))
+            and bool(record.get('zero_evidence')) and (not require_checkpoint or bool(record.get('checkpoint'))))
 
 
 def run(r):
@@ -22,8 +22,7 @@ def run(r):
     # Explicit selection follows the live free activity page. Its reward and
     # chance controls, rather than the computer weekday, authorize each start.
     s, account = r.scheduler, r.account
-    if s.state.day != datetime.now().date().isoformat():
-        raise hs.PendingError('达摩运行日期已改变，请结束本轮后重新开始')
+    hs.pending_if(s.state.day != datetime.now().date().isoformat(), '达摩运行日期已改变，请结束本轮后重新开始')
     _open_weekend(r)
     frame = s.content_guard(account, ['daruma_weekend_page.bmp', 'daruma_game_page.bmp'], anchor_threshold=.93)
     token = game_session_token(s)
@@ -80,14 +79,12 @@ def run(r):
     if result.get('status') != 'done' or engine.journal is None:
         raise hs.PendingError(result.get('reason', '达摩结果仍未确认'))
     data = engine.journal.data
-    if data.get('status') != 'done' or data.get('intent'):
-        raise hs.PendingError('达摩存在未决动作，不能标记完成')
+    hs.pending_if(data.get('status') != 'done' or data.get('intent'), '达摩存在未决动作，不能标记完成')
     rec.update(remaining=data.get('remaining'), zero_verified=data.get('zero_verified'),
                zero_evidence=data.get('zero_evidence'), completed=data.get('round', 0),
                chance=data.get('chance'), layers=data.get('layers'))
     r.save()
-    if not verified(rec):
-        raise hs.PendingError('达摩奖励归零证据不完整，不能标记完成')
+    hs.require_observation(verified(rec), '达摩奖励归零证据不完整，不能标记完成')
     r.click('daruma_weekend_close.bmp', (1330,288,1385,345), 16,16,
             'daruma_close_verified_zero', ['daruma_weekend_page.bmp'], threshold=.93, anchor_threshold=.93)
     r.return_to_main()

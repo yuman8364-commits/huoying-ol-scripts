@@ -13,6 +13,30 @@ from hyol_diagnostics import run_id
 _current = ContextVar('hyol_run_context', default=None)
 
 
+def read_run_cursor(path, label):
+    """Both resumable runners need a specific session, date and existing run ID."""
+    from datetime import date
+    import json
+    import re
+    from hyol_errors import PendingError
+    try:
+        value = json.loads(path.read_text('utf-8-sig'))
+        if not isinstance(value, dict) or type(value.get('resumable')) is not bool:
+            raise ValueError('状态标记无效')
+        if not value['resumable']:
+            return None
+        day, token = value['execution_day'], value['session_token']
+        if (not isinstance(value.get('run_id'), str) or not re.fullmatch(r'\d{8}_\d{6}_\d{6}_[0-9a-f]{8}', value['run_id'])
+                or not isinstance(token, str) or not token or date.fromisoformat(day).isoformat() != day
+                or not isinstance(value.get('request_key'), dict)):
+            raise ValueError('原运行、会话凭据或请求无效')
+        return value
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise PendingError(f'{label}原轮次入口无法核实，保留原文件，未重新开始') from exc
+
+
 def current_run():
     return _current.get()
 
@@ -80,9 +104,9 @@ class RunContext:
             raise hs.PendingError('游戏窗口会话已改变，本轮结束；请重新点击开始')
 
     def remember(self, centers, mapping, observations, frames, refs, unavailable):
-        self.binding = dict(centers=tuple(centers), mapping=dict(mapping),
-                            observations={slot:tuple(rows) for slot,rows in observations.items() if slot in mapping},
-                            masks={slot:rows[-1] for slot,rows in observations.items() if slot in mapping},
+        kept = {slot: tuple(rows) for slot, rows in observations.items() if slot in mapping}
+        self.binding = dict(centers=tuple(centers), mapping=dict(mapping), observations=kept,
+                            masks={slot: rows[-1] for slot, rows in kept.items()},
                             frames=dict(frames), refs=refs, unavailable=dict(unavailable))
 
     def adopt_solo(self, scheduler):
@@ -90,8 +114,7 @@ class RunContext:
         import hyol_scheduler as hs
         self.check_window(scheduler)
         row = self.binding
-        if row is None:
-            raise hs.PendingError('本轮尚未完成账号识别')
+        hs.pending_if(row is None, '本轮尚未完成账号识别')
         scheduler.accounts = [hs.Account(i,key,row['centers'][i-1]) for i,key in sorted(row['mapping'].items())]
         scheduler.by_name = {a.name:a for a in scheduler.accounts}
         scheduler.state = hs.StateStore(list(scheduler.by_name), directory=self.directory, restore_history=False,
@@ -106,8 +129,8 @@ class RunContext:
         scheduler.config['TabAccountNames'] = ','.join(scheduler.by_name)
         scheduler.account_logs = {a.name:hs.JsonlLogger(hs.LOGS/'accounts'/(hs.slug(a.name)+'.jsonl'))
                                   for a in scheduler.accounts}
-        scheduler.state.global_state.update(tab_map={a.name:a.tab_x for a in scheduler.accounts},
-            verified_solo_tab_map={a.name:a.tab_x for a in scheduler.accounts})
+        tabs = {a.name: a.tab_x for a in scheduler.accounts}
+        scheduler.state.global_state.update(tab_map=tabs, verified_solo_tab_map=tabs.copy())
         scheduler.active = None
         scheduler.event('dynamic_accounts_bound', mapping=row['mapping'], unavailable=row['unavailable'],
                         reused=True, observations=0, content_clicks=0)
@@ -122,8 +145,7 @@ class RunContext:
             raise hs.PendingError('当前账号的准备结果不完整，未启动任务')
         self.check_window(scheduler)
         slot, owner = next(iter(row['mapping'].items()))
-        if not self.layout_matches(frame):
-            raise hs.PendingError('准备后的浏览器标签布局已变化，未启动任务')
+        hs.require_observation(self.layout_matches(frame), '准备后的浏览器标签布局已变化，未启动任务')
         # The new runner still has the INI's historical tab positions here.
         # Measure selection against this Start's freshly verified layout,
         # just as preparation did, before comparing exact tab coordinates.
@@ -138,8 +160,7 @@ class RunContext:
             raise hs.PendingError('准备后的当前标签或木叶主界面已变化，未启动任务')
         self.adopt_solo(scheduler)
         account = scheduler.by_name[owner]
-        if not scheduler.verify_identity(account, frame)[0]:
-            raise hs.PendingError('准备后的账号身份已变化或不明确，未启动任务')
+        hs.require_observation(scheduler.verify_identity(account, frame)[0], '准备后的账号身份已变化或不明确，未启动任务')
         scheduler.current_account_only = account.name
         scheduler.generic_current_tab_x = account.tab_x
         scheduler.active = account
@@ -178,8 +199,7 @@ class RunContext:
         """One bounded rescan may relocate this run's identities without changing its work."""
         import hyol_scheduler as hs
         from hyol_accounts import observe_accounts, register_observations
-        if self.rebind_count:
-            raise hs.PendingError('本轮标签再次变化，已停止重复扫描；请整理窗口后重新开始')
+        hs.pending_if(self.rebind_count, '本轮标签再次变化，已停止重复扫描；请整理窗口后重新开始')
         self.rebind_count += 1
         self.probing = True
         previous = self.binding
@@ -252,11 +272,12 @@ class RunContext:
 
     @staticmethod
     def loading_scene_visible(scheduler, frame):
+        import hyol_scheduler as hs
         from hyol_treasure import MAP_LOADING_ROI
-        return (scheduler.template('map_loading_word_current.bmp',MAP_LOADING_ROI,frame,threshold=.98)[0]
-                and any(scheduler.template(name,MAP_LOADING_ROI,frame,threshold=.98)[0] for name in (
-                    'map_loading_path_current.bmp','map_loading_npc_path_current.bmp',
-                    'map_loading_finished_current.bmp')))
+        paths = ('map_loading_path_current.bmp', 'map_loading_npc_path_current.bmp',
+                 'map_loading_finished_current.bmp')
+        return (hs.visible(scheduler, 'map_loading_word_current.bmp', MAP_LOADING_ROI, frame, .98)
+                and any(hs.visible(scheduler, name, MAP_LOADING_ROI, frame, .98) for name in paths))
 
     def hidden_identity_observation(self, scheduler, account, frame):
         """A bound title permits observation only while the role strip is hidden."""
@@ -270,17 +291,20 @@ class RunContext:
         owner = scheduler.state.aliases.get(account.name, account.name)
         if row['mapping'].get(slot) != owner:
             return False
-        if int(current_identity_mask(frame, scheduler.templates).sum()) >= 50:
+        # The team verifier also knows activity-specific aliases. Its
+        # (False, {}, False) means it already saw fewer than 50 role pixels.
+        # Pre-binding (True, {}, False) still needs the ordinary strip check.
+        verify = getattr(scheduler, '_bound_role_verified', None)
+        unbound, _, visible = verify(account, frame) if verify else (True, {}, False)
+        if visible or (unbound and int(current_identity_mask(frame, scheduler.templates).sum()) >= 50):
             return False
         reference = row['frames'].get(slot)
         if reference is None:
             return False
 
-        def title_mask(image):
-            patch = image.crop((account.tab_x-48, 5, account.tab_x+24, 30)).convert('L')
-            return (np.asarray(patch) < 105).astype(np.uint8)
-
-        left, right = title_mask(reference), title_mask(frame)
+        from hyol_accounts import _tab_title_mask
+        left = _tab_title_mask(reference, account.tab_x)
+        right = _tab_title_mask(frame, account.tab_x)
         return np.array_equal(left, right) or hs.mask_f1(left, right) >= .70
 
     def select(self, scheduler, account, *, allow_hidden=False, allow_transition=False, combat_mode=None):
@@ -312,10 +336,8 @@ class RunContext:
             account = self.resolve(scheduler,account)
             scheduler._capture_account = account
         available = getattr(scheduler, 'available_account_names', None)
-        if available is None:
-            raise hs.PendingError('本轮账号映射尚未初始化，请重新点击开始')
-        if account.name not in available:
-            raise hs.PendingError('本轮账号已不在可核实标签中')
+        hs.pending_if(available is None, '本轮账号映射尚未初始化，请重新点击开始')
+        hs.pending_if(account.name not in available, '本轮账号已不在可核实标签中')
         try:
             selected = scheduler._generic_active_tab_x(frame) == account.tab_x
         except hs.PendingError:
@@ -336,28 +358,21 @@ class RunContext:
                 scheduler.active = account
                 scheduler.event('account_bound',account,tab_click_suppressed=selected)
                 return frame
-            if (combat_mode in ('arena','ranking','survival')
-                    and scheduler._generic_active_tab_x(frame) == account.tab_x
-                    and self.hidden_identity_observation(scheduler,account,frame)
-                    and scheduler._combat_ready_visible(combat_mode,frame)):
-                scheduler.active = account
-                scheduler.event('account_observation_bound',account,content_authorized=False,
-                                phase='combat_ready',mode=combat_mode)
-                return frame
-            if allow_transition and scheduler._generic_active_tab_x(frame) == account.tab_x:
-                if (self.hidden_identity_observation(scheduler,account,frame)
-                        and self.loading_scene_visible(scheduler,frame)):
+            combat = combat_mode in ('arena', 'ranking', 'survival')
+            if (combat or allow_transition or allow_hidden) and scheduler._generic_active_tab_x(frame) == account.tab_x:
+                hidden = self.hidden_identity_observation(scheduler, account, frame)
+                if hidden and combat and scheduler._combat_ready_visible(combat_mode, frame):
+                    detail = dict(phase='combat_ready', mode=combat_mode)
+                elif hidden and allow_transition and self.loading_scene_visible(scheduler, frame):
+                    detail = dict(phase='map_loading')
+                elif allow_hidden and (hidden or getattr(scheduler, 'bond_observation_owned',
+                                                          lambda *_: False)(account, frame) is True):
+                    detail = {}
+                else:
+                    detail = None
+                if detail is not None:
                     scheduler.active = account
-                    scheduler.event('account_observation_bound',account,
-                                    content_authorized=False,phase='map_loading')
-                    return frame
-            if allow_hidden and scheduler._generic_active_tab_x(frame) == account.tab_x:
-                bond_observed = (getattr(scheduler,'bond_observation_owned',lambda *_args:False)(account,frame) is True)
-                if self.hidden_identity_observation(scheduler,account,frame) or bond_observed:
-                    # Observation of our running battle is allowed. Content inputs still
-                    # require content_guard's fresh identity/positive page-anchor checks.
-                    scheduler.active = account
-                    scheduler.event('account_observation_bound',account,content_authorized=False)
+                    scheduler.event('account_observation_bound', account, content_authorized=False, **detail)
                     return frame
             if attempt < 2:
                 scheduler.wait_interruptible(.35)

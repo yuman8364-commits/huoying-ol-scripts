@@ -43,7 +43,8 @@ class DesktopJournal:
         self.thread = None
         self.folders, self.seen, self.copied = {}, {}, set()
         self.run_versions = {}
-        self.edition = '分享版' if 'HYOLShareClient' in str(self.root) else '目录版'
+        self.edition = ('便携版' if 'HYOLPortableClient' in self.root.parts else
+                        '分享版' if 'HYOLShareClient' in self.root.parts else '目录版')
         self.lock = threading.RLock()
 
     def folder(self, identifier):
@@ -119,7 +120,7 @@ class DesktopJournal:
         with (folder / '原始诊断/完整事件.jsonl').open('a', encoding='utf-8') as stream:
             stream.write(raw + '\n')
         self.seen[identifier].add(key)
-        display = present_event(event)
+        display = present_event(event, include_diagnostic=False)
         label = event.get('account_label') or (f"标签 {event['tab_index']}" if event.get('tab_index') else '系统')
         line = ' | '.join(str(x) for x in (event.get('ts', ''), LEVEL_LABELS.get(display['level'], '信息'),
                          label, display['task_label'], display['message'], display['suggestion']) if x) + '\n'

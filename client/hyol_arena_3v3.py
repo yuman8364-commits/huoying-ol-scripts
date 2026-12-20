@@ -8,6 +8,10 @@ from datetime import datetime,timedelta,timezone
 from functools import lru_cache
 import numpy as np
 import hyol_scheduler as hs
+from hyol_vision import neutral_mask
+from hyol_checkpoints import complete, read_checkpoint, decode_mask, encode_mask
+from hyol_team_controls import observation_frames, request_auto
+from hyol_current_team_state import ActivityFile
 
 TASK='arena_3v3'
 SUFFIX='_20261105.bmp'
@@ -70,13 +74,26 @@ def canonical_frame(frame,templates=None):
 def asset(key):return 'arena3v3_'+key+SUFFIX
 
 
+def _present(templates,frame,path,roi):
+    if not path.is_file():return False
+    if hs._standard_store(templates):
+        return templates.presence(frame,roi)(path,.98)
+    return templates.match(frame,path,roi,threshold=.98)[0]
+
+
+def shifted(box, offset):
+    dx, dy = offset
+    x, y, right, bottom = box
+    return x + dx, y + dy, right + dx, bottom + dy
+
+
 def match(templates,frame,key,roi=None):
     if templates is None:return False
     path=hs.ASSETS/asset(key)
     bounds=roi or ROIS[key]
     offset=page_offset(frame,templates) if key!='entry' else None
-    if offset:bounds=tuple(v+offset[index%2] for index,v in enumerate(bounds))
-    return path.is_file() and templates.match(frame,path,bounds,threshold=.98)[0]
+    if offset:bounds=shifted(bounds, offset)
+    return _present(templates,frame,path,bounds)
 
 
 def page_visible(frame,templates):
@@ -91,40 +108,63 @@ def rewards_page_visible(frame,templates):
             and match(templates,frame,'task_last',(1195,765,1390,835)))
 
 
-def own_index(frame):
-    frame=canonical_frame(frame)
+def _canvas(frame, width, height):
+    """Translate local regions only on a complete, immutable live RGB frame."""
+    offset = getattr(frame, '_hyol_arena3v3_offset', None)
+    if offset == (0, 0) or (offset and frame.mode == 'RGB'
+                            and frame.width >= width and frame.height >= height
+                            and isinstance(getattr(frame, '_hyol_observations', None), dict)):
+        return frame, offset
+    return canonical_frame(frame), (0, 0)
+
+
+def _roster(frame):
+    return _canvas(frame, 520, 592)
+
+
+def _highlighted_row(frame,offset):
+    dx,dy=offset
+    cache=getattr(frame,'_hyol_observations',None)
+    key=('arena3v3_highlight',dx,dy)
+    if isinstance(cache,dict) and key in cache:return cache[key]
     chosen=[]
     for index,y in enumerate(ROWS):
-        rgb=np.asarray(frame.crop((380,y-1,520,y+17)).convert('RGB'),dtype=np.int16)
-        red,green,blue=(rgb[:,:,n] for n in range(3))
-        if float(((blue>red+18)&(red>green+12)&(blue>65)).mean())>.18:chosen.append(index)
+        crop=frame.crop((380+dx,y-1+dy,520+dx,y+17+dy))
+        red,green,blue=np.asarray(crop if crop.mode=='RGB' else crop.convert('RGB'),dtype=np.int16).transpose(2,0,1)
+        highlight=(blue>red+18)&(red>green+12)&(blue>65)
+        if np.count_nonzero(highlight) / highlight.size > .18:chosen.append(index)
     if len(chosen)!=1:raise hs.PendingError('3v3本号高亮成员不唯一，未关联身份')
+    if isinstance(cache,dict):cache[key]=chosen[0]
     return chosen[0]
+
+
+def own_index(frame):
+    return _highlighted_row(*_roster(frame))
+
+
+def _row_mask(frame,offset,index):
+    dx,dy=offset
+    y=ROWS[index]+dy
+    return neutral_mask(frame.crop((371+dx,y,516+dx,y+20)),181,39).astype(np.uint8)
+
+
+def _identity_mask(frame,offset=(0,0)):
+    out=np.zeros((32,145),dtype=np.uint8)
+    out[12:]=_row_mask(frame,offset,_highlighted_row(frame,offset))
+    if np.count_nonzero(out)<50:raise hs.PendingError('3v3本号姓名不完整，保留当前队伍')
+    return out
 
 
 def identity_mask(frame,templates):
     if not page_visible(frame,templates):return None
-    y=ROWS[own_index(frame)];frame=canonical_frame(frame,templates)
-    rgb=np.asarray(frame.crop((371,y,516,y+20)).convert('RGB'),dtype=np.int16)
-    mask=((rgb.min(axis=2)>180)&((rgb.max(axis=2)-rgb.min(axis=2))<40)).astype(np.uint8)
-    out=np.zeros((32,145),dtype=np.uint8);out[12:]=mask
-    if int(out.sum())<50:raise hs.PendingError('3v3本号姓名不完整，保留当前队伍')
-    return out
+    return _identity_mask(*_roster(frame))
 
 
 def legacy_identity_mask(frame,templates):
     """Reproduce pre-offset masks solely to validate archived binding images."""
     if not page_visible(frame,templates):return None
-    chosen=[]
-    for index,y in enumerate(ROWS):
-        rgb=np.asarray(frame.crop((380,y-1,520,y+17)).convert('RGB'),dtype=np.int16)
-        red,green,blue=(rgb[:,:,n] for n in range(3))
-        if float(((blue>red+18)&(red>green+12)&(blue>65)).mean())>.18:chosen.append(index)
-    if len(chosen)!=1:return None
-    y=ROWS[chosen[0]];rgb=np.asarray(frame.crop((371,y,516,y+20)).convert('RGB'),dtype=np.int16)
-    out=np.zeros((32,145),dtype=np.uint8)
-    out[12:]=((rgb.min(axis=2)>180)&((rgb.max(axis=2)-rgb.min(axis=2))<40)).astype(np.uint8)
-    return out if int(out.sum())>=50 else None
+    try:return _identity_mask(frame)
+    except hs.PendingError:return None
 
 
 def captain(frame,templates):
@@ -153,23 +193,22 @@ hs.GUARD_ANCHOR_ROIS[ENTRY_WRAP_CURRENT]=ROIS['entry']
 def enter_from_world(s,account):
     frame=s.switch_account(account)
     for name in (ENTRY_WRAP_CURRENT,ENTRY_CURRENT,asset('entry')):
-        if (hs.ASSETS/name).is_file() and s.template(name,ROIS['entry'],frame,threshold=.98)[0]:
+        if (hs.ASSETS/name).is_file() and hs.visible(s, name,ROIS['entry'],frame,.98):
             with hs.Image.open(hs.ASSETS/name) as image:width,height=image.size
-            if s.click_template(account,name,ROIS['entry'],width//2,height//2,
-                    'arena3v3_enter',[name,'anchor_top_menu.bmp'],threshold=.98,anchor_threshold=.98):
-                return
-            raise hs.PendingError('3v3入口在复核时变化，未重复进入')
+            hs.require_click(s,account,name,ROIS['entry'],width//2,height//2,'arena3v3_enter',
+                             [name,'anchor_top_menu.bmp'],missing='3v3入口在复核时变化，未重复进入',
+                             threshold=.98,anchor_threshold=.98)
+            return
     raise hs.PendingError('3v3活动入口文字未核实，保留现有队伍')
 
 
 def white_mask(image):
-    rgb=np.asarray(image.convert('RGB'),dtype=np.int16)
-    return (rgb.min(axis=2)>200)&(rgb.max(axis=2)-rgb.min(axis=2)<35)
+    return neutral_mask(image,201,34)
 
 
 def trim(mask):
     ys,xs=np.nonzero(mask)
-    return mask[min(ys):max(ys)+1,min(xs):max(xs)+1] if len(xs) else mask[:0,:0]
+    return mask[ys[0]:ys[-1]+1,xs.min():xs.max()+1] if len(xs) else mask[:0,:0]
 
 
 @lru_cache(maxsize=1)
@@ -180,35 +219,31 @@ def counter_glyphs():
 
 
 def progress_count(frame,index):
-    frame=canonical_frame(frame)
+    frame, (dx, dy) = _canvas(frame, 1620, 835)
     shift=(0,0,28,98,0,0)[index]
-    x,y=1301+shift,411+80*index
+    x,y=1301+shift+dx,411+80*index+dy
     observed=trim(white_mask(frame.crop((x,y,x+6,y+10))))
-    scores=[]
-    for digit,reference in counter_glyphs():
-        if observed.shape==reference.shape:
-            score=2*int((observed&reference).sum())/max(1,int(observed.sum()+reference.sum()))
-            scores.append((score,digit))
-    scores.sort(reverse=True)
-    if not scores or scores[0][0]<.98:return None
-    return scores[0][1]
+    score,digit=max(((hs.mask_f1(observed,ref),n) for n,ref in counter_glyphs()),default=(0,None))
+    return digit if score>=.98 else None
 
 
 def observe_rewards(s,frame):
     """All counters are independent visual observations; unknown never means 0."""
-    if not match(s.templates,frame,'tasks_title',(1100,280,1190,365)):
-        raise hs.PendingError('3v3任务奖励页未确认')
-    offset=page_offset(frame,s.templates);frame=canonical_frame(frame,s.templates)
+    hs.require_observation(match(s.templates,frame,'tasks_title',(1100,280,1190,365)), '3v3任务奖励页未确认')
+    offset = page_offset(frame, s.templates)
+    if offset is None or not hs._standard_store(s.templates):
+        frame = canonical_frame(frame, s.templates)
+    frame, translation = _canvas(frame, 1620, 835)
     from hyol_ocr import recognize
     # Only the reward status column needs OCR. Small white counters use exact
     # game glyphs, avoiding OCR's loss of the slash and the denominator.
-    words=[word for line in recognize(frame.crop((1525,375,1610,835))).get('lines',[])
+    words=[word for line in recognize(frame.crop(shifted((1525,375,1610,835), translation))).get('lines',[])
            for word in line.get('words',[])]
     rows={}
     for index,(key,label,target) in enumerate(REWARDS):
         text=''.join(w['text'] for w in words if abs(w['y']-(20+80*index))<30).replace(' ','')
         count=progress_count(frame,index)
-        if ('已领取' in text or '已领' in text
+        if ('已领' in text
                 or match(s.templates,frame,'claimed',(1520,380+80*index,1620,430+80*index))):state='claimed'
         elif count is not None and count<target:state='locked'
         elif count==target and '领取' in text:state='available'
@@ -218,7 +253,7 @@ def observe_rewards(s,frame):
     achieved=sum(r['current']==r['target'] or r['state']=='claimed' for r in rows.values())
     for tier,x in zip(MILESTONES,(1238,1328,1418)):
         roi=(x-10,285,x+65,345)
-        opened=any((hs.ASSETS/name).is_file() and s.templates.match(frame,hs.ASSETS/name,roi,threshold=.98)[0]
+        opened=any(_present(s.templates,frame,hs.ASSETS/name,shifted(roi, translation))
                    for name in (asset('chest_open'),CHEST_OPEN_CURRENT))
         closed=match(s.templates,frame,'chest_closed',roi)
         chests[str(tier)]=dict(state='claimed' if opened else
@@ -242,7 +277,7 @@ def observed_account(s,account):
         for _ in range(6):
             s.wait_interruptible(.35);frame=s.capture()
             if not black(frame):break
-        if black(frame):
+        else:
             detail=f'标签{account.index}持续黑屏，保留原3v3场次；恢复原账号页面后继续'
             s.event('arena3v3_member_pending',account,task=TASK,detail=detail)
             raise hs.PendingError(detail)
@@ -253,15 +288,13 @@ def observed_account(s,account):
 
 
 def row_mask(frame,index):
-    frame=canonical_frame(frame)
-    y=ROWS[index]
-    rgb=np.asarray(frame.crop((371,y,516,y+20)).convert('RGB'),dtype=np.int16)
-    return ((rgb.min(axis=2)>180)&(rgb.max(axis=2)-rgb.min(axis=2)<40)).astype(np.uint8)
+    return _row_mask(*_roster(frame),index)
 
 
 def verify_party(s,trio):
     signatures=[];owners=[];proofs=[]
     aliases=getattr(s,'_arena3v3_masks',{})
+    plain=hs._standard_store(s.templates)
     for n,slot in enumerate(validate_trio(trio)):
         account=s.accounts[slot-1];samples=[]
         ready_deadline=time.monotonic()+15
@@ -271,8 +304,10 @@ def verify_party(s,trio):
                 if time.monotonic()>=ready_deadline:raise hs.PendingError('3v3三名成员尚未全部进入准备页')
                 s.wait_interruptible(.3);frame=observed_account(s,account)
             own=own_index(frame)
-            if (n==0) != captain(frame,s.templates):raise hs.PendingError('3v3队长与指定标签不符')
-            samples.append(identity_mask(frame,s.templates))
+            # This same frame already passed the lobby check. Each redraw still needs its own check.
+            leader=(own==0 and match(s.templates,frame,'leader')) if plain else captain(frame,s.templates)
+            hs.require_observation((n==0)==leader,'3v3队长与指定标签不符')
+            samples.append(_identity_mask(*_roster(frame)) if plain else identity_mask(frame,s.templates))
             if sample<2:s.wait_interruptible(.15)
         if any(hs.mask_f1(samples[0],m)<.98 for m in samples[1:]):raise hs.PendingError('3v3成员姓名尚未稳定')
         signatures.append([row_mask(frame,i) for i in range(3)]);owners.append(own)
@@ -288,7 +323,8 @@ def verify_party(s,trio):
 def alias_verified(s,account,frame):
     reference=getattr(s,'_arena3v3_masks',{}).get(account.index)
     if reference is not None and page_visible(frame,s.templates):
-        score=hs.mask_f1(reference,identity_mask(frame,s.templates))
+        observed=_identity_mask(*_roster(frame)) if hs._standard_store(s.templates) else identity_mask(frame,s.templates)
+        score=hs.mask_f1(reference,observed)
         return score>=.98,{account.name:score},True
     reference=getattr(s,'_arena3v3_home_masks',{}).get(account.index)
     if reference is not None and s.main_ready(frame):
@@ -298,22 +334,31 @@ def alias_verified(s,account,frame):
     return None
 
 
-def verified(rec,members):
-    if (rec.get('status')!='done' or not rec.get('task_completed') or not rec.get('home_returned')
-            or not rec.get('evidence') or set(rec.get('members',{}))!=set(members)):return False
-    return all(r.get('exited') is True and r.get('unteamed_evidence') and r.get('home_evidence')
-               and all(r.get('rewards',{}).get(key,{}).get('state')=='claimed' for key,_,_ in REWARDS)
-               and all(r.get('chests',{}).get(str(t),{}).get('state')=='claimed' for t in MILESTONES)
-               for r in rec['members'].values())
+def all_claimed(rows, chests):
+    def claimed(records, keys):
+        return isinstance(records, dict) and all(isinstance(records.get(k), dict) and records[k].get('state') == 'claimed'
+                                                 for k in keys)
+    return claimed(rows, (key for key, _, _ in REWARDS)) and claimed(chests, map(str, MILESTONES))
+
+
+def _zero_progress(rows, chests):
+    return (all(row.get('current') == 0 and row.get('state') == 'locked' for row in rows.values())
+            and all(row.get('state') == 'locked' for row in chests.values()))
+
+
+def verified(rec, members):
+    proofs = rec.get('members') if complete(rec) and rec.get('evidence') else None
+    return (isinstance(proofs, dict) and bool(proofs) and proofs.keys() == set(members)
+            and all(isinstance(r, dict) and r.get('exited') is True and r.get('unteamed_evidence')
+                    and r.get('home_evidence') and all_claimed(r.get('rewards'), r.get('chests'))
+                    for r in proofs.values()))
 
 
 def result_template(s,frame):
     roi=(750,340,1170,685)
-    if match(s.templates,frame,'victory',roi) and match(s.templates,frame,'result_confirm',roi):
-        return asset('result_confirm'),asset('victory'),'win'
-    if (match(s.templates,frame,'result_scroll',(320,320,375,715))
-            and match(s.templates,frame,'result_confirm',roi)):
-        return asset('result_confirm'),asset('result_scroll'),'unknown'
+    for key,bounds,outcome in (('victory',roi,'win'),('result_scroll',(320,320,375,715),'unknown')):
+        if match(s.templates,frame,key,bounds) and match(s.templates,frame,'result_confirm',roi):
+            return asset('result_confirm'),asset(key),outcome
     result=s._team_result_template(frame)
     return (result,result,'unknown') if result else None
 
@@ -332,15 +377,11 @@ class Arena3v3Driver:
         for name in tuple(members):
             canonical=self.s.state.aliases.get(name,name)
             if canonical!=name:
-                if canonical in members and members[canonical]!=members[name]:
-                    raise hs.PendingError('3v3成员原凭据存在身份冲突，保留原记录')
+                hs.pending_if(canonical in members and members[canonical]!=members[name], '3v3成员原凭据存在身份冲突，保留原记录')
                 members[canonical]=members.pop(name)
-        self.intent_path=self.s.identity_directory/'arena3v3'/self.s.state.day/'rewards.json'
-        from hyol_checkpoints import read_checkpoint
-        self.intents=read_checkpoint(self.intent_path)
+        self._load_intents(self.s.state.day)
         self.last_heartbeat=0
         self.watchdogs={}
-        from hyol_checkpoints import decode_mask
         aliases=getattr(self.s,'_arena3v3_masks',{})
         for key,value in self.rec.get('activity_identities',{}).items():
             aliases[int(key)]=decode_mask(value['mask'],tuple(value['shape']))
@@ -375,13 +416,23 @@ class Arena3v3Driver:
         return '原场已观察到战斗，三人均回到3v3准备页'
 
     def pending_rewards(self,slots=None):
-        owners={self.reward_owner(self.account_for_slot(i))+':'
-                for i in self.trio if slots is None or i in slots}
-        return any(any(str(token).startswith(owner) for owner in owners) and row.get('status')=='pending'
+        owners=tuple(self.reward_owner(self.account_for_slot(i))+':'
+                     for i in self.trio if slots is None or i in slots)
+        return any(str(token).startswith(owners) and row.get('status')=='pending'
                    for token,row in self.intents.items() if isinstance(row,dict))
 
+    def _load_intents(self, day):
+        root = Path(self.s.identity_directory).resolve()
+        self.intent_path = root / 'arena3v3' / day / 'rewards.json'
+        hs.pending_if(self.intent_path.parent.parent != root / 'arena3v3' or self.intent_path.resolve() != self.intent_path,
+                      '3v3奖励记录路径越出原活动目录，保留原记录')
+        self._rewards = ActivityFile(self.intent_path, '3v3奖励记录被另一入口修改，保留原领取凭据')
+        self.intents = self._rewards.read()
+
     def save(self):
-        hs.atomic_json(self.intent_path,self.intents);self.owner.save()
+        # The owner heartbeat is independent of changes to the reward journal.
+        self._rewards.save(self.intents)
+        self.owner.save()
 
     def event(self,name,*,account=None,**fields):
         self.s.event('arena3v3_'+name,account or self.account,task=TASK,**fields)
@@ -415,8 +466,7 @@ class Arena3v3Driver:
         def zero(observed):
             return (set(observed.get('rows',{}))=={key for key,_,_ in REWARDS}
                 and set(observed.get('chests',{}))==set(map(str,MILESTONES))
-                and all(row.get('current')==0 and row.get('state')=='locked' for row in observed['rows'].values())
-                and all(row.get('state')=='locked' for row in observed['chests'].values()))
+                and _zero_progress(observed['rows'], observed['chests']))
         for slot in self.trio:
             a=self.account_for_slot(slot);member=self.rec.get('members',{}).get(self.member_key(a),{})
             if not zero(dict(rows=member.get('rewards',{}),chests=member.get('chests',{}))):return False
@@ -424,11 +474,9 @@ class Arena3v3Driver:
         evidence=[]
         for slot in self.trio:
             a=self.account_for_slot(slot)
-            for sample in range(3):
-                frame=self.open_tasks(a)
+            for frame in observation_frames(self.s, interval=.2, read=lambda: self.open_tasks(a)):
                 if not zero(observe_rewards(self.s,frame)):return False
                 evidence.append(str(self.s.save_raw_evidence(frame,a,'arena3v3_closed_idle_zero','verified')))
-                if sample<2:self.s.wait_interruptible(.2)
         frame=self.observe_account(self.account)
         if not match(self.s.templates,frame,'match'):return False
         self.rec.setdefault('rejected_matches',[]).append(dict(action=action,status='not_started_closed_window_verified',
@@ -441,13 +489,12 @@ class Arena3v3Driver:
 
     def open_tasks(self,a):
         s=self.s;frame=self.observe_account(a)
-        if not (page_visible(frame,s.templates) or rewards_page_visible(frame,s.templates)):
-            raise hs.PendingError('3v3任务页打开前准备页未确认')
+        hs.require_observation(page_visible(frame, s.templates) or rewards_page_visible(frame, s.templates), '3v3任务页打开前准备页未确认')
         s.active=a
         if not match(s.templates,frame,'tasks_title',(1100,280,1190,365)):
             key='tasks_tab' if match(s.templates,frame,'tasks_tab') else 'tasks_tab_member'
-            if not s.click_template(a,asset(key),ROIS['tasks_tab'],15,45,'arena3v3_open_tasks',[asset('shell')],threshold=.98,anchor_threshold=.98):
-                raise hs.PendingError('3v3任务标签未确认')
+            hs.require_click(s,a,asset(key),ROIS['tasks_tab'],15,45,'arena3v3_open_tasks',[asset('shell')],
+                             threshold=.98,anchor_threshold=.98,missing='3v3任务标签未确认')
             s.wait_interruptible(.25)
         return s.content_guard(a,[asset('tasks_title')],anchor_threshold=.98)
 
@@ -455,9 +502,9 @@ class Arena3v3Driver:
         """Observe old unresolved play without replaying it or erasing its outcome."""
         prior=self.owner.record.get('previous_arena_scope')
         if not prior or self.rec.get('previous_scope_verification',{}).get('verified') is True:return
-        from hyol_checkpoints import read_checkpoint,decode_mask
         source=self.s.identity_directory/'runs'/prior['run_id']/'team_pipeline_latest.json'
-        original=read_checkpoint(source);fingerprints=[]
+        original, original_bytes = read_checkpoint(source, with_bytes=True)
+        fingerprints = []
         old_trio=original.get('request',{}).get('preformed_trio',())
         for team in original.get('teams',{}).values():
             task=team.get('tasks',{}).get(TASK,{})
@@ -484,15 +531,14 @@ class Arena3v3Driver:
             for slot in self.trio:
                 account=self.account_for_slot(slot);frame=self.open_tasks(account)
                 observed=observe_rewards(self.s,frame)
-                if (any(row.get('current')!=0 or row.get('state')!='locked' for row in observed['rows'].values())
-                        or any(row.get('state')!='locked' for row in observed['chests'].values())):
-                    raise hs.PendingError('历史3v3进度尚未正向确认已重置，保留原匹配与奖励结果')
+                hs.require_observation(_zero_progress(observed['rows'], observed['chests']), '历史3v3进度尚未正向确认已重置，保留原匹配与奖励结果')
                 observations[str(slot)]=dict(observed=observed,evidence=str(self.s.save_raw_evidence(
                     frame,account,'arena3v3_current_goals_reset','verified')))
+        hs.pending_if(source.read_bytes() != original_bytes, '历史3v3原始凭据变化，未开始当前任务')
         self.rec['previous_scope_verification']=dict(verified=True,
             kind='server_goals_reset_observed' if overlap else 'distinct_live_roles',
             original_run_id=prior['run_id'],original_outcome='unknown',counted_as_completed=False,
-            source=str(source),source_sha256=hashlib.sha256(source.read_bytes()).hexdigest(),
+            source=str(source),source_sha256=hashlib.sha256(original_bytes).hexdigest(),
             identity_scores=scores,observations=observations,observed_at=hs.now_iso())
         self.save();self.event('historical_scope_preserved',detail='历史3v3原结果仍未知；当前身份或任务重置已独立核实，不重发旧匹配')
 
@@ -500,11 +546,12 @@ class Arena3v3Driver:
         for i in self.trio if slots is None else slots:
             a=self.account_for_slot(i);frame=self.open_tasks(a)
             observed=observe_rewards(self.s,frame)
+            owner=self.reward_owner(a)
             r=self.rec['members'].setdefault(self.member_key(a),dict(rewards={},chests={},script_claims=0))
             r.update(rewards=observed['rows'],chests=observed['chests'])
             for kind,items in (('row',observed['rows']),('chest',observed['chests'])):
                 for key,item in items.items():
-                    token=f'{self.reward_owner(a)}:{kind}:{key}'
+                    token=f'{owner}:{kind}:{key}'
                     intent=self.intents.get(token,{})
                     if item['state']=='claimed':
                         if intent.get('status')=='pending':
@@ -514,11 +561,9 @@ class Arena3v3Driver:
                                 self.s.commit_action(a,action,'3v3奖励页正向确认已领取')
                             r['script_claims']+=1;self.save()
                         continue
-                    if intent.get('status')=='pending':
-                        raise hs.PendingError('3v3原奖励领取结果仍待核实，未重复点击：'+kind+' '+key)
-                    if intent.get('status')=='done' and item['state']!='claimed':
-                        raise hs.PendingError('3v3奖励页与已领取凭据不一致，未重发领取：'+key)
-                    if item['state']=='unknown':raise hs.PendingError('3v3奖励状态未识别：'+kind+' '+key)
+                    hs.pending_if(intent.get('status')=='pending', '3v3原奖励领取结果仍待核实，未重复点击：'+kind+' '+key)
+                    hs.pending_if(intent.get('status')=='done', '3v3奖励页与已领取凭据不一致，未重发领取：'+key)
+                    hs.pending_if(item['state']=='unknown', '3v3奖励状态未识别：'+kind+' '+key)
                     if item['state']!='available':continue
                     before=str(self.s.save_raw_evidence(frame,a,'arena3v3_claim_before','pending'))
                     action=self.claim_action(kind,key)
@@ -558,7 +603,6 @@ class Arena3v3Driver:
             enter_from_world(s,self.account)
             s.wait_interruptible(.5)
         self.rec['party_evidence']=self.verify_party()
-        from hyol_checkpoints import encode_mask
         self.rec['activity_identities']={str(i):dict(mask=encode_mask(s._arena3v3_masks[i]),shape=[32,145]) for i in self.trio}
         self.verify_previous_scope()
         self.rec['phase']='rewards';self.save()
@@ -589,8 +633,7 @@ class Arena3v3Driver:
         if not matching_open():self.wait_for_open();return
         self.rec['party_evidence']=self.verify_party()
         leader=self.account;frame=self.observe_account(leader);s.active=leader
-        if not match(s.templates,frame,'match'):
-            raise hs.PendingError('3v3匹配按钮未确认，保留当前任务')
+        hs.require_observation(match(s.templates,frame,'match'), '3v3匹配按钮未确认，保留当前任务')
         actions=s.state.accounts[leader.name].get('actions',{})
         sequence=max([self.rec.get('match_sequence',0),self.rec.get('completed',0),
             *[int(key.rsplit('_',1)[1]) for key in actions if key.startswith('arena3v3_match_') and key.rsplit('_',1)[1].isdigit()]])+1
@@ -598,8 +641,8 @@ class Arena3v3Driver:
         self.rec.update(phase='matching',match_sent_at=time.time(),battle_seen=False,
                         match_sequence=sequence,match_action=action)
         self.save()
-        if not s.click_template(leader,asset('match'),ROIS['match'],70,23,action,[asset('shell')],irreversible=True,threshold=.98,anchor_threshold=.98):
-            raise hs.PendingError('3v3匹配前画面变化，原匹配意图保留待核实')
+        hs.require_click(s,leader,asset('match'),ROIS['match'],70,23,action,[asset('shell')],irreversible=True,
+                         threshold=.98,anchor_threshold=.98,missing='3v3匹配前画面变化，原匹配意图保留待核实')
         self.event('matching',detail='队长已匹配，等待本队进入战斗')
 
     def verify_battle_auto(self,a,slot,frame):
@@ -609,11 +652,9 @@ class Arena3v3Driver:
         key=self.member_key(a)
         if checks.get(key,{}).get('verified') is True:return
         enabled=False;s.active=a
-        if s.template('battle_auto_off.bmp',hs.BATTLE_AUTO_ROI,frame,threshold=.98)[0]:
-            if not s.click_template(a,'battle_auto_off.bmp',hs.BATTLE_AUTO_ROI,29,29,
-                                    'arena3v3_auto',['battle_auto_off.bmp'],threshold=.98,anchor_threshold=.98):
-                raise hs.PendingError('3v3自动战斗按钮变化')
-            if not s._wait_battle_auto_on(5):raise hs.PendingError('3v3本号自动战斗尚未核实')
+        if hs.visible(s, 'battle_auto_off.bmp',hs.BATTLE_AUTO_ROI,frame,.98):
+            hs.require_observation(request_auto(s, a, 'arena3v3_auto', threshold=.98, anchor_threshold=.98), '3v3自动战斗按钮变化')
+            hs.require_observation(s._wait_battle_auto_on(5), '3v3本号自动战斗尚未核实')
             frame=s.capture();enabled=True
         if not s._battle_auto_on_visible(frame):
             if result_template(s,frame) or page_visible(frame,s.templates):return
@@ -624,25 +665,35 @@ class Arena3v3Driver:
         self.save();self.event('auto_verified',account=a,tab_index=slot,evidence=proof,
             detail='本场首次巡查：自动战斗已开启' if enabled else '本场首次巡查：自动战斗原本已开启')
 
+    def _watch(self, slot, account, frame, label='arena3v3_battle'):
+        if slot not in self.watchdogs:
+            self.watchdogs[slot]=hs.BattleWatchdog.from_config(self.s.config)
+        hs.check_battle_watchdog(self.s,self.watchdogs[slot],account,frame,label,mode='arena')
+
     def observe_battle(self):
         s=self.s
         checks=self.rec.get('battle_auto_checks',{}).get(self.battle_key(),{})
-        frames={}
+        def observe(account):
+            frame = self.observe_account(account)
+            lobby = page_visible(frame, s.templates) or rewards_page_visible(frame, s.templates)
+            result = None if lobby else result_template(s, frame)
+            return frame, lobby, result, not lobby and not result and s._battle_hud_visible(frame)
+
+        # Always observe the captain first after all auto checks. Reuse that
+        # exact classification if we subsequently need the whole party.
+        captain = None
         if all(checks.get(self.member_key(self.account_for_slot(slot)),{}).get('verified') is True for slot in self.trio):
-            frame=self.observe_account(self.account);frames[self.account.index]=frame
-            if (not page_visible(frame,s.templates) and not rewards_page_visible(frame,s.templates)
-                    and not result_template(s,frame) and s._battle_hud_visible(frame)):
-                # All three were checked once. Watch the captain until the
-                # original battle ends, then collect each participant's result.
-                watchdog=self.watchdogs.setdefault(self.account.index,hs.BattleWatchdog.from_config(s.config))
-                hs.check_battle_watchdog(s,watchdog,self.account,frame,'arena3v3_battle',mode='arena')
+            captain = observe(self.account)
+            if captain[3]:
+                frame = captain[0]
+                self._watch(self.account.index,self.account,frame)
                 self.rec.setdefault('battle_last_visible',{}).setdefault(self.battle_key(),{})[self.member_key(self.account)]=time.time()
                 self.save();return
         all_lobby=True
         for slot in self.trio:
-            a=self.account_for_slot(slot);frame=frames.get(slot)
-            if frame is None:frame=self.observe_account(a)
-            if page_visible(frame,s.templates) or rewards_page_visible(frame,s.templates):
+            a = self.account_for_slot(slot)
+            frame, lobby, result, battle = captain if captain and slot == self.account.index else observe(a)
+            if lobby:
                 # A healthy member may collect positively settled rewards
                 # while another member remains unresolved. No new match is
                 # authorized until the whole original party is back.
@@ -653,7 +704,6 @@ class Arena3v3Driver:
                         self.save();return
                 continue
             all_lobby=False
-            result=result_template(s,frame)
             if result:
                 button,anchor,outcome=result;s.active=a
                 action='arena3v3_result_'+self.battle_key()
@@ -661,27 +711,27 @@ class Arena3v3Driver:
                 proof=str(s.save_raw_evidence(frame,a,'arena3v3_result_'+outcome,'verified'))
                 self.rec.setdefault('battle_results',{}).setdefault(self.battle_key(),{})[a.name]=dict(outcome=outcome,evidence=proof)
                 self.save()
-                if not s.click_template(a,button,(650,340,1250,850),60,16,action,[anchor],irreversible=True,threshold=.98,anchor_threshold=.98):
-                    raise hs.PendingError('3v3结算确认按钮变化')
+                hs.require_click(s,a,button,(650,340,1250,850),60,16,action,[anchor],irreversible=True,
+                                 threshold=.98,anchor_threshold=.98,missing='3v3结算确认按钮变化')
                 if not s.wait_absent(button,(650,340,1250,850),8,threshold=.98):raise hs.PendingError('3v3结算确认后仍待处理')
                 s.commit_action(a,action,'3v3原结算控件已确认消失')
                 self.rec['battle_seen']=True
-            elif s._battle_hud_visible(frame):
-                self.rec['battle_seen']=True;self.rec['phase']='battle';s.active=a
-                self.rec.setdefault('battle_last_visible',{}).setdefault(self.battle_key(),{})[self.member_key(a)]=time.time()
-                self.verify_battle_auto(a,slot,frame)
-                watchdog=self.watchdogs.setdefault(slot,hs.BattleWatchdog.from_config(s.config))
-                hs.check_battle_watchdog(s,watchdog,a,frame,'arena3v3_battle',mode='arena')
-            elif s.template('arena_loading_anchor.bmp',hs.ARENA_LOADING_ROI,frame,threshold=.98)[0]:
+            elif battle or hs.visible(s,
+                    'arena_loading_anchor.bmp',hs.ARENA_LOADING_ROI,frame,.98):
+                if battle:
+                    self.rec.update(battle_seen=True,phase='battle')
+                    s.active=a
                 visible=self.rec.setdefault('battle_last_visible',{}).setdefault(self.battle_key(),{})
-                first=self.member_key(a) not in visible
-                visible[self.member_key(a)]=time.time()
-                if first:
+                member=self.member_key(a)
+                first=member not in visible
+                visible[member]=time.time()
+                if battle:
+                    self.verify_battle_auto(a,slot,frame)
+                elif first:
                     proof=str(s.save_raw_evidence(frame,a,'arena3v3_member_loading','observed'))
                     self.event('loading',account=a,tab_index=slot,evidence=proof,
                         detail='本号仍在原场等待玩家加载；自动控件出现后再检查，不重开匹配')
-                watchdog=self.watchdogs.setdefault(slot,hs.BattleWatchdog.from_config(s.config))
-                hs.check_battle_watchdog(s,watchdog,a,frame,'arena3v3_loading',mode='arena')
+                self._watch(slot,a,frame,'arena3v3_battle' if battle else 'arena3v3_loading')
             elif time.time()-self.rec.get('battle_last_visible',{}).get(self.battle_key(),{}).get(
                     self.member_key(a),self.rec.get('match_sent_at',time.time()))>120:
                 raise hs.PendingError('3v3匹配或结算页面待识别，保留原场次')
@@ -705,17 +755,15 @@ class Arena3v3Driver:
             action='arena3v3_exit'
             if s.state.action_status(self.account.name,action)=='new':
                 s.active=self.account
-                if not s.click_template(self.account,asset('close'),ROIS['close'],15,15,action,[asset('shell')],irreversible=True,threshold=.98,anchor_threshold=.98):
-                    raise hs.PendingError('3v3退出按钮未核实')
+                hs.require_click(s,self.account,asset('close'),ROIS['close'],15,15,action,[asset('shell')],
+                                 irreversible=True,threshold=.98,anchor_threshold=.98,missing='3v3退出按钮未核实')
                 self.save();s.wait_interruptible(.5)
             else:raise hs.PendingError('原3v3退出结果待核实，未重复点击')
         for slot in self.trio:
             a=self.account_for_slot(slot);samples=[]
-            for n in range(3):
-                frame=self.observe_account(a)
+            for frame in observation_frames(s, interval=.2, read=lambda: self.observe_account(a)):
                 if not s.main_ready(frame):raise hs.PendingError('3v3退出后尚未确认三人回到主界面')
                 samples.append(current_identity_mask(frame,s.templates))
-                if n<2:s.wait_interruptible(.2)
             if min(int(v.sum()) for v in samples)<50 or any(hs.mask_f1(samples[0],v)<.98 for v in samples[1:]):
                 raise hs.PendingError('3v3退出后的实名画面尚未稳定')
             aliases=getattr(s,'_arena3v3_home_masks',{});aliases[slot]=samples[-1];s._arena3v3_home_masks=aliases;s.active=a
@@ -727,7 +775,6 @@ class Arena3v3Driver:
             # following solo stage. The old activity identity and exit proof
             # remain in the task record; only this run's live binding changes.
             if s.run_context and s.run_context.binding:
-                from hyol_checkpoints import encode_mask
                 binding=s.run_context.binding
                 owner=binding['mapping'][slot]
                 binding['observations'][slot]=tuple(samples)

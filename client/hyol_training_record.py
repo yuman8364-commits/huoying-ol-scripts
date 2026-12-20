@@ -1,7 +1,11 @@
 """Claim rewards first, then tailor and refresh each account's daily work."""
 from __future__ import annotations
 
+from collections import Counter, defaultdict
+from functools import lru_cache
 import hashlib
+from io import BytesIO
+from pathlib import Path
 import math
 import re
 import time
@@ -9,21 +13,31 @@ import uuid
 from copy import deepcopy
 
 import hyol_scheduler as hs
+import numpy as np
+from PIL import Image, ImageOps
+from hyol_vision import neutral_mask
 from hyol_checkpoints import complete
+from hyol_daily_common import checkpoint, pending_action_tasks
 from hyol_ocr import recognize
 
 
 class TrainingPending(hs.WelfareNotReady):
-    pass
+    @classmethod
+    def require(cls, confirmed, missing):
+        if not confirmed:
+            raise cls(missing)
 
 
 TASK_ORDER=('mail','escort','ranking','survival','quiz','arena','puzzle','daruma','treasure','welfare')
+ACTION_ROUTES = tuple((task, (task + '_', 'daily_' + task + '_')) for task in TASK_ORDER)
 MAX_REWARD_SWEEPS=8
+CLAIM_PROOFS = ('claimed_stamp', 'immediate_week_xp_delta', 'recorded_immediate_week_xp_delta')
 MAPPINGS=((r'忍者测验','quiz'),(r'生存演习|生存试炼','survival'),(r'排位赛|排位战','ranking'),
           (r'竞技场','arena'),(r'忍者拼图','puzzle'),(r'达摩','daruma'),
           (r'挖宝|藏宝图','treasure'),(r'领取.*邮件|邮件.*附件','mail'),(r'在线福利','welfare'),(r'押镖|押送','escort'))
 
 
+@lru_cache(maxsize=1024)
 def normalized(text):
     return (re.sub(r'\s+','',text).replace('／','/').replace('冫欠','次')
             .replace('强者降临副不','强者降临副本').replace('强者降临副朩','强者降临副本').replace('忍界大覘','忍界大战'))
@@ -32,22 +46,15 @@ def normalized(text):
 def counter_hint(words):
     """Locate a damaged counter only when OCR separately located its slash."""
     words=[word for word in words if word['x']<350]
-    slashes=[i for i,word in enumerate(words) if normalized(word['text'])=='/']
-    if len(slashes)!=1:return None
-    slash=slashes[0]
-    numeric=lambda word: bool(re.fullmatch(r'[0-9佣巧]+',normalized(word['text'])))
-    left=slash-1
-    while left>=0 and numeric(words[left]):left-=1
-    right=slash+1
-    while right<len(words) and numeric(words[right]):right+=1
-    left+=1
+    parts = [normalized(word['text']) for word in words]
+    if parts.count('/') != 1:return None
+    slash = parts.index('/')
+    left, right = slash, slash+1
+    while left and re.fullmatch(r'[0-9佣巧]+', parts[left-1]):left-=1
+    while right<len(parts) and re.fullmatch(r'[0-9佣巧]+', parts[right]):right+=1
     if left==slash or right==slash+1:return None
-    part=words[left:right]
-    left_text=''.join(normalized(word['text']) for word in words[left:slash])
-    right_text=''.join(normalized(word['text']) for word in words[slash+1:right])
-    damaged=(any(glyph in left_text+right_text for glyph in ('佣','巧'))
-             or left_text.isdigit() and right_text.isdigit() and int(left_text)>int(right_text))
-    if not damaged:return None
+    left_text, right_text = ''.join(parts[left:slash]), ''.join(parts[slash+1:right])
+    if left_text.isdigit() and right_text.isdigit() and int(left_text)<=int(right_text):return None
     description=normalized(''.join(word['text'] for word in words[:left]))
     if not description:return None
     def word_box(part):
@@ -59,11 +66,7 @@ def counter_hint(words):
     left_box[2]=min(left_box[2],math.floor(words[slash]['x']))
     right_box[0]=max(right_box[0],math.ceil(words[slash]['x']+words[slash]['width']))
     return dict(description=description,left=left_text,right=right_text,
-                side_boxes=(tuple(left_box),tuple(right_box)),
-                box=(math.floor(min(word['x'] for word in part))-2,
-                     math.floor(min(word['y'] for word in part))-2,
-                     math.ceil(max(word['x']+word['width'] for word in part))+1,
-                     math.ceil(max(word['y']+word['height'] for word in part))+1))
+                side_boxes=(tuple(left_box),tuple(right_box)),box=word_box(words[left:right]))
 
 
 def counter_candidate(frame,body,hint):
@@ -72,8 +75,6 @@ def counter_candidate(frame,body,hint):
     This is still only a candidate: another matching page observation is
     required before it may authorize a task or reward click.
     """
-    import numpy as np
-    from PIL import Image,ImageOps
     x1,y1,x2,y2=hint['box']
     if not (0<=x1<x2<=350 and 0<=y1<y2<=body[3]-body[1]):return None
     readings=[]
@@ -91,9 +92,9 @@ def counter_candidate(frame,body,hint):
             if values is None:return None
             readings.append(values)
     else:
-        rgb=np.asarray(frame.crop((body[0]+x1,body[1]+y1,body[0]+x2,body[1]+y2)).convert('RGB'),dtype=np.int16)
+        crop=frame.crop((body[0]+x1,body[1]+y1,body[0]+x2,body[1]+y2))
         for floor in (180,200):
-            ink=(rgb.min(axis=2)>=floor)&((rgb.max(axis=2)-rgb.min(axis=2))<=25)
+            ink=neutral_mask(crop, floor, 25)
             mask=Image.fromarray(np.where(ink,0,255).astype('uint8')).convert('RGB')
             mask=mask.resize((mask.width*2,mask.height*2),Image.Resampling.NEAREST)
             try:text=recognize(ImageOps.expand(mask,border=12,fill='white')).get('text','').replace('／','/').strip()
@@ -118,21 +119,16 @@ def counter_candidate(frame,body,hint):
 
 def spaced_counter_values(frame,body,boxes,floor):
     """Read both sides as separated glyphs, retaining the observed slash split."""
-    import numpy as np
-    from PIL import Image
     glyphs=[];counts=[]
     for x1,y1,x2,y2 in boxes:
         if not (0<=x1<x2<=350 and 0<=y1<y2<=body[3]-body[1]):return None
-        rgb=np.asarray(frame.crop((body[0]+x1,body[1]+y1,body[0]+x2,body[1]+y2)).convert('RGB'),dtype=np.int16)
-        ink=(rgb.min(axis=2)>=floor)&((rgb.max(axis=2)-rgb.min(axis=2))<=25)
-        columns=np.flatnonzero(ink.any(axis=0));groups=[]
-        for column in columns:
-            if not groups or column>groups[-1][-1]+1:groups.append([])
-            groups[-1].append(int(column))
+        ink=neutral_mask(frame.crop((body[0]+x1,body[1]+y1,body[0]+x2,body[1]+y2)), floor, 25)
+        # Changes at the padded edges pair each ink run with its exclusive end.
+        groups = np.flatnonzero(np.diff(ink.any(axis=0), prepend=False, append=False)).reshape(-1, 2)
         if not 1<=len(groups)<=6:return None
         counts.append(len(groups))
-        for group in groups:
-            glyph=ink[:,group[0]:group[-1]+1];ys=np.flatnonzero(glyph.any(axis=1))
+        for start, stop in groups:
+            glyph=ink[:,start:stop];ys=np.flatnonzero(glyph.any(axis=1))
             if not len(ys):return None
             glyph=glyph[ys[0]:ys[-1]+1]
             if not 6<=glyph.shape[0]<=24 or not 2<=glyph.shape[1]<=14:return None
@@ -149,35 +145,132 @@ def spaced_counter_values(frame,body,boxes,floor):
 
 def row_visual_mask(frame,body,row):
     """Capture only the fixed white goal glyphs, excluding reward/status art."""
-    import numpy as np
     if row.get('y') is None:return None
     y=body[1]+int(row['y'])
     box=(body[0]+35,y-3,body[0]+350,y+20)
     if box[1]<body[1] or box[3]>body[3]:return None
-    rgb=np.asarray(frame.crop(box).convert('RGB'),dtype=np.int16)
-    mask=(rgb.min(axis=2)>=180)&((rgb.max(axis=2)-rgb.min(axis=2))<=25)
-    return mask if int(mask.sum())>=20 else None
+    mask=neutral_mask(frame.crop(box), 180, 25)
+    return mask if np.count_nonzero(mask)>=20 else None
+
+
+# Boolean views of byte masks may store true as 255 instead of 1.
+_INK = bytes([0] + [1]*255)
 
 
 def same_row_mask(first,second):
     """Only merge one-to-one overlaps whose actual goal glyphs are identical."""
     if first is None or second is None or first.shape!=second.shape:return False
-    import numpy as np
-    height,width=first.shape
-    for dy in range(-2,3):
-        for dx in range(-2,3):
-            a=first[max(0,dy):min(height,height+dy),max(0,dx):min(width,width+dx)]
-            b=second[max(0,-dy):min(height,height-dy),max(0,-dx):min(width,width-dx)]
-            if int(a.sum())>=20 and np.array_equal(a,b):return True
+    h, w = first.shape
+    # Unshifted captures are common. Only count ink after exact equality.
+    band = None
+    if first.dtype == second.dtype == bool and min(h,w) >= 5:
+        if np.array_equal(first, second):
+            return np.count_nonzero(first) >= 20
+        line = second[h//2, 2:-2].tobytes().translate(_INK)
+        band = first[h//2-2:h//2+3].tobytes().translate(_INK)
+        if line not in band:
+            return False
+    for dy in (0, -1, 1, -2, 2):
+        for dx in (0, -1, 1, -2, 2):
+            if band is not None and not band.startswith(line, (dy+2)*w + dx+2):
+                continue
+            a = first[max(0,dy):min(h,h+dy), max(0,dx):min(w,w+dx)]
+            b = second[max(0,-dy):min(h,h-dy), max(0,-dx):min(w,w-dx)]
+            if np.array_equal(a,b) and int(a.sum()) >= 20:
+                return True
     return False
+
+
+@lru_cache(maxsize=64)
+def _interior(height, width):
+    # Exclude a two-pixel border, preserving the row stride for shifted reads.
+    line = (1 << (width-4)) - 1
+    return sum(line << (y*width) for y in range(height-4))
+
+
+def _row_bits(mask):
+    return int.from_bytes(np.packbits(np.asarray(mask, bool), bitorder='little'), 'little')
+
+
+class _RowIndex:
+    """Sample across the row first. Only shared signatures need a second index."""
+    def __init__(self, rows):
+        self.rows, self.lines, self.indexed = rows, defaultdict(list), 0
+        self.interiors = {}
+
+    def _narrow(self, mask, matches):
+        # Every legal shift preserves the old row's entire two-pixel interior.
+        bits, width, interior = _row_bits(mask), mask.shape[1], _interior(*mask.shape)
+        keys = {(bits >> (y*width+x)) & interior for y in range(5) for x in range(5)}
+        for i in matches:
+            old = self.rows[i]['mask']
+            if old.shape != mask.shape:
+                continue
+            if i not in self.interiors:
+                self.interiors[i] = (_row_bits(old) >> (2*width+2)) & interior
+            if self.interiors[i] in keys:
+                yield i
+
+    def matches(self, mask):
+        # The proof list grows during deduplication. Index each new row once.
+        for i in range(self.indexed, len(self.rows)):
+            old = self.rows[i]['mask']
+            if old is None:
+                self.lines[None].append(i)
+            elif min(old.shape) >= 5:
+                strip = np.asarray(old[max(2, len(old)//2-2)], bool).tobytes()
+                self.lines[strip[2:-2:4].translate(_INK)].append(i)
+        self.indexed = len(self.rows)
+        if mask is None:
+            return self.lines.get(None, ())
+        candidates = range(self.indexed)
+        if self.indexed and min(mask.shape) >= 5:
+            y, width = max(2, len(mask)//2-2), mask.shape[1]
+            band = np.asarray(mask[y-2:y+3], bool).tobytes().translate(_INK)
+            matches = set()
+            for start in range(0, len(band), width):
+                for x in range(start, start+5):
+                    if group := self.lines.get(band[x:x+width-4:4]):
+                        matches.update(group)
+            candidates = sorted(self._narrow(mask, matches) if len(matches)>1 else matches)
+        # Edge pixels and minimum ink still require the complete overlap.
+        return [i for i in candidates if same_row_mask(mask, self.rows[i]['mask'])]
 
 
 def prior_goal_proofs(r):
     """Load only this account's last complete scan, including its actual glyphs."""
-    from PIL import Image
     rec=r.record('training_record')
     snapshots=[rec.get(key,{}) for key in ('latest','before')]
-    proofs=[];frames={}
+    proofs=[]
+    index=_RowIndex(proofs)
+    # Re-read each source, including replacements with unchanged timestamps.
+    # Only small masks from the last scan survive. Keep the page cache local.
+    state = getattr(r, '__dict__', {})
+    previous = state.get('_training_proof_masks', {})
+    saved = {}
+    @lru_cache(maxsize=2)
+    def page(path):
+        raw = Path(path).read_bytes()
+        return hashlib.sha256(raw).digest(), raw
+
+    @lru_cache(maxsize=2)
+    def decode(raw):
+        with Image.open(BytesIO(raw)) as image:
+            return image.convert('RGB')
+
+    @lru_cache(maxsize=1024)
+    def load_mask(path, left, top, right):
+        digest, raw = page(path)
+        key = (digest, left, top, right)
+        if key in previous:
+            mask = previous[key]
+        else:
+            frame = decode(raw)
+            mask = row_visual_mask(frame, (left-25, 0, right, frame.height), dict(y=top+5))
+        if len(saved) < 128:  # 128 × 315 × 23 booleans, under one MiB per runner.
+            saved[key] = mask
+        return mask.copy() if mask is not None else None
+
     rows=[row for snapshot in snapshots if snapshot.get('scan_complete') is True for row in snapshot.get('rows',[])]
     rows.sort(key=lambda row:(bool(row.get('progress_known')),bool(row.get('task'))),reverse=True)
     for row in rows:
@@ -185,19 +278,15 @@ def prior_goal_proofs(r):
         box=row.get('proof_box');path=row.get('evidence')
         if not path or not isinstance(box,(list,tuple)) or len(box)!=4:continue
         try:
-            if path not in frames:
-                with Image.open(path) as source:frames[path]=source.convert('RGB')
-            frame=frames[path]
-            # proof_box starts 10 px left and 2 px above row_visual_mask.
-            body=(box[0]-25,0,box[2],frame.height)
-            mask=row_visual_mask(frame,body,dict(y=box[1]+5))
+            mask = load_mask(path, *box[:3])
         except (OSError,ValueError,TypeError):continue
         if mask is not None:
-            duplicates=[old for old in proofs if same_row_mask(mask,old['mask'])]
+            duplicates=[proofs[i] for i in index.matches(mask)]
             if duplicates and not any(old['row'].get('progress_known') and row.get('progress_known')
                     and (old['row'].get('current'),old['row'].get('target'))!=(row.get('current'),row.get('target'))
                     for old in duplicates):continue
             proofs.append(dict(row=row,mask=mask))
+    state['_training_proof_masks'] = saved
     return proofs
 
 
@@ -207,11 +296,14 @@ def recover_visual_rows(current,masks,prior,evidence):
     Claim status is always read from the current page. A changed counter or
     tier cannot borrow an older target, task mapping or remaining budget.
     """
-    candidates=[[old for old in prior if same_row_mask(mask,old['mask'])] for mask in masks]
+    index = prior if isinstance(prior, _RowIndex) else _RowIndex(prior)
+    prior = index.rows
+    candidates = [[prior[i] for i in index.matches(mask)] if mask is not None else [] for mask in masks]
+    uses = Counter(id(item['row']) for group in candidates for item in group)
     for row,matches in zip(current,candidates):
         if row.get('identity_ambiguous') or len(matches)!=1:continue
         old=matches[0]['row']
-        if sum(old is item['row'] for group in candidates for item in group)!=1:continue
+        if uses[id(old)] != 1:continue
         if not old.get('task') and not old.get('progress_known'):continue
         row.update(key=old['key'],description=old['description'])
         if old.get('task'):row['task']=old['task']
@@ -226,39 +318,39 @@ def recover_visual_rows(current,masks,prior,evidence):
     # A new Arena tier changes its digits, so it must not borrow the old row's
     # budget. Its fixed three-character label can still prove the task type
     # when Chinese OCR splits 场/技 into radicals. Only the type is recovered.
-    arena_labels=[old for old in prior if old['row'].get('task')=='arena'
-                  and (old['row'].get('description','').startswith('竞技场')
-                       or old['row'].get('task_label')=='竞技场')]
     for row,mask in zip(current,masks):
         if (row.get('task') or row.get('identity_ambiguous') or not row.get('progress_known')
                 or '获胜' not in row.get('description','') or mask is None):continue
-        matches=[old for old in arena_labels if same_row_mask(mask[:,:55],old['mask'][:,:55])]
-        if not matches:continue
+        match = next((old['row'] for old in prior if old['row'].get('task') == 'arena'
+                      and (old['row'].get('description','').startswith('竞技场')
+                           or old['row'].get('task_label') == '竞技场')
+                      and old['mask'] is not None and same_row_mask(mask[:,:55],old['mask'][:,:55])), None)
+        if match is None:continue
         row.update(task='arena',task_label='竞技场',
-                   task_visual_verified_evidence=[matches[0]['row'].get('evidence',''),evidence])
+                   task_visual_verified_evidence=[match.get('evidence',''),evidence])
         if not row.get('completed') and not row.get('claimable'):
             row['reason']='竞技场标签实图已核实，缺口按本页新计数计算'
 
 
 def merge_scan_page(rows,previous,current,masks,evidence):
     """Join uniquely matching adjacent-page observations without guessing tiers."""
+    lookup = _RowIndex(previous)
     candidates=[]
-    for row,mask in zip(current,masks):
+    for row, mask in zip(current, masks):
         matches=[]
-        for index,old in enumerate(previous):
-            oldrow=old['row']
-            same=same_row_mask(old['mask'],mask)
-            if same and row.get('y',0)>oldrow.get('y',0)+2:same=False
-            # A blank mock or missing glyph crop can only represent the same
-            # page when its entire OCR line and location are unchanged.
-            if (not same and old['mask'] is None and mask is None
-                    and oldrow['key']==row['key'] and oldrow['text']==row['text']
-                    and oldrow.get('y')==row.get('y')):same=True
-            if same and oldrow.get('counter_candidate') and row.get('counter_candidate'):
-                same=oldrow['counter_candidate']==row['counter_candidate']
-            if same:matches.append(index)
+        for i in lookup.matches(mask):
+            old = previous[i]['row']
+            if mask is None:
+                if old['key']!=row['key'] or old['text']!=row['text'] or old.get('y')!=row.get('y'):
+                    continue
+            elif row.get('y',0)>old.get('y',0)+2:
+                continue
+            if (old.get('counter_candidate') and row.get('counter_candidate')
+                    and old['counter_candidate']!=row['counter_candidate']):
+                continue
+            matches.append(i)
         candidates.append(matches)
-    uses={index:sum(index in match for match in candidates) for index in range(len(previous))}
+    uses = Counter(i for group in candidates for i in group)
     following=[]
     for row,mask,matches in zip(current,masks,candidates):
         old=previous[matches[0]] if len(matches)==1 and uses[matches[0]]==1 else None
@@ -293,6 +385,13 @@ def merge_scan_page(rows,previous,current,masks,evidence):
     return following
 
 
+@lru_cache(maxsize=256)
+def _task_for_description(description):
+    if any(word in description for word in ('喵问答', '斗祭', '忍界大战')):
+        return None
+    return next((task for pattern, task in MAPPINGS if re.search(pattern, description)), None)
+
+
 def parse_rows(data):
     groups=[]
     for line in data.get('lines',[]):
@@ -317,19 +416,14 @@ def parse_rows(data):
         if not progress and not re.search('完成|参与|获胜|累计|消耗|达到|获得|登录|通过|挑战|领取|使用|问答|进行中|挖',text):
             continue
         current,total=(int(progress[1]),int(progress[2])) if progress else (None,None)
-        known=bool(progress and total and 0<=current<=total)
+        hint=counter_hint(words)
+        known=bool(not hint and progress and total and 0<=current<=total)
         done=bool(known and current==total) or '已完成' in text or '已领取' in text
         claimable=('领取' in status_text and '已领取' not in status_text) or '可领取' in description_text
         description=re.sub(r'\d+/\d+.*$','',text)
         for suffix in ('进行中','已完成','可领取','领取奖励'):
             description=description.replace(suffix,'')
-        task=next((task for pattern,task in MAPPINGS if re.search(pattern,description)),None)
-        if '喵问答' in description or '斗祭' in description or '忍界大战' in description:
-            task=None
-        hint=counter_hint(words)
-        if hint:
-            known=False
-            done='已完成' in text or '已领取' in text
+        task = _task_for_description(description)
         rows.append(dict(key=hashlib.sha256(description.encode()).hexdigest()[:16],
                          description=description,text=text,raw_text=text,counter_hint=hint,current=current,target=total,
                          progress_known=known,completed=done and not claimable,
@@ -339,17 +433,27 @@ def parse_rows(data):
     return rows
 
 
+def _goals_by_task(rows):
+    goals = defaultdict(list)
+    for row in rows:
+        if (row.get('task') and not row.get('completed') and not row.get('claimable')
+                and row.get('progress_known') and row['current'] < row['target']):
+            goals[row['task']].append(row)
+    return goals
+
+
+def _ordered_tasks(goals, order):
+    sequence = dict.fromkeys((*(order or ()), *TASK_ORDER))
+    return tuple(task for task in sequence if task in goals and task in TASK_ORDER)
+
+
 def planned_tasks(rows, order=None):
-    requested={row['task'] for row in rows if row.get('task') and not row.get('completed')
-               and not row.get('claimable') and row.get('progress_known')
-               and row['current']<row['target']}
-    sequence=tuple(dict.fromkeys((*(order or ()),*TASK_ORDER)))
-    return tuple(task for task in sequence if task in requested and task in TASK_ORDER)
+    return _ordered_tasks(_goals_by_task(rows), order)
 
 
 def goal_summary(rows):
-    return dict(total=len(rows),completed=sum(goal_complete(row) for row in rows),
-                remaining=sum(not goal_complete(row) for row in rows),
+    completed = sum(goal_complete(row) for row in rows)
+    return dict(total=len(rows), completed=completed, remaining=len(rows)-completed,
                 claimable=sum(row.get('claimable') is True for row in rows),
                 unreadable=sum(not row.get('progress_known') and not row.get('completed') for row in rows),
                 unsupported=sum(not row.get('task') and not row.get('completed') for row in rows))
@@ -357,12 +461,9 @@ def goal_summary(rows):
 
 def terminal_gray(frame, roi):
     """The completed task's grey paper, independently of its claimed stamp."""
-    import numpy as np
     if not roi or roi[2]-roi[0] < 20 or roi[3]-roi[1] < 6:
         return False
-    rgb = np.asarray(frame.crop(roi).convert('RGB'), dtype=np.int16)
-    neutral = (rgb.max(axis=2)-rgb.min(axis=2) <= 12) & (rgb.min(axis=2) >= 85)
-    return float(neutral.mean()) >= .95
+    return float(neutral_mask(frame.crop(roi), 85, 12).mean()) >= .95
 
 
 def row_terminal(row):
@@ -380,12 +481,12 @@ def goal_complete(row):
 def series_summary(rows):
     """Keep tier receipts separate from a visually proved terminal series."""
     from hyol_training_policy import goal_unit
-    groups = {}
+    groups = defaultdict(list)
     for row in rows:
         task = row.get('task')
         unit = goal_unit(task, row.get('description',''))
         key = task+':'+unit if task else 'unsupported:'+row.get('key','unknown')
-        groups.setdefault(key, []).append(row)
+        groups[key].append(row)
     result = {}
     for key, goals in groups.items():
         ambiguous = any(row.get('identity_ambiguous') for row in goals)
@@ -394,46 +495,64 @@ def series_summary(rows):
         active = any(row.get('progress_known') and not row.get('claimed') and not row.get('tier_claimed')
                      and not row.get('claimable') and row.get('current',0) < row.get('target',0)
                      for row in goals)
-        targets = [row['target'] for row in goals if type(row.get('target')) is int
-                   and row.get('progress_known')]
+        highest = max((row['target'] for row in goals if type(row.get('target')) is int
+                       and row.get('progress_known')), default=None)
         result[key] = dict(task=goals[0].get('task'), unit=goal_unit(goals[0].get('task'),goals[0].get('description','')),
                            state='unknown' if ambiguous else 'terminal_claimed' if terminal else
                                  'claimable' if claimable else 'in_progress' if active else 'unknown',
-                           highest_observed_target=max(targets,default=None),
-                           final_target=max(targets,default=None) if terminal else None,
+                           highest_observed_target=highest, final_target=highest if terminal else None,
                            terminal_evidence=[path for row in goals for path in row.get('terminal_samples',())]
                                              if terminal else [],
                            goal_keys=[row.get('key') for row in goals])
     return result
 
 
-def verify_terminal_rows(r, rows, frame, evidence):
-    candidates = [row for row in rows if row.get('terminal_gray_candidate')
-                  and not row.get('identity_ambiguous')]
-    if not candidates:
-        return
+def _guarded_page(r):
+    return r.scheduler.content_guard(r.account, ['training_record_task_tab.bmp'], anchor_threshold=.95)
+
+
+def _confirm_rows(r, rows, frame, evidence, *, terminal):
+    """A terminal stamp proves one row. A tier boundary needs the entire selection."""
     s = r.scheduler
     s.wait_interruptible(.2)
-    fresh = s.content_guard(r.account, ['training_record_task_tab.bmp'], anchor_threshold=.95)
-    if not layout(r, fresh) or not s.verify_identity(r.account, fresh)[0]:
-        raise TrainingPending('修行录最终灰态复核时账号或页面变化')
+    fresh = _guarded_page(r)
+    if not layout(r, fresh) or terminal and not s.verify_identity(r.account, fresh)[0]:
+        raise TrainingPending('修行录最终灰态复核时账号或页面变化' if terminal else '修行录目标行复核时页面变化')
+
     verified = []
-    for row in candidates:
-        if (frame.crop(row['proof_box']).tobytes() == fresh.crop(row['proof_box']).tobytes()
-                and terminal_gray(fresh, row['terminal_gray_roi'])
-                and s.template('training_record_claimed.bmp', row['status_roi'], fresh, threshold=.98)[0]):
-            verified.append(row)
-    if verified:
-        second = str(s.save_raw_evidence(fresh, r.account, 'training_terminal_gray', 'verified'))
-        for row in verified:
+    for row in rows:
+        box = row['proof_box']
+        same = frame.crop(box).tobytes() == fresh.crop(box).tobytes()
+        if terminal:
+            if not (same and terminal_gray(fresh, row['terminal_gray_roi'])
+                    and hs.visible(s, 'training_record_claimed.bmp', row['status_roi'], fresh, threshold=.98)):
+                continue
+        elif not same or hs.visible(s, 'training_record_claim.bmp', row['status_roi'], fresh, threshold=.98):
+            return False
+        verified.append(row)
+    if not verified:
+        return False
+    label = 'training_terminal_gray' if terminal else 'training_focused_target_stable'
+    second = str(s.save_raw_evidence(fresh, r.account, label, 'verified'))
+    for row in verified:
+        row['terminal_samples' if terminal else 'boundary_samples'] = [evidence, second]
+        if terminal:
             row.update(series_state='terminal_claimed', terminal_gray_verified=True,
-                       terminal_samples=[evidence, second], completed=True, reason='最终灰态及已领取标记已核实')
+                       completed=True, reason='最终灰态及已领取标记已核实')
+    return True
+
+
+def verify_terminal_rows(r, rows, frame, evidence):
+    candidates = [row for row in rows if row.get('terminal_gray_candidate') and not row.get('identity_ambiguous')]
+    if candidates:
+        _confirm_rows(r, candidates, frame, evidence, terminal=True)
 
 
 def observe_page(r, body, frame):
     data=recognize(frame.crop(body))
     rows=parse_rows(data)
-    words=[word for line in data.get('lines',()) for word in line.get('words',())]
+    points_column = [word for line in data.get('lines',()) for word in line.get('words',())
+                     if 390 <= word['x'] <= 450]
     for row in rows:
         hint=row.get('counter_hint')
         if hint:
@@ -443,8 +562,7 @@ def observe_page(r, body, frame):
                            counter_candidate=list(candidate),progress_known=False,
                            reason='计数候选等待另一帧复核')
                 row['key']=hashlib.sha256(row['description'].encode()).hexdigest()[:16]
-                row['task']=next((task for pattern,task in MAPPINGS if re.search(pattern,row['description'])),None)
-                if any(word in row['description'] for word in ('喵问答','斗祭','忍界大战')):row['task']=None
+                row['task'] = _task_for_description(row['description'])
         y=body[1]+row['y']
         if (not row.get('task') and row['description'].startswith('竞')
                 and '获胜' in row['description']):
@@ -457,7 +575,7 @@ def observe_page(r, body, frame):
                            task_label_proof=dict(asset='training_record_arena_label_20261101.bmp',
                                                  roi=label_roi,score=label[1]))
         roi=(body[0]+430,max(body[1],int(y-30)),body[2],min(body[3],int(y+45)))
-        claimed=r.scheduler.template('training_record_claimed.bmp',roi,frame,threshold=.98)[0]
+        claimed=hs.visible(r.scheduler, 'training_record_claimed.bmp',roi,frame,threshold=.98)
         claim=r.scheduler.template('training_record_claim.bmp',roi,frame,threshold=.98)
         achieved=row['progress_known'] and row['current']==row['target']
         gray_roi=(body[0]+200,max(body[1],int(y+20)),body[0]+280,min(body[3],int(y+32)))
@@ -469,19 +587,18 @@ def observe_page(r, body, frame):
         if claim[0]:
             row['claim_roi']=(claim[2]-2,claim[3]-2,claim[2]+101,claim[3]+33)
         row['proof_box']=(body[0]+25,max(body[1],int(y-5)),body[0]+350,min(body[3],int(y+27)))
-        points={int(normalized(w['text'])) for w in words if 390<=w['x']<=450 and abs(w['y']-row['y'])<35
+        points={int(normalized(w['text'])) for w in points_column if abs(w['y']-row['y'])<35
                 and re.fullmatch(r'\d{2,4}',normalized(w['text']))}
         point_roi=(body[0]+390,max(body[1],int(y+15)),body[0]+435,min(body[3],int(y+40)))
-        visual_points=[value for value in (125,150,200) if r.scheduler.template(
-            'training_record_points_'+str(value)+'.bmp',point_roi,frame,threshold=.98)[0]]
+        visual_points=[value for value in (125,150,200) if hs.visible(
+            r.scheduler,'training_record_points_'+str(value)+'.bmp',point_roi,frame,threshold=.98)]
         row['reward_points']=visual_points[0] if len(visual_points)==1 else next(iter(points)) if len(points)==1 else None
         row['xp_roi']=(body[0]-130,body[1]-28,body[0]-22,body[1]+6)
         if claimed:row['reason']='当前档已领取，最终灰态等待独立画面复核'
         elif claim[0]:row['reason']='目标已达成，准备领取修行录奖励' if achieved else '领奖前目标计数仍待核实'
         elif achieved:row['reason']='目标已达成，领奖状态尚未核实'
         receipt=reward_receipt(r,row) or {}
-        if (receipt.get('status')=='done' and receipt.get('method') in (
-                'claimed_stamp','immediate_week_xp_delta','recorded_immediate_week_xp_delta')):
+        if receipt.get('status')=='done' and receipt.get('method') in CLAIM_PROOFS:
             row.update(tier_claimed=True,completed=True,claimable=False,
                        reason='本轮当前档领奖已核实，继续核对后续档位或最终灰态')
         if claim[0] and len(receipt.get('attempts',[]))>=2:
@@ -494,8 +611,7 @@ def reconcile_claimed_rows(r, rows):
     for row in rows:
         if row.get('identity_ambiguous'):continue
         receipt=reward_receipt(r,row) or {}
-        if (receipt.get('status')=='done' and receipt.get('method') in (
-                'claimed_stamp','immediate_week_xp_delta','recorded_immediate_week_xp_delta')
+        if (receipt.get('status')=='done' and receipt.get('method') in CLAIM_PROOFS
                 and receipt.get('evidence')):
             if 'series_state' in row:
                 row.update(tier_claimed=True,completed=True,claimable=False)
@@ -522,15 +638,16 @@ def finish_claim(r,rec,evidence,**proof):
         if r.scheduler.state.action_status(r.account.name,action)=='pending':
             r.scheduler.commit_action(r.account,action,'同一修行录目标领奖结果确认；不按点击次数增加奖励数：'+evidence)
         attempt['status']='settled'
-    rec.update(status='done',evidence=evidence,claimed_at=hs.now_iso(),**proof)
-    r.save();r.event('training_reward_claim_verified',goal=rec['description'],evidence=evidence,**proof)
+    checkpoint(r, rec, status='done', evidence=evidence, claimed_at=hs.now_iso(), **proof)
+    r.event('training_reward_claim_verified',goal=rec['description'],evidence=evidence,**proof)
 
 
 def reward_receipt(r,row,create=False):
     claims=r.record('training_record').setdefault('claims',{})
     if row['key'] in claims:return claims[row['key']]
-    matches=[rec for rec in claims.values() if normalized(rec['description'])==normalized(row['description'])]
-    if len(matches)>1:raise TrainingPending('修行录原领奖目标存在多个来源，未重复领取')
+    description = normalized(row['description']) if claims else None
+    matches = [rec for rec in claims.values() if normalized(rec['description']) == description]
+    TrainingPending.require(len(matches) <= 1, '修行录原领奖目标存在多个来源，未重复领取')
     if matches:return matches[0]
     if create:
         claims[row['key']]=dict(description=row['description'],status='pending',attempts=[])
@@ -545,9 +662,8 @@ def verify_immediate_gain(r,row,rec,before):
     # This runs before any other claim or content action. A later aggregate
     # increase can never settle an earlier unknown click.
     for sample in range(3):
-        frame=r.scheduler.content_guard(r.account,['training_record_task_tab.bmp'],anchor_threshold=.95)
-        if not r.scheduler.verify_identity(r.account,frame)[0]:
-            raise TrainingPending('领奖后账号身份变化，保留原领取凭据')
+        frame = _guarded_page(r)
+        TrainingPending.require(r.scheduler.verify_identity(r.account,frame)[0], '领奖后账号身份变化，保留原领取凭据')
         if week_xp(frame,row['xp_roi'])!=expected:return False
         frames.append(frame)
         if sample<2:r.scheduler.wait_interruptible(.2)
@@ -557,17 +673,25 @@ def verify_immediate_gain(r,row,rec,before):
     return True
 
 
+def _verify_goal(r, frame, same_goal, missing):
+    s = r.scheduler
+    for sample in range(3):
+        s.check_stop()
+        TrainingPending.require(s.verify_identity(r.account, frame)[0] and same_goal(frame), missing)
+        if sample < 2:
+            s.wait_interruptible(.2)
+            frame = s.capture()
+    return frame
+
+
 def settle_reward(r, row, frame):
     rec=reward_receipt(r,row)
     if not rec or rec.get('status')=='done' or row.get('claimed') is not True:return
-    proof=hashlib.sha256(frame.crop(row['proof_box']).tobytes()).digest()
-    for sample in range(3):
-        r.scheduler.check_stop()
-        if (not r.scheduler.verify_identity(r.account,frame)[0]
-                or hashlib.sha256(frame.crop(row['proof_box']).tobytes()).digest()!=proof
-                or not r.scheduler.template('training_record_claimed.bmp',row['status_roi'],frame,threshold=.98)[0]):
-            raise TrainingPending('原修行录目标已领取印章未连续三帧核实，保留领奖凭据')
-        if sample<2:r.scheduler.wait_interruptible(.2);frame=r.scheduler.capture()
+    proof = frame.crop(row['proof_box']).tobytes()
+    def same_goal(fresh):
+        return (fresh.crop(row['proof_box']).tobytes() == proof
+                and hs.visible(r.scheduler, 'training_record_claimed.bmp',row['status_roi'],fresh,threshold=.98))
+    frame = _verify_goal(r, frame, same_goal, '原修行录目标已领取印章未连续三帧核实，保留领奖凭据')
     evidence=str(r.scheduler.save_raw_evidence(frame,r.account,'training_reward_'+row['key'],'verified'))
     finish_claim(r,rec,evidence,method='claimed_stamp')
 
@@ -582,24 +706,19 @@ def claim_visible(r, row, frame, visit):
     attempts=rec['attempts']
     if rec.get('status')=='done' or len(attempts)>=2 or attempts and attempts[-1]['visit']==visit:return False
     if attempts:
-        if not attempts[-1].get('closed_verified'):
-            raise TrainingPending('原领奖后尚未核实退出并重新进入，未重复点击')
+        TrainingPending.require(attempts[-1].get('closed_verified'), '原领奖后尚未核实退出并重新进入，未重复点击')
         delay=10-(time.time()-attempts[-1]['sent_at'])
         if delay>0:s.wait_interruptible(delay)
     roi=row['claim_roi'];box=row['proof_box']
-    proof=hashlib.sha256(frame.crop(box).tobytes()).digest()
-    xp_proof=hashlib.sha256(frame.crop(row['xp_roi']).tobytes()).digest() if row.get('xp_roi') else None
+    proof = frame.crop(box).tobytes()
+    xp_proof = frame.crop(row['xp_roi']).tobytes() if row.get('xp_roi') else None
     def same_goal(fresh):
-        return (hashlib.sha256(fresh.crop(box).tobytes()).digest()==proof
-                and (xp_proof is None or hashlib.sha256(fresh.crop(row['xp_roi']).tobytes()).digest()==xp_proof)
-                and s.template('training_record_task_tab.bmp',hs.VIEW,fresh,threshold=.95)[0]
-                and s.template('training_record_claim.bmp',roi,fresh,threshold=.98)[0]
-                and not s.template('training_record_claimed.bmp',roi,fresh,threshold=.98)[0])
-    for sample in range(3):
-        s.check_stop()
-        if not s.verify_identity(r.account,frame)[0] or not same_goal(frame):
-            raise TrainingPending('修行录领奖前身份、目标或领取按钮未连续核实，未点击')
-        if sample<2:s.wait_interruptible(.2);frame=s.capture()
+        return (fresh.crop(box).tobytes() == proof
+                and (xp_proof is None or fresh.crop(row['xp_roi']).tobytes() == xp_proof)
+                and hs.visible(s, 'training_record_task_tab.bmp',hs.VIEW,fresh,threshold=.95)
+                and hs.visible(s, 'training_record_claim.bmp',roi,fresh,threshold=.98)
+                and not hs.visible(s, 'training_record_claimed.bmp',roi,fresh,threshold=.98))
+    frame = _verify_goal(r, frame, same_goal, '修行录领奖前身份、目标或领取按钮未连续核实，未点击')
     number=len(attempts)+1;action=f'training_claim_{row["key"]}_attempt_{number}'
     before=week_xp(frame,row['xp_roi']) if row.get('xp_roi') else None
     attempt=dict(action=action,visit=visit,sent_at=time.time(),status='pending',
@@ -633,8 +752,7 @@ def arena_goal_request(rows, record):
            and '获胜' in row.get('description','') and row['current']<row['target']]
     if not goals:return None
     wins=max(row['target']-row['current'] for row in goals)
-    if not 1<=wins<=hs.ARENA_MAX_ATTEMPTS:
-        raise TrainingPending('修行录竞技场所需胜场超出可验证范围')
+    TrainingPending.require(1<=wins<=hs.ARENA_MAX_ATTEMPTS, '修行录竞技场所需胜场超出可验证范围')
     saved=dict(mode='wins',wins=wins,goals=[dict(key=row['key'],current=row['current'],
         target=row['target'],evidence=row.get('evidence','')) for row in goals])
     record['training_goal_request']=saved
@@ -659,25 +777,28 @@ def additional_arena_goal(snapshot,record):
 
 
 def layout(r,frame):
-    found,_,x,y=r.scheduler.template('training_record_task_tab.bmp',hs.VIEW,frame,threshold=.95)
+    found, _, x, y = hs.locate_template(r.scheduler, 'training_record_task_tab.bmp', hs.VIEW, frame, .95)
     if not found:
         return None
     close=(x+100,y-20,min(1919,x+260),y+60)
-    if not r.scheduler.template('training_record_close.bmp',close,frame,threshold=.95)[0]:
+    if not hs.visible(r.scheduler, 'training_record_close.bmp',close,frame,threshold=.95):
         return None
     return (max(1,x-485),y+72,min(1919,x+148),min(1031,y+463)),close
 
 
 def entry_text_match(s, frame):
     """White glyphs stay fixed when the map behind the sidebar changes."""
-    import numpy as np
-    from PIL import Image
-    if not s.template('training_record_sidebar_title.bmp',(1700,335,1900,385),frame,threshold=.98)[0]:
+    if not hs.visible(s, 'training_record_sidebar_title.bmp',(1700,335,1900,385),frame,threshold=.98):
         return False,0.,0,0
-    rgb=np.asarray(frame.convert('RGB'),dtype=np.int16)
-    ink=(rgb.min(axis=2)>=200)&(rgb.max(axis=2)-rgb.min(axis=2)<=35)
-    mask=Image.fromarray((ink.astype(np.uint8)*255)).convert('RGB')
-    return s.templates.match(mask,hs.ASSETS/'training_record_entry_textmask.bmp',(1690,340,1919,450),threshold=.98)
+    # Keep screen coordinates and include the matcher's scaled-search margins.
+    roi = (1690, 340, 1919, 450)
+    sx, sy = getattr(s.templates, 'resize_scale', (1., 1.))
+    px, py = round(abs(sx-1)*frame.width), round(abs(sy-1)*frame.height)
+    box = (max(0, roi[0]-px), max(0, roi[1]-py), min(frame.width, roi[2]+px), min(frame.height, roi[3]+py))
+    mask = Image.new('L', frame.size)
+    if box[2] > box[0] and box[3] > box[1]:
+        mask.paste(Image.fromarray(neutral_mask(frame.crop(box), 200)), box[:2])
+    return s.templates.match(mask, hs.ASSETS/'training_record_entry_textmask.bmp', roi, threshold=.98)
 
 
 def open_record(r):
@@ -686,27 +807,27 @@ def open_record(r):
     found=layout(r,frame)
     if found:
         return found
-    shell=s.template('training_record_title.bmp',(390,120,770,280),frame,threshold=.97)[0]
+    shell=hs.visible(s, 'training_record_title.bmp',(390,120,770,280),frame,threshold=.97)
     if not shell:
         if not s.main_ready(frame):
             r.return_to_main();frame=s.capture()
-        if s.template('training_record_entry.bmp',(1690,340,1919,450),frame,threshold=.94)[0]:
+        if hs.visible(s, 'training_record_entry.bmp',(1690,340,1919,450),frame,threshold=.94):
             r.click('training_record_entry.bmp',(1690,340,1919,450),45,7,'training_open_record',
                     ['anchor_top_menu.bmp'],threshold=.94)
         else:
             ok,_score,x,y=entry_text_match(s,frame)
-            if not ok:raise TrainingPending('修行录侧栏标题和入口文字未同时确认')
+            TrainingPending.require(ok, '修行录侧栏标题和入口文字未同时确认')
             s.click_point(r.account,x+45,y+7,'training_open_record',
                           ['training_record_sidebar_title.bmp'],anchor_threshold=.98,
                           frame_predicate=lambda fresh: s.main_ready(fresh)
-                              and entry_text_match(s,fresh)[0] and entry_text_match(s,fresh)[2:]==(x,y))
+                              and (hit := entry_text_match(s,fresh))[0] and hit[2:]==(x,y))
     deadline=time.monotonic()+8
     while time.monotonic()<deadline:
         frame=s.capture();found=layout(r,frame)
         if found:return found
-        title=s.template('training_record_title.bmp',(390,120,770,280),frame,threshold=.97)[0]
-        closed=s.template('training_record_close.bmp',(1350,215,1420,290),frame,threshold=.95)[0]
-        if title and closed and s.template('training_record_task_inactive.bmp',(1170,220,1320,285),frame,threshold=.95)[0]:
+        title=hs.visible(s, 'training_record_title.bmp',(390,120,770,280),frame,threshold=.97)
+        closed=hs.visible(s, 'training_record_close.bmp',(1350,215,1420,290),frame,threshold=.95)
+        if title and closed and hs.visible(s, 'training_record_task_inactive.bmp',(1170,220,1320,285),frame,threshold=.95):
             r.click('training_record_task_inactive.bmp',(1170,220,1320,285),36,15,
                     'training_open_tasks',['training_record_title.bmp'],threshold=.95,anchor_threshold=.97)
         s.wait_interruptible(.2)
@@ -716,83 +837,124 @@ def open_record(r):
 
 def scroll(r,body,delta,*,steps=1):
     s=r.scheduler
-    if s.no_content_clicks:
-        raise hs.PendingError('本次调用禁止修行录内容滚动')
-    frame=s.content_guard(r.account,['training_record_task_tab.bmp'],anchor_threshold=.95)
+    hs.pending_if(s.no_content_clicks, '本次调用禁止修行录内容滚动')
+    frame = _guarded_page(r)
     found=layout(r,frame)
-    if not found or found[0]!=body:
-        raise hs.PendingError('修行录页面已变化，未滚动')
+    hs.pending_if(not found or found[0]!=body, '修行录页面已变化，未滚动')
     if s._generic_active_tab_x(frame)!=r.account.tab_x:
         raise hs.SafetyError('修行录选中的账号标签已变化')
-    x,y=s.screen_point(body[2]-30,(body[1]+body[3])//2)
+    point = body[2]-30, (body[1]+body[3])//2
+    x, y = s.screen_point(*point)
+    def before_wheel():
+        s.check_input_pause()
+        if s.screen_point(*point) != (x, y):
+            raise hs.SafetyError('修行录滚动期间窗口位置变化')
     for index in range(steps):
         s.check_input_pause()
         if hs.Win32.foreground()!=s.hwnd:
             raise hs.SafetyError('修行录滚动期间游戏失去前台')
         if index and index%8==0:
-            s.content_guard(r.account,['training_record_task_tab.bmp'],anchor_threshold=.95)
-        hs.Win32.wheel(x,y,120 if delta>0 else -120, expected_hwnd=s.hwnd)
+            _guarded_page(r)
+        hs.Win32.wheel(x,y,120 if delta>0 else -120, expected_hwnd=s.hwnd, before_down=before_wheel)
         s.wait_interruptible(.025)
     s.wait_interruptible(.35)
 
 
-def scan_steps(r,label,*,collect_rewards=False,_reward_pass=0,keep_open_after_claims=False):
-    s=r.scheduler
-    visit=uuid.uuid4().hex
-    prior=prior_goal_proofs(r)
-    body,close=open_record(r)
-    previous=None
-    # Reward icons and hover decoration can animate while the list is already
-    # at the top. Only the goal-text strip decides whether seeking progressed.
-    text_body=(body[0]+25,body[1],min(body[2],body[0]+350),body[3])
-    for _ in range(10):
-        fingerprint=hs.image_hash(s.capture().crop(text_body))
-        if fingerprint==previous:break
-        previous=fingerprint
-        scroll(r,body,120,steps=8)
-        yield
-    pages=[];rows={};previous_rows=[];last=None;repeated=0;at_end=False;counter_recheck=False
-    claims_sent=0
+def _observe_scan_page(r, body, label, index, prior, *, focused=False):
+    """Use the same identity, page, glyph and terminal proof gates for both scans."""
+    s = r.scheduler
+    frame = _guarded_page(r)
+    if not layout(r, frame):
+        raise TrainingPending('修行录定向检查期间页面发生变化' if focused else '修行录翻页期间页面未确认')
+    evidence = str(s.save_raw_evidence(frame, r.account, f'training_{label}_{index}', 'observed'))
+    data, current = observe_page(r, body, frame)
+    if not current:
+        raise TrainingPending('修行录定向检查未识别到完整任务行' if focused else '修行录当前页未识别到完整任务，不能视为空列表')
+    masks = [row_visual_mask(frame, body, row) for row in current]
+    recover_visual_rows(current, masks, prior, evidence)
+    verify_terminal_rows(r, current, frame, evidence)
+    return frame, evidence, data, current, masks
+
+
+def _close_record(r, close, *, focused=False):
+    r.click('training_record_close.bmp', close, 14, 14, 'training_close_record',
+            ['training_record_task_tab.bmp'], threshold=.95)
+    if not r.scheduler.wait_until_main(8):
+        raise TrainingPending('修行录定向检查后尚未核实木叶主界面' if focused else '修行录退出后尚未核实木叶主界面')
+
+
+def _scan_pages(r, body, label, prior, visit, *, collect_rewards, task=None, hint=None):
+    """Keep one page history per visit. Only full scans certify the list end."""
+    focused = hint is not None
+    scope = dict(scope='task', task=task) if focused else {}
+    seek_again = focused and hint != 0
+    pages, rows, previous = [], {}, []
+    claims_sent = repeated = 0
+    last, counter_recheck = None, False
+    phase = '检查可领奖目标' if collect_rewards else '复核目标列表'
     for index in range(72):
         yield
-        s.check_input_pause()
-        frame=s.content_guard(r.account,['training_record_task_tab.bmp'],anchor_threshold=.95)
-        if not layout(r,frame):raise TrainingPending('修行录翻页期间页面未确认')
-        evidence=str(s.save_raw_evidence(frame,r.account,f'training_{label}_{index}','observed'))
-        data,current=observe_page(r,body,frame)
-        if not current:raise TrainingPending('修行录当前页未识别到完整任务，不能视为空列表')
-        masks=[row_visual_mask(frame,body,row) for row in current]
-        recover_visual_rows(current,masks,prior,evidence)
-        verify_terminal_rows(r,current,frame,evidence)
-        signature=tuple((int(row.get('y',0)),hashlib.sha256(mask.tobytes()).hexdigest() if mask is not None else row['text'])
-                        for row,mask in zip(current,masks))
-        repeated=repeated+1 if signature==last else 0
-        last=signature
-        previous_rows=merge_scan_page(rows,previous_rows,current,masks,evidence)
-        pages.append(dict(index=index,evidence=evidence,ocr=data,rows=current))
-        phase_label='检查可领奖目标' if collect_rewards else '复核目标列表'
-        r.event('training_scan_progress',task='training_record',observation=index+1,goals=len(rows),
-                detail=f'{phase_label}：第{index+1}次页面观察，已识别{len(rows)}项目标')
-        if (not counter_recheck and any(row.get('counter_candidate') and not row.get('progress_known')
-                                       and not row.get('completed') for row in current)):
-            counter_recheck=True
-            continue  # A repaired counter needs another live frame before input or scrolling.
-        if collect_rewards:
-            for row in current:
-                if claim_visible(r,row,frame,visit):
-                    claims_sent+=1
-                    repeated=0;last=None;counter_recheck=False
-                    break
-            else:row=None
-            if row is not None:
-                continue  # Re-read the changed page before touching another row.
-        if repeated>=2:
-            at_end=True;break
-        counter_recheck=False
-        scroll(r,body,-120,steps=8)
-    if not at_end:raise TrainingPending('修行录72次观察内未确认列表末尾或领取结果，保留未扫描目标')
-    frame=s.capture()
-    if not layout(r,frame):raise TrainingPending('修行录退出前页面未确认')
+        if not focused:
+            r.scheduler.check_input_pause()
+        frame, evidence, data, current, masks = _observe_scan_page(r, body, label, index, prior, focused=focused)
+        previous = merge_scan_page(rows, previous, current, masks, evidence)
+        pages.append(dict(index=index, **scope, evidence=evidence, ocr=data, rows=current))
+        if focused:
+            selected = [row for row in current if row.get('task') == task and not row.get('identity_ambiguous')]
+            if any(row.get('counter_candidate') and not row.get('progress_known') for row in selected):
+                continue
+            signature = tuple((row.get('text'), int(row.get('y', 0))) for row in current)
+        else:
+            selected = current
+            r.event('training_scan_progress', task='training_record', observation=index+1, goals=len(rows),
+                    detail=f'{phase}：第{index+1}次页面观察，已识别{len(rows)}项目标')
+            signature = tuple((int(row.get('y', 0)), mask.tobytes() if mask is not None else row['text'])
+                              for row, mask in zip(current, masks))
+        repeated = repeated+1 if signature == last else 0
+        last = signature
+        # The full scan revisits a damaged counter once before scrolling.
+        if not focused and not counter_recheck and any(row.get('counter_candidate') and
+                not row.get('progress_known') and not row.get('completed') for row in current):
+            counter_recheck = True
+            continue
+        counter_recheck = False
+        if collect_rewards and any(claim_visible(r, row, frame, visit) for row in selected):
+            claims_sent += 1
+            if focused:
+                TrainingPending.require(claims_sent <= MAX_REWARD_SWEEPS, '修行录连续解锁档位超过本次观察边界，保留原领奖凭据')
+                seek_again = True
+            last, repeated = None, 0
+            continue  # Re-read the changed page before touching another row.
+        if focused:
+            pending = _pending_claims(r.record('training_record'))
+            usable = all(row_terminal(row) or row.get('progress_known') and row['current'] < row['target']
+                         and not row.get('claimed') and not row.get('claimable') for row in selected)
+            if selected and usable and not pending and _confirm_rows(r, selected, frame, evidence, terminal=False):
+                return selected, pages, claims_sent
+            if pending and any(row.get('claimed') or row.get('claimable') for row in selected):
+                raise TrainingPending('本任务原领奖结果仍待核实，未继续操作或重建目标')
+            if not selected and seek_again:
+                yield from _seek_record_top(r, body)
+                seek_again = False
+                rows, previous, last, repeated = {}, [], None, 0
+                continue
+        if repeated >= 2:
+            if focused:
+                break
+            return list(rows.values()), pages, claims_sent
+        scroll(r, body, -120, steps=8)
+    raise TrainingPending('修行录本任务的新档位或最终灰态未确认，保留目标，不重复执行' if focused else
+                          '修行录72次观察内未确认列表末尾或领取结果，保留未扫描目标')
+
+
+def scan_steps(r,label,*,collect_rewards=False,_reward_pass=0,keep_open_after_claims=False):
+    visit=uuid.uuid4().hex
+    prior=_RowIndex(prior_goal_proofs(r))
+    body,close=open_record(r)
+    yield from _seek_record_top(r, body, focused=False)
+    rows, pages, claims_sent = yield from _scan_pages(r, body, label, prior, visit, collect_rewards=collect_rewards)
+    frame=r.scheduler.capture()
+    TrainingPending.require(layout(r,frame), '修行录退出前页面未确认')
     claims=r.record('training_record').get('claims',{}) if collect_rewards else {}
     keep_open=(keep_open_after_claims and collect_rewards and claims_sent>0
                and not any(claim.get('status')!='done' for claim in claims.values()))
@@ -800,9 +962,7 @@ def scan_steps(r,label,*,collect_rewards=False,_reward_pass=0,keep_open_after_cl
         r.event('training_scan_panel_reused',task='training_record',
                 detail='本次领奖均已核实，沿当前任务页复核新档位，省略关闭再打开')
     else:
-        r.click('training_record_close.bmp',close,14,14,'training_close_record',
-                ['training_record_task_tab.bmp'],threshold=.95)
-        if not s.wait_until_main(8):raise TrainingPending('修行录退出后尚未核实木叶主界面')
+        _close_record(r, close)
     retry=False
     for rec in claims.values():
         attempts=rec.get('attempts',[])
@@ -816,7 +976,7 @@ def scan_steps(r,label,*,collect_rewards=False,_reward_pass=0,keep_open_after_cl
         following['pages']=pages+following['pages']
         following['claims_sent']=claims_sent+following.get('claims_sent',0)
         return following
-    return dict(rows=reconcile_claimed_rows(r,list(rows.values())),pages=pages,scan_complete=True,
+    return dict(rows=reconcile_claimed_rows(r,rows),pages=pages,scan_complete=True,
                 scan_version=2,claims_sent=claims_sent,panel_open=keep_open,scope='full',at=hs.now_iso())
 
 
@@ -831,14 +991,19 @@ def scan(r,label,*,collect_rewards=False,_reward_pass=0,keep_open_after_claims=F
                                  keep_open_after_claims=keep_open_after_claims))
 
 
-def _legacy_scan_steps(*args,**kwargs):
-    result=scan(*args,**kwargs)
-    if False:yield
-    return result
-
-
 def refresh_goals(r,label):
-    return drain_steps(refresh_goal_steps(r,label,scanner=_legacy_scan_steps))
+    return drain_steps(refresh_goal_steps(r,label,scanner=scan))
+
+
+def _pending_claims(rec):
+    return [key for key,claim in rec.get('claims',{}).items() if claim.get('status')!='done']
+
+
+def _retain_claims(rec, remaining, pending, reason):
+    if pending:
+        known = {row.get('key') for row in remaining}
+        remaining.extend(dict(key=key, description=rec['claims'][key]['description'], task=None,
+                              completed=False, reason=reason) for key in pending if key not in known)
 
 
 def refresh_goal_steps(r,label,*,scanner=scan_steps):
@@ -849,17 +1014,23 @@ def refresh_goal_steps(r,label,*,scanner=scan_steps):
     Unknown receipts retain their original two-attempt budget in scan().
     """
     rec=r.record('training_record')
-    rec.update(rewards_complete=False,phase='collecting_rewards')
-    r.save()
+    checkpoint(r, rec, rewards_complete=False, phase='collecting_rewards')
+    def stop(reason):
+        collection['status']='pending'
+        checkpoint(r, rec, status='pending', phase='claim_pending', task_completed=False)
+        raise TrainingPending(reason)
+
+    def observe(name, **options):
+        result = scanner(r, name, **options)
+        return result if scanner is scan else (yield from result)
+
+    options = {'keep_open_after_claims':True} if scanner in (scan_steps,scan) else {}
     for sweep in range(1,MAX_REWARD_SWEEPS+1):
         collection=dict(label=label,sweep=sweep,status='collecting')
-        rec['reward_collection']=collection
-        r.save()
-        options=({'keep_open_after_claims':True} if scanner in (scan_steps,_legacy_scan_steps) else {})
-        collected=yield from scanner(r,f'{label}_claim_{sweep}',collect_rewards=True,**options)
-        if collected.get('scan_complete') is not True:
-            raise TrainingPending('修行录领奖列表尚未完整遍历，未生成日常计划')
-        pending=[key for key,claim in rec.get('claims',{}).items() if claim.get('status')!='done']
+        checkpoint(r, rec, reward_collection=collection)
+        collected=yield from observe(f'{label}_claim_{sweep}',collect_rewards=True,**options)
+        TrainingPending.require(collected.get('scan_complete') is True, '修行录领奖列表尚未完整遍历，未生成日常计划')
+        pending = _pending_claims(rec)
         unchanged=(collected.get('scan_version')==2 and collected.get('claims_sent')==0
                    and not pending and not any(row.get('claimable') for row in collected['rows']))
         collection.update(status='verified' if unchanged else 'rescanning',claim_scan_at=collected['at'],
@@ -867,42 +1038,31 @@ def refresh_goal_steps(r,label,*,scanner=scan_steps):
         if unchanged:
             fresh=collected
         else:
-            rec['phase']='scanning_after_rewards';r.save()
-            fresh=yield from scanner(r,f'{label}_fresh_{sweep}')
-        if fresh.get('scan_complete') is not True:
-            raise TrainingPending('修行录领奖后的独立复扫未完成，未生成日常计划')
-        pending=[key for key,claim in rec.get('claims',{}).items() if claim.get('status')!='done']
+            checkpoint(r, rec, phase='scanning_after_rewards')
+            fresh=yield from observe(f'{label}_fresh_{sweep}')
+        TrainingPending.require(fresh.get('scan_complete') is True, '修行录领奖后的独立复扫未完成，未生成日常计划')
+        if not unchanged:
+            pending = _pending_claims(rec)
         claimable=[row for row in fresh['rows'] if row.get('claimable') and not row.get('completed')]
         collection.update(scan_at=fresh['at'],claimable=len(claimable),pending_claims=pending)
         rec.update(latest=fresh,remaining=[row for row in fresh['rows'] if not goal_complete(row)])
         if pending:
-            collection['status']='pending'
-            for key in pending:
-                if not any(row.get('key')==key for row in rec['remaining']):
-                    rec['remaining'].append(dict(key=key,description=rec['claims'][key]['description'],
-                        task=None,completed=False,reason='原领奖结果仍未核实，暂停重新排日常'))
-            rec.update(status='pending',phase='claim_pending',task_completed=False)
-            r.save()
-            raise TrainingPending('修行录原领奖结果仍未核实，保留凭据并暂停重新排日常')
+            _retain_claims(rec, rec['remaining'], pending, '原领奖结果仍未核实，暂停重新排日常')
+            stop('修行录原领奖结果仍未核实，保留凭据并暂停重新排日常')
         if claimable:
             if any(not row.get('progress_known') or row.get('current')!=row.get('target') for row in claimable):
-                collection['status']='pending'
-                rec.update(status='pending',phase='claim_pending',task_completed=False)
-                r.save()
-                raise TrainingPending('修行录仍有可领取目标，但领奖前计数未核实，暂停重新排日常')
+                stop('修行录仍有可领取目标，但领奖前计数未核实，暂停重新排日常')
             collection['status']='more_rewards';r.save()
             # Newly unlocked tiers are collected before any new task starts.
             continue
         collection['status']='verified'
         fresh['rewards_complete']=True
-        rec['rewards_complete']=True;r.save()
+        checkpoint(r, rec, rewards_complete=True)
         r.event('training_rewards_cleared',sweeps=sweep,summary=goal_summary(fresh['rows']),
                 detail=('完整扫描未发生领奖且无未决凭据，直接复用目标，省略重复全扫' if unchanged else
                         '全页领奖后已独立复扫，当前无可领取奖励及未决领奖凭据'))
         return fresh
-    rec.update(status='pending',phase='claim_pending',task_completed=False)
-    collection['status']='pending';r.save()
-    raise TrainingPending('修行录连续出现可领取目标，尚未确认领完，未生成日常计划')
+    stop('修行录连续出现可领取目标，尚未确认领完，未生成日常计划')
 
 
 def task_scan_hint(snapshot, task):
@@ -914,9 +1074,11 @@ def task_scan_hint(snapshot, task):
     return min(matches, default=0)
 
 
-def _seek_record_top(r, body):
+def _seek_record_top(r, body, *, focused=True):
+    # Ignore animated reward icons. Focused scans require a proven list origin.
     previous = None
-    strip = (body[0]+25, body[1], body[0]+350, body[3])
+    right = body[0]+350 if focused else min(body[2], body[0]+350)
+    strip = (body[0]+25, body[1], right, body[3])
     for _ in range(10):
         current = hs.image_hash(r.scheduler.capture().crop(strip))
         if current == previous:
@@ -924,7 +1086,8 @@ def _seek_record_top(r, body):
         previous = current
         scroll(r, body, 120, steps=8)
         yield
-    raise TrainingPending('修行录定向检查未确认列表顶部，未猜测目标行')
+    if focused:
+        raise TrainingPending('修行录定向检查未确认列表顶部，未猜测目标行')
 
 
 def scan_task_steps(r, task, label, snapshot):
@@ -933,95 +1096,21 @@ def scan_task_steps(r, task, label, snapshot):
     The previous full snapshot remains evidence for other series. A final full
     scan, owned by the coordinator, is mandatory before all-goals completion.
     """
-    s = r.scheduler
     body, close = open_record(r)
     yield from _seek_record_top(r, body)
     hint = task_scan_hint(snapshot, task)
     for _ in range(min(hint, 70)):
         scroll(r, body, -120, steps=8)
         yield
-    prior = prior_goal_proofs(r)
-    visit = uuid.uuid4().hex
-    pages, rows, previous_rows = [], {}, []
-    searched_from_top = hint == 0
-    last = None
-    repeated = 0
-    claims_sent = 0
-    claim_changed_page = False
-    result = None
-    for index in range(72):
-        yield
-        frame = s.content_guard(r.account, ['training_record_task_tab.bmp'], anchor_threshold=.95)
-        if not layout(r, frame):
-            raise TrainingPending('修行录定向检查期间页面发生变化')
-        evidence = str(s.save_raw_evidence(frame, r.account, f'training_{label}_focused_{index}', 'observed'))
-        data, current = observe_page(r, body, frame)
-        if not current:
-            raise TrainingPending('修行录定向检查未识别到完整任务行')
-        masks = [row_visual_mask(frame, body, row) for row in current]
-        recover_visual_rows(current, masks, prior, evidence)
-        verify_terminal_rows(r, current, frame, evidence)
-        previous_rows = merge_scan_page(rows, previous_rows, current, masks, evidence)
-        selected = [row for row in current if row.get('task') == task and not row.get('identity_ambiguous')]
-        pages.append(dict(index=index, scope='task', task=task, evidence=evidence, ocr=data, rows=current))
-        if any(row.get('counter_candidate') and not row.get('progress_known') for row in selected):
-            continue
-        sent = False
-        for row in selected:
-            if claim_visible(r, row, frame, visit):
-                claims_sent += 1
-                if claims_sent > MAX_REWARD_SWEEPS:
-                    raise TrainingPending('修行录连续解锁档位超过本次观察边界，保留原领奖凭据')
-                sent = claim_changed_page = True
-                break
-        if sent:
-            last = None
-            repeated = 0
-            continue
-        pending = [key for key, claim in r.record('training_record').get('claims', {}).items()
-                   if claim.get('status') != 'done']
-        usable = [row for row in selected if row_terminal(row)
-                  or row.get('progress_known') and row['current'] < row['target']
-                  and not row.get('claimed') and not row.get('claimable')]
-        if selected and len(usable) == len(selected) and not pending:
-            # A claim replaces a tier asynchronously. One unchanged fresh frame
-            # proves the newly observed row, never a speculative higher target.
-            s.wait_interruptible(.2)
-            fresh = s.content_guard(r.account, ['training_record_task_tab.bmp'], anchor_threshold=.95)
-            if not layout(r, fresh):
-                raise TrainingPending('修行录目标行复核时页面变化')
-            if all(frame.crop(row['proof_box']).tobytes() == fresh.crop(row['proof_box']).tobytes()
-                   and not s.template('training_record_claim.bmp', row['status_roi'], fresh, threshold=.98)[0]
-                   for row in usable):
-                second = str(s.save_raw_evidence(fresh, r.account, 'training_focused_target_stable', 'verified'))
-                for row in usable:
-                    row['boundary_samples'] = [evidence, second]
-                result = usable
-                break
-        if selected and any(row.get('claimed') or row.get('claimable') for row in selected):
-            # Never keep clicking the same unresolved reward on the same page.
-            if pending:
-                raise TrainingPending('本任务原领奖结果仍待核实，未继续操作或重建目标')
-        if (not selected and (claim_changed_page or not searched_from_top)):
-            yield from _seek_record_top(r, body)
-            searched_from_top = True
-            claim_changed_page = False
-            rows, previous_rows, last, repeated = {}, [], None, 0
-            continue
-        signature = tuple((row.get('text'), int(row.get('y', 0))) for row in current)
-        repeated = repeated+1 if signature == last else 0
-        last = signature
-        if repeated >= 2:
-            break
-        scroll(r, body, -120, steps=8)
-    if result is None:
-        raise TrainingPending('修行录本任务的新档位或最终灰态未确认，保留目标，不重复执行')
-    r.click('training_record_close.bmp', close, 14, 14, 'training_close_record',
-            ['training_record_task_tab.bmp'], threshold=.95)
-    if not s.wait_until_main(8):
-        raise TrainingPending('修行录定向检查后尚未核实木叶主界面')
-    combined = deepcopy(snapshot)
-    combined['rows'] = [row for row in combined.get('rows', ()) if row.get('task') != task]+result
+    result, pages, claims_sent = yield from _scan_pages(
+        r, body, label + '_focused', _RowIndex(prior_goal_proofs(r)), uuid.uuid4().hex,
+        collect_rewards=True, task=task, hint=hint)
+    _close_record(r, close, focused=True)
+    # Historical pages are immutable and retained by reference below. Deep-copy
+    # only mutable plan data so changing a new goal never edits the prior scan.
+    retained = [row for row in snapshot.get('rows', ()) if row.get('task') != task]
+    combined = deepcopy(dict(snapshot, pages=None, rows=retained))
+    combined['rows'].extend(result)
     combined.update(at=hs.now_iso(), scope='task', focused_task=task, rewards_complete=True,
                     full_scan_at=snapshot.get('full_scan_at', snapshot.get('at')),
                     scan_complete=True, scan_version=2)
@@ -1029,9 +1118,8 @@ def scan_task_steps(r, task, label, snapshot):
     combined.setdefault('task_scans', {})[task] = dict(at=combined['at'], claims_sent=claims_sent,
                                                       pages=len(pages), evidence=pages[-1]['evidence'])
     parent = r.record('training_record')
-    parent.update(latest=combined, rewards_complete=True,
-                  remaining=[row for row in combined['rows'] if not goal_complete(row)])
-    r.save()
+    checkpoint(r, parent, latest=combined, rewards_complete=True,
+               remaining=[row for row in combined['rows'] if not goal_complete(row)])
     r.event('training_series_boundary_verified', task=task, claims_sent=claims_sent,
             detail='仅复核当前任务的新档位或最终灰态，其他任务沿用原完整扫描')
     return combined
@@ -1040,27 +1128,29 @@ def scan_task_steps(r, task, label, snapshot):
 def daily_plan(r,snapshot,order,day,attempted,errors):
     """Describe only this account's post-claim deficits; never sum overlapping goals."""
     from hyol_daily_tasks import calendar_task_plan
+    from hyol_training_policy import quantity_plan, local_day, selected_arena_policy
     if (snapshot.get('scan_complete') is not True or snapshot.get('rewards_complete') is not True
             or any(row.get('claimable') and not row.get('completed') for row in snapshot.get('rows',[]))):
         raise TrainingPending('修行录尚未确认全页领完并独立复扫，未生成本号日常计划')
     rows=snapshot['rows']
-    calendar=calendar_task_plan(planned_tasks(rows,order),day)
+    by_task = _goals_by_task(rows)
+    calendar = calendar_task_plan(_ordered_tasks(by_task, order), day)
     tasks=[]
+    policy = selected_arena_policy(r) if calendar['requested_tasks'] else None
     for task in calendar['requested_tasks']:
         goals=[dict(key=row['key'],description=row['description'],current=row['current'],
                     target=row['target'],remaining=row['target']-row['current'],evidence=row.get('evidence',''))
-               for row in rows if row.get('task')==task and not row.get('completed')
-               and not row.get('claimable') and row.get('progress_known') and row['current']<row['target']]
+               for row in by_task[task]]
         record=getattr(r,'records',{}).get(task,{})
         extend=task=='arena' and task in attempted and additional_arena_goal(snapshot,record) is not None
         status=('not_open' if task in calendar['calendar_skipped'] else 'pending' if task in errors
                 else 'checked' if task in attempted and not extend else 'ready')
-        from hyol_training_policy import quantity_plan, local_day, selected_arena_policy
         item=dict(task=task,status=status,goals=goals,**quantity_plan(
-            task,goals,day or local_day(),selected_arena_policy(r)))
-        wins=[goal['remaining'] for goal in goals if '获胜' in goal['description']]
-        if task=='arena' and wins:item['required_wins']=max(wins)
+            task,goals,day or local_day(),policy))
         if task=='arena':
+            wins = [goal['remaining'] for goal in goals if '获胜' in goal['description']]
+            if wins:
+                item['required_wins'] = max(wins)
             item['max_battles_per_run']=(None if getattr(r.scheduler,'arena_calendar_policy_enabled',False)
                                          else hs.ARENA_MAX_BATTLES_PER_RUN)
             remaining=getattr(r.scheduler,'arena_attempts_remaining',None)
@@ -1116,8 +1206,7 @@ def execute_supported(r,task):
             original_arena=r.arena_wins,r.arena_target_mode
             r.arena_wins,r.arena_target_mode=request['wins'],request['mode']
     r.selected_tasks=(task,);r.current=task
-    rec.update(status='running')
-    r.save()
+    checkpoint(r, rec, status='running')
     observation=r.scheduler.begin_task_observation(r.account,task)
     try:
         finished=rec.get('task_completed') is True
@@ -1131,7 +1220,7 @@ def execute_supported(r,task):
         if finished and task=='survival':
             r.scheduler.reconcile_survival_result_confirmations(r.account)
         if not finished:getattr(r,task)()
-        rec['task_completed']=True;r.save()
+        checkpoint(r, rec, task_completed=True)
         r.return_to_main()
         evidence=str(r.scheduler.save_raw_evidence(r.scheduler.capture(),r.account,'training_'+task+'_complete','verified'))
         rec.update(status='done',home_returned=True,evidence=evidence,finished_at=hs.now_iso(),last_error='')
@@ -1155,7 +1244,7 @@ def unresolved_supported_tasks(r):
     owner=accounts.get(r.account.name,{}) if isinstance(accounts,dict) else {}
     actions=owner.get('actions',{})
     result=[]
-    from hyol_manual_continuation import quarantined_external_action
+    pending = set(pending_action_tasks(actions, r.account.name, ACTION_ROUTES))
     for task in TASK_ORDER:
         record=records.get(task,{})
         active=record.get('active')
@@ -1164,12 +1253,7 @@ def unresolved_supported_tasks(r):
                                          and not record.get('task_completed'))
         pending_phase=(record.get('status')=='pending'
                        and record.get('phase','ready') not in ('ready','new','done','verified'))
-        prefixes=(task+'_','daily_'+task+'_')
-        pending_action=isinstance(actions,dict) and any(
-            name.startswith(prefixes) and isinstance(row,dict) and row.get('status')=='pending'
-            and not quarantined_external_action(row,r.account.name)
-            for name,row in actions.items())
-        if pending_active or pending_phase or pending_action:
+        if pending_active or pending_phase or task in pending:
             result.append(task)
     return tuple(result)
 
@@ -1187,13 +1271,11 @@ def run_legacy(r):
     original=set(rec.get('planned_tasks',()))
     pending=unresolved_supported_tasks(r)
     attempted=set()
-    if len(pending)>1:
-        raise TrainingPending('多个原子任务仍有未决动作，未打开修行录或推断当前场景')
+    TrainingPending.require(len(pending) <= 1, '多个原子任务仍有未决动作，未打开修行录或推断当前场景')
     for task in pending:
         if task not in original:
             raise TrainingPending(f'原{task}仍有未决任务，未打开修行录或执行其他目标')
-        rec.update(status='pending',phase='resuming_supported',current_task=task)
-        r.save()
+        checkpoint(r, rec, status='pending', phase='resuming_supported', current_task=task)
         try:
             execute_supported(r,task)
             attempted.add(task)
@@ -1202,9 +1284,8 @@ def run_legacy(r):
             rec.setdefault('errors',{})[task]=str(exc)
             r.save()
             raise TrainingPending(f'先恢复修行录原{task}：{exc}') from exc
-    rec.update(status='running',phase='collecting_rewards',task_completed=False,all_goals_complete=False,
-               rewards_complete=False,daily_plan=dict(rewards_complete=False,tasks=[]))
-    r.save()
+    checkpoint(r, rec, status='running', phase='collecting_rewards', task_completed=False, all_goals_complete=False,
+               rewards_complete=False, daily_plan=dict(rewards_complete=False,tasks=[]))
     before=refresh_goals(r,'before')
     order=load_order(hs.ROOT)['order']['solo']
     day=getattr(getattr(getattr(r,'scheduler',None),'state',None),'day',None)
@@ -1217,17 +1298,16 @@ def run_legacy(r):
     for _ in range(len(TASK_ORDER)+hs.ARENA_MAX_ATTEMPTS):
         plan,calendar=daily_plan(r,snapshot,order,day,attempted,errors)
         next_tasks=[item['task'] for item in plan['tasks'] if item['status']=='ready']
-        rec.update(daily_plan=plan,latest=snapshot,next_tasks=next_tasks,
+        checkpoint(r,rec,daily_plan=plan,latest=snapshot,next_tasks=next_tasks,
                    not_open_tasks=list(calendar['calendar_skipped']),
                    planned_tasks=list(dict.fromkeys((*rec['planned_tasks'],*calendar['effective_tasks']))),
                    phase='executing' if next_tasks else 'rechecked',errors=errors)
-        r.save()
         r.event('training_plan_detected',tasks=next_tasks,summary=goal_summary(snapshot['rows']),plan=plan,
                 detail='已领完奖励；按该账号最新目标缺口安排日常，每完成一项重新领取并计算')
         if not next_tasks:break
         task=next_tasks[0]
         attempted.add(task)
-        rec.update(current_task=task);r.save()
+        checkpoint(r, rec, current_task=task)
         r.event('training_supported_task_started',task=task)
         try:
             execute_supported(r,task)
@@ -1237,11 +1317,11 @@ def run_legacy(r):
             errors[task]=str(exc)
             if (unresolved_supported_tasks(r)
                     or not r.scheduler.main_ready(r.scheduler.capture())):
-                rec.update(status='pending',errors=errors);r.save()
+                checkpoint(r, rec, status='pending', errors=errors)
                 raise TrainingPending(f'修行录支持任务{task}待核实：{exc}') from exc
-        rec.update(phase='collecting_rewards',errors=errors,current_task='');r.save()
+        checkpoint(r, rec, phase='collecting_rewards', errors=errors, current_task='')
         snapshot=refresh_goals(r,'after_'+task)
-        rec.update(after=snapshot,after_summary=goal_summary(snapshot['rows']));r.save()
+        checkpoint(r, rec, after=snapshot, after_summary=goal_summary(snapshot['rows']))
     else:
         errors['planning']='本轮连续解锁目标达到观察上限，保留当前新档位，下次按原凭据继续'
     after=snapshot
@@ -1252,17 +1332,12 @@ def run_legacy(r):
                 and not row.get('claimable') and row.get('task') not in errors):
             row['reason']='本轮对应任务已执行，修行录目标仍未达成'
     remaining=[row for row in after['rows'] if not goal_complete(row)]
-    for key,claim in rec.get('claims',{}).items():
-        if claim.get('status')!='done' and not any(row['key']==key for row in remaining):
-            remaining.append(dict(key=key,description=claim['description'],task=None,completed=False,
-                                  reason='原领奖结果仍未核实；最多两次且重试前重新进入'))
-    rec.update(after=after,after_summary=goal_summary(after['rows']),remaining=remaining,errors=errors,
+    _retain_claims(rec, remaining, _pending_claims(rec), '原领奖结果仍未核实；最多两次且重试前重新进入')
+    checkpoint(r,rec,after=after,after_summary=goal_summary(after['rows']),remaining=remaining,errors=errors,
                phase='pending' if remaining or errors else 'verified',
                supported_tasks_complete=not errors,all_goals_complete=not remaining and not errors)
-    r.save()
     r.event('training_goals_rechecked',completed=sum(row.get('completed') is True for row in after['rows']),remaining=len(remaining),
             detail='；'.join(row['description'] for row in remaining[:6]))
     if remaining or errors:
-        rec.update(status='pending',task_completed=False)
-        r.save()
+        checkpoint(r, rec, status='pending', task_completed=False)
         raise TrainingPending(f'修行录已复查：{len(remaining)}项目标待完成或领奖；支持任务已优先处理，详见逐号记录')

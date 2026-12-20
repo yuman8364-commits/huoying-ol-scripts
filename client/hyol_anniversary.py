@@ -14,6 +14,7 @@ import uuid
 import numpy as np
 from PIL import Image
 import hyol_scheduler as hs
+from hyol_vision import neutral_mask
 
 CAMPAIGN = 'xinhuo-2026-11'
 LAST_DAY = 10
@@ -38,7 +39,7 @@ def name(key):
 
 
 def matches(s, key, roi, frame):
-    return s.template(name(key),roi,frame,threshold=.98)[0]
+    return hs.visible(s, name(key),roi,frame,threshold=.98)
 
 
 def page_visible(s, frame):
@@ -52,8 +53,9 @@ def shell_visible(s, frame):
 
 
 def color_fraction(frame, roi, color):
-    pixels=np.asarray(frame.crop(roi).convert('RGB'),dtype=np.int16)
-    red,green,blue=(pixels[:,:,i] for i in range(3))
+    region = frame.crop(roi)
+    rgb = region if region.mode == 'RGB' else region.convert('RGB')
+    red, green, blue = np.asarray(rgb, dtype=np.int16).transpose(2, 0, 1)
     if color=='gold':
         mask=(red>190)&(green>110)&(blue<130)&(red>blue+70)
     else:
@@ -62,16 +64,21 @@ def color_fraction(frame, roi, color):
 
 
 def claim_state(s, frame):
-    if not page_visible(s,frame):return None
+    return _claim_on_page(s, frame) if page_visible(s, frame) else None
+
+
+def _claim_on_page(s, frame):
     if matches(s,'claimed',CLAIM_ROI,frame):return 'claimed'
     # NCC alone also matches a greyscale version of a gold/blue button.
     # Independent colour evidence is mandatory for every enabled control.
-    if (matches(s,'claim',CLAIM_ROI,frame)
-            and color_fraction(frame,(820,574,968,607),'gold')>.30):
-        return 'available'
-    if (matches(s,'locked',CLAIM_ROI,frame)
-            and color_fraction(frame,(820,574,968,607),'gold')<.02):
-        return 'locked'
+    gold = None
+    if matches(s,'claim',CLAIM_ROI,frame):
+        gold = color_fraction(frame,(820,574,968,607),'gold')
+        if gold > .30:
+            return 'available'
+    if matches(s,'locked',CLAIM_ROI,frame):
+        if (gold if gold is not None else color_fraction(frame,(820,574,968,607),'gold')) < .02:
+            return 'locked'
     return None
 
 
@@ -81,25 +88,31 @@ def day_label(day):
         return np.asarray(image.convert('L'))>210
 
 
+@lru_cache(maxsize=1)
+def _ring_positions(centers):
+    # Only the fixed sample coordinates are shared across frames.
+    y, x = np.ogrid[-36:37, -36:37]
+    radius = x*x + y*y
+    ys, xs = np.nonzero((radius >= 31.5**2) & (radius <= 34**2))
+    return ys, xs + np.asarray(centers)[:, None] - centers[0]
+
+
 def selected_day(frame):
     """Read the independently selected ring and its actual day label."""
-    ys,xs=np.mgrid[-36:37,-36:37]
-    annulus=(xs*xs+ys*ys>=31.5**2)&(xs*xs+ys*ys<=34**2)
-    selected=[]
-    for center in CENTERS:
-        pixels=np.asarray(frame.crop((center-36,685,center+37,758)).convert('RGB'))
-        if float((pixels.max(axis=2)[annulus]>210).mean())>.28:
-            selected.append(center)
-    if len(selected)!=1:return None
-    center=selected[0]
-    pixels=np.asarray(frame.crop((center-22,709,center+22,729)).convert('RGB'),dtype=np.int16)
-    observed=(pixels.min(axis=2)>210)&(pixels.max(axis=2)-pixels.min(axis=2)<30)
-    scores=[]
+    strip = frame.crop((CENTERS[0]-36, 685, CENTERS[-1]+37, 758))
+    rgb = np.asarray(strip if strip.mode == 'RGB' else strip.convert('RGB'))
+    red, green, blue = rgb[_ring_positions(CENTERS)].transpose(2,0,1)
+    selected = np.flatnonzero(((red>210) | (green>210) | (blue>210)).mean(axis=1) > .28)
+    if len(selected) != 1:
+        return None
+    center = CENTERS[selected[0]]
+    observed = neutral_mask(frame.crop((center-22,709,center+22,729)), 211, 29)
+    ink = np.count_nonzero(observed)
+    scores = []
     for day in range(1,LAST_DAY+1):
-        reference=day_label(day)
-        denominator=int(observed.sum()+reference.sum())
-        score=2*int((observed&reference).sum())/denominator if denominator else 0.
-        scores.append((score,day))
+        ref = day_label(day)
+        total = ink + np.count_nonzero(ref)
+        scores.append((2*np.count_nonzero(observed & ref)/total if total else 0., day))
     scores.sort(reverse=True)
     return scores[0][1] if scores[0][0]>=.98 and scores[0][0]-scores[1][0]>.01 else None
 
@@ -119,14 +132,11 @@ def _snapshot(s, account, expected=None, timeout=5):
                 s.wait_interruptible(.2)
                 continue
             raise
-        day=selected_day(frame) if page_visible(s,frame) else None
-        state=claim_state(s,frame)
-        value=(day,state)
-        if day is not None and state is not None and (expected is None or day==expected):
-            if value==previous:return frame,day,state
-            previous=value
-        else:
-            previous=None
+        day, state = (selected_day(frame), _claim_on_page(s, frame)) if page_visible(s, frame) else (None, None)
+        valid = day is not None and state is not None and (expected is None or day == expected)
+        if valid and previous == (day, state):
+            return frame, day, state
+        previous = (day, state) if valid else None
         if time.monotonic()>=deadline:
             evidence=s.save_raw_evidence(frame,account,'anniversary_preview_unknown','pending')
             raise hs.PendingError('周年庆签到的日期或领取状态未稳定确认；'+str(evidence))
@@ -146,21 +156,21 @@ def _step(s, account, day, direction):
     def ready(frame):
         return (page_visible(s,frame) and selected_day(frame)==day
                 and color_fraction(frame,roi,'blue')>.07)
-    if not s.click_template(account,name(key),roi,20,20,
-            'welfare_anniversary_preview_'+str(target),[name('title')],
-            threshold=.98,anchor_threshold=.98,frame_predicate=ready):
-        raise hs.PendingError('周年庆签到翻页前状态发生变化，未重复切换')
+    hs.require_click(s, account, name(key), roi, 20, 20, 'welfare_anniversary_preview_'+str(target),
+                     [name('title')], threshold=.98, anchor_threshold=.98, frame_predicate=ready,
+                     missing='周年庆签到翻页前状态发生变化，未重复切换')
     _move_clear(s)
     return _snapshot(s,account,target)
 
 
+def _shell_click(s, account, key, roi, offset, label, missing):
+    hs.require_click(s, account, name(key), roi, *offset, label, [name('shell')], threshold=.98,
+                     anchor_threshold=.98, frame_predicate=lambda f:shell_visible(s,f), missing=missing)
+
+
 def _close(s, account):
-    if not s.click_template(account,name('close'),CLOSE_ROI,11,11,
-            'welfare_anniversary_close',[name('shell')],threshold=.98,
-            anchor_threshold=.98,frame_predicate=lambda f:shell_visible(s,f)):
-        raise hs.PendingError('限时活动关闭按钮未确认')
-    if not s.wait_absent(name('shell'),SHELL_ROI,5,threshold=.98):
-        raise hs.PendingError('限时活动关闭结果未确认')
+    _shell_click(s, account, 'close', CLOSE_ROI, (11,11), 'welfare_anniversary_close', '限时活动关闭按钮未确认')
+    hs.require_observation(s.wait_absent(name('shell'),SHELL_ROI,5,threshold=.98), '限时活动关闭结果未确认')
 
 
 def _open_if_present(s, account):
@@ -173,37 +183,27 @@ def _open_if_present(s, account):
                 'welfare_limited_rewards_open',['anchor_top_menu.bmp'],
                 threshold=.98,anchor_threshold=.98):
             return False
-        if not s.wait_template(name('shell'),SHELL_ROI,6,threshold=.98):
-            raise hs.PendingError('限时活动入口已打开，页面尚未确认')
+        hs.require_observation(s.wait_template(name('shell'),SHELL_ROI,6,threshold=.98), '限时活动入口已打开，页面尚未确认')
         _move_clear(s)
         s.wait_interruptible(.3)
         frame=s.capture()
     # Two known list pages. Search text, never a row number or a paid panel.
     seen=set()
     for _ in range(3):
-        if not shell_visible(s,frame):
-            raise hs.PendingError('限时活动目录发生变化，保留页面')
+        hs.require_observation(shell_visible(s,frame), '限时活动目录发生变化，保留页面')
         for key in ('row','row_selected'):
             if matches(s,key,ROW_ROI,frame):
-                if not s.click_template(account,name(key),ROW_ROI,25,8,
-                        'welfare_anniversary_select',[name('shell')],threshold=.98,
-                        anchor_threshold=.98,frame_predicate=lambda f:shell_visible(s,f)):
-                    raise hs.PendingError('限时签到入口点击前发生变化')
-                if not s.wait_template(name('title'),TITLE_ROI,6,threshold=.98):
-                    raise hs.PendingError('签到活动标题未确认')
+                _shell_click(s, account, key, ROW_ROI, (25,8), 'welfare_anniversary_select', '限时签到入口点击前发生变化')
+                hs.require_observation(s.wait_template(name('title'),TITLE_ROI,6,threshold=.98), '签到活动标题未确认')
                 _move_clear(s)
-                if not page_visible(s,s.capture()):
-                    raise hs.PendingError('签到活动期次或关闭按钮未确认')
+                hs.require_observation(page_visible(s,s.capture()), '签到活动期次或关闭按钮未确认')
                 return True
         signature=hs.image_hash(frame.crop((500,350,660,737)))
         if signature in seen:break
         seen.add(signature)
         for key,roi in (('list_up',(515,753,565,800)),('list_down',(595,753,645,800))):
             if (matches(s,key,roi,frame) and color_fraction(frame,roi,'gold')>.04):
-                if not s.click_template(account,name(key),roi,12,12,
-                        'welfare_limited_'+key,[name('shell')],threshold=.98,
-                        anchor_threshold=.98,frame_predicate=lambda f:shell_visible(s,f)):
-                    raise hs.PendingError('限时活动目录翻页发生变化')
+                _shell_click(s, account, key, roi, (12,12), 'welfare_limited_'+key, '限时活动目录翻页发生变化')
                 _move_clear(s)
                 s.wait_interruptible(.3)
                 frame=s.capture()
@@ -218,26 +218,23 @@ def _activity_identity(s, account):
     from hyol_accounts import resolve_observations
     from hyol_checkpoints import read_checkpoint
     directory=getattr(s,'identity_directory',None) or getattr(s,'shared_state_directory',None)
-    if directory is None:raise hs.PendingError('限时签到缺少持久化凭据目录')
+    hs.pending_if(directory is None, '限时签到缺少持久化凭据目录')
     folder=Path(directory)/'activities'/'anniversary'/CAMPAIGN
     if not hasattr(s,'identity_directory'):
         return hs.slug(account.name),folder  # Non-portable legacy adapter.
     context=getattr(s,'run_context',None)
     binding=getattr(context,'binding',None)
-    observations={}
     if isinstance(binding,dict):
         centers=binding.get('centers',())
         slot=centers.index(account.tab_x)+1 if account.tab_x in centers else account.index
         owner=getattr(s.state,'aliases',{}).get(account.name,account.name)
-        if binding.get('mapping',{}).get(slot)!=owner:
-            raise hs.PendingError('限时签到账号与当前标签映射不一致')
+        hs.pending_if(binding.get('mapping',{}).get(slot)!=owner, '限时签到账号与当前标签映射不一致')
         observations=dict(binding.get('observations',{}))
     else:
         slot=account.index
         observations={index:(mask,)*3 for index,mask in
                       getattr(s,'_dynamic_identity_masks',{}).items()}
-    if slot not in observations:
-        raise hs.PendingError('限时签到缺少本轮连续核实的角色身份，保留原领取凭据')
+    hs.pending_if(slot not in observations, '限时签到缺少本轮连续核实的角色身份，保留原领取凭据')
     path=folder/'identities.json'
     original=read_checkpoint(path)
     refs={key:dict(row) for key,row in original.items()}
@@ -248,8 +245,7 @@ def _activity_identity(s, account):
     mapping,updated=resolve_observations(observations,refs,
         id_factory=lambda:'reward_'+uuid.uuid4().hex)
     for row in updated.values():row.pop('has_unresolved_work',None)
-    if read_checkpoint(path)!=original:
-        raise hs.PendingError('限时签到的身份凭据被更新，请先核对原记录')
+    hs.pending_if(read_checkpoint(path)!=original, '限时签到的身份凭据被更新，请先核对原记录')
     hs.atomic_json(path,updated)
     return mapping[slot],folder
 
@@ -266,8 +262,7 @@ def _journal(s, account):
     journal.setdefault('account',account.name)
     journal['last_observed_account']=account.name
     journal.setdefault('days',{})
-    if not isinstance(journal['days'],dict):
-        raise hs.PendingError('限时签到原领取凭据格式异常')
+    hs.require_observation(isinstance(journal['days'],dict), '限时签到原领取凭据格式异常')
     return path,journal
 
 
@@ -294,11 +289,10 @@ def collect_if_present(s, account):
     while day>1:
         frame,day,state=_step(s,account,day,-1)
     for expected in range(1,LAST_DAY+1):
-        if china_day()!=today:
-            raise hs.PendingError('签到检查期间日期已切换，原领取凭据保留到下次核对')
-        if day!=expected:raise hs.PendingError('签到实际日期与原预览顺序不一致')
+        hs.pending_if(china_day()!=today, '签到检查期间日期已切换，原领取凭据保留到下次核对')
+        hs.pending_if(day!=expected, '签到实际日期与原预览顺序不一致')
         prior=journal['days'].get(str(day),{})
-        if not isinstance(prior,dict):raise hs.PendingError('签到原领取凭据无法核验')
+        hs.require_observation(isinstance(prior,dict), '签到原领取凭据无法核验')
         action=f'anniversary_{CAMPAIGN}_day_{day}_claim'
         pending=(prior.get('status')=='pending' or s.state.action_status(account.name,action)=='pending')
         if state=='locked':
@@ -323,7 +317,7 @@ def collect_if_present(s, account):
             if not s.click_template(account,name('claim'),CLAIM_ROI,75,20,action,
                     [name('title')],irreversible=True,threshold=.98,anchor_threshold=.98,
                     frame_predicate=lambda fresh:page_visible(s,fresh)
-                        and selected_day(fresh)==day and claim_state(s,fresh)=='available'):
+                        and selected_day(fresh)==day and _claim_on_page(s,fresh)=='available'):
                 if s.state.action_status(account.name,action)=='new':
                     row['status']='not_sent'
                     hs.atomic_json(path,journal)
@@ -333,20 +327,17 @@ def collect_if_present(s, account):
             while True:
                 frame,observed_day,state=_snapshot(s,account,day)
                 if observed_day==day and state=='claimed':break
-                if time.monotonic()>=deadline:
-                    raise hs.PendingError('签到领取已发送，但已领取印章尚未确认；禁止重发')
+                hs.pending_if(time.monotonic()>=deadline, '签到领取已发送，但已领取印章尚未确认；禁止重发')
                 s.wait_interruptible(.3)
             result['claimed_now']+=1
             pending=True
         evidence=s.save_raw_evidence(frame,account,'anniversary_day_'+str(day)+'_claimed','verified')
         if pending:
             s.commit_action(account,action,'同一期同一日的已领取印章已连续确认')
-            journal['days'].setdefault(str(day),{}).update(status='claimed',completion_evidence=str(evidence),
-                                             confirmed_at=hs.now_iso())
         else:
             result['already_claimed'].append(day)
-            journal['days'].setdefault(str(day),{}).update(status='observed_claimed',
-                completion_evidence=str(evidence),confirmed_at=hs.now_iso())
+        journal['days'].setdefault(str(day),{}).update(status='claimed' if pending else 'observed_claimed',
+                                                       completion_evidence=str(evidence),confirmed_at=hs.now_iso())
         hs.atomic_json(path,journal)
         result['confirmed_days'].append(day)
         result['completion_evidence']=str(evidence)
@@ -368,20 +359,21 @@ def run(r):
     if result is None or result.get('status')=='not_ready':
         r.record('anniversary').update(availability=dict(status='not_open',observed=True),
                                       task_completed=False,last_error='')
-        r.save()
     else:
         r.record('anniversary').pop('availability',None)
-        r.save()
+    r.save()
     return result
 
 
 def request_satisfied(record):
-    if record.get('home_returned') is not True:return False
+    if (not isinstance(record, dict) or record.get('home_returned') is not True
+            or record.get('followup_check_due')):
+        return False
     if record.get('status')=='skipped':
         return (record.get('task_completed') is not True
-                and record.get('availability',{}).get('status')=='not_open'
+                and isinstance(record.get('availability'), dict) and record['availability'].get('status')=='not_open'
                 and record['availability'].get('observed') is True)
     return (record.get('status')=='done' and record.get('task_completed') is True
-            and record.get('anniversary',{}).get('available_claims_verified') is True
+            and isinstance(record.get('anniversary'), dict) and record['anniversary'].get('available_claims_verified') is True
             and bool(record['anniversary'].get('completion_evidence'))
             and bool(record['anniversary'].get('confirmed_days')))

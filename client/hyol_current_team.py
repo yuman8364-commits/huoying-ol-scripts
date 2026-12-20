@@ -182,8 +182,7 @@ class CurrentAccountRunner(DailyRunner):
         # The single-account driver already handles the game's explicit solo
         # confirmation and reconciles each result against its reward counter.
         super().group()
-        if not self.record('group_instance').get('reward_exhausted'):
-            raise hs.PendingError('本号组队副本剩余奖励次数尚未确认为零')
+        hs.require_observation(self.record('group_instance').get('reward_exhausted'), '本号组队副本剩余奖励次数尚未确认为零')
         self.record('group_instance').update(reward_exhausted=True, zero_verified=True)
 
     def wanted(self):

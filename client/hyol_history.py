@@ -9,7 +9,8 @@ from pathlib import Path
 import re
 import uuid
 
-from hyol_checkpoints import read_checkpoint, source_token, action_versions, action_family, combine_action_versions
+from hyol_checkpoints import (TASK_SUFFIXES, read_checkpoint, source_token, action_versions,
+                              _action_views, _has_prefix, action_family, combine_action_versions)
 
 
 def fingerprint(record):
@@ -27,7 +28,7 @@ def is_isolated(manifest, path, key, record):
     # A later aggregate can contain the same original intents and share one
     # source token. Verify every flattened original rather than depending on
     # whichever aggregate last supplied that token's fingerprint.
-    pending = [original for original in action_versions(record) if original.get('status') == 'pending']
+    pending = [original for original in _action_views(record) if original.get('status') == 'pending']
     if not pending:
         return False
     for original in pending:
@@ -115,10 +116,9 @@ def prove_idle_identity(scheduler, account):
     import hyol_scheduler as hs
     from hyol_accounts import game_session_token
     token = game_session_token(scheduler)
-    for sample in range(3):
-        scheduler.check_stop()
-        frame = scheduler.capture()
-        unsafe = any(scheduler.template(asset,roi,frame,threshold=.95)[0] for asset,roi in (
+    from hyol_team_controls import observation_frames
+    for frame in observation_frames(scheduler, check_stop=True):
+        unsafe = hs.any_visible(scheduler, frame, (
             ('arena_loading_anchor.bmp',hs.ARENA_LOADING_ROI),
             ('arena_result_confirm.bmp',(651,449,1151,829)),
             ('ranking_result_confirm.bmp',(860,640,1060,710)),
@@ -127,16 +127,13 @@ def prove_idle_identity(scheduler, account):
             ('survival_reward_result_confirm.bmp',(701,569,1151,819)),
             ('treasure_auto_path_running.bmp',(800,140,1100,200)),
             ('map_loading_word_current.bmp',(600,525,1360,635)),
-        ))
+        ), threshold=.95)
         if (scheduler.active != account or not scheduler.verify_identity(account,frame)[0]
                 or not scheduler.main_ready(frame) or unsafe
                 or scheduler._battle_auto_on_visible(frame)
                 or hs.Scheduler._combat_active_visible(scheduler, 'survival', frame)):
             raise hs.PendingError('历史隔离前身份、无战斗或无结算页面未连续确认；原记录保留')
-        if sample < 2:
-            scheduler.wait_interruptible(.35)
-    if game_session_token(scheduler) != token:
-        raise hs.PendingError('历史隔离期间游戏会话变化，原记录保留')
+    hs.pending_if(game_session_token(scheduler) != token, '历史隔离期间游戏会话变化，原记录保留')
     evidence = str(scheduler.save_raw_evidence(frame,account,'historical_inactive_proof','verified'))
     return dict(session_token=token, session_started_at=session_started_at(token),
                 account=scheduler.state.aliases.get(account.name,account.name),
@@ -146,6 +143,15 @@ def prove_idle_identity(scheduler, account):
 def inactive_retry_budgets(state, account, actions, candidates, manifest, started):
     """Identify budgets with an exact old source and no current family intent."""
     current = state.accounts[account.name]
+
+    def safe_source(path, key, row):
+        versions = _action_views(row) if isinstance(row, dict) else []
+        if not versions or not all(inactive(v, path, state.day, started) for v in versions):
+            return False
+        return (row.get('status') != 'pending' or is_isolated(manifest, path, key, row)
+                or all(any(fingerprint(v) == fingerprint(original) for original, _ in candidates.get(key, ()))
+                       for v in versions))
+
     eligible = {}
     for label, record in current.get('network_retries', {}).items():
         if (not isinstance(label, str) or not isinstance(record, dict)
@@ -180,22 +186,7 @@ def inactive_retry_budgets(state, account, actions, candidates, manifest, starte
                                          updated_at=source.get('updated_at')), path, state.day, started)):
                 continue
             rows = {key:row for key,row in source.get('actions', {}).items() if family.fullmatch(key)}
-            if not rows:
-                continue
-            safe = True
-            for key, row in rows.items():
-                if not isinstance(row, dict) or not all(
-                        inactive(v, path, state.day, started) for v in action_versions(row)):
-                    safe = False
-                    break
-                if row.get('status') == 'pending' and not (
-                        is_isolated(manifest, path, key, row)
-                        or all(any(fingerprint(v) == fingerprint(original)
-                                   for original, _ in candidates.get(key, ()))
-                               for v in action_versions(row))):
-                    safe = False
-                    break
-            if safe:
+            if rows and all(safe_source(path, key, row) for key, row in rows.items()):
                 sources.append((path, budget))
         if sources:
             eligible[label] = (record, sources)
@@ -220,58 +211,53 @@ def isolate_inactive_work(scheduler, account, *, records=None, task_path=None, p
     actions = current.setdefault('actions',{})
     candidates = {}
     retained = {}
+    remaining_pending = {}
     for key,row in actions.items():
         if not isinstance(row,dict) or row.get('status') != 'pending':
             continue
+        # A proof can yield to the scheduler. Freeze nested evidence before observing it.
         versions = action_versions(row)
         fallback = row.get('origin',{}).get('path',state.account_paths[account.name])
-        versions = [(v,Path(v.get('origin',{}).get('path',fallback))) for v in versions]
-        eligible = [(v,path) for v,path in versions if v.get('status') == 'pending'
+        sources = [(v,Path(v.get('origin',{}).get('path',fallback))) for v in versions]
+        eligible = [(v,path) for v,path in sources if v.get('status') == 'pending'
                     and inactive(v,path,state.day,started)]
         if eligible:
-            remaining = [v for v,path in versions if not (
+            remaining = [v for v,path in sources if not (
                 v.get('status') == 'pending' and inactive(v,path,state.day,started))]
             # An unidentifiable conflict child may be the same original intent.
             # Only a durable operation id proves a distinct current attempt.
-            if any(v.get('status') == 'pending' and not v.get('operation_id') for v in remaining):
-                continue
-            candidates[key] = eligible
-            retained[key] = remaining
-    remaining_pending = {key: versions for key,row in actions.items()
-        if isinstance(row,dict) and row.get('status') == 'pending'
-        for versions in ([retained[key]] if key in candidates else [action_versions(row)])
-        if any(v.get('status') == 'pending' for v in versions)}
+            if not any(v.get('status') == 'pending' and not v.get('operation_id') for v in remaining):
+                candidates[key] = eligible
+                versions = retained[key] = remaining
+        pending = [v for v in versions if v.get('status') == 'pending']
+        if pending:
+            remaining_pending[key] = any(not v.get('operation_id') or v.get('origin') for v in pending)
+    unverified = sorted(key for key, blocks in remaining_pending.items() if blocks)
     old_contexts = {key: row for key,row in actions.items()
         if started is not None and isinstance(row,dict) and row.get('status') != 'pending'
         and row.get('continuation_context') and not has_current_intent(row,state.day,started)
         and inactive(dict(row,source_day=row['continuation_context']),
                      state.account_paths[account.name],state.day,started)
-        and not any(pending_key.startswith(action_family(key)) and any(
-            v.get('status') == 'pending' and (not v.get('operation_id') or v.get('origin'))
-            for v in versions) for pending_key,versions in remaining_pending.items())}
+        and not (unverified and any(_has_prefix(unverified, prefix) for prefix in action_family(key)))}
     old_tasks = {}
     for key,row in (records or {}).items():
         if (key.startswith('_') or not isinstance(row,dict) or started is None
                 or row.get('status') not in ('pending','running') or has_current_intent(row,state.day,started)):
             continue
-        prefixes = {'mail':('mail_','inventory_'),'arena':('arena_','daily_arena_'),
-                    'ranking':('ranking_','daily_ranking_'),'survival':('survival_','daily_survival_'),
-                    'weekend':('puzzle_','daruma_','daily_weekend_')}.get(key,(key+'_','daily_'+key+'_'))
-        if any(action.startswith(prefixes) and (action not in candidates or any(
-                   version.get('status') == 'pending' for version in retained.get(action, ())))
-               and isinstance(value,dict) and value.get('status') == 'pending'
-               for action,value in actions.items()):
+        prefixes = {'mail': ('mail_', 'inventory_'), 'weekend': ('puzzle_', 'daruma_', 'daily_weekend_')}
+        prefixes = prefixes.get(key, (key+'_', 'daily_'+key+'_'))
+        if any(action.startswith(prefixes) for action in remaining_pending):
             continue
         source_day = row.get('continuation_day') or row.get('source_day')
         sources = []
         if isinstance(source_day,str) and re.fullmatch(r'\d{4}-\d{2}-\d{2}',source_day):
-            for suffix in ('_tasks.json','_multi_solo.json','_daily_client.json','_team_client.json'):
+            for suffix in TASK_SUFFIXES:
                 path = directory/source_day/(state.account_paths[account.name].stem+suffix)
                 source = read_checkpoint(path).get(key)
                 if isinstance(source,dict):
                     sources.append((path,source))
         if sources and all(inactive(version,path,state.day,started)
-                           for path,source in sources for version in action_versions(source)):
+                           for path,source in sources for version in _action_views(source)):
             old_tasks[key] = (row,sources)
     budget_candidates = {key: versions for key,versions in candidates.items() if not retained[key]}
     retry_budgets = inactive_retry_budgets(state, account, actions, budget_candidates, manifest, started)
@@ -282,63 +268,55 @@ def isolate_inactive_work(scheduler, account, *, records=None, task_path=None, p
             or proof.get('account') != state.aliases.get(account.name,account.name)):
         raise hs.PendingError('历史隔离凭据与当前账号或会话不一致')
     archives = []
-    for path in (state.account_paths[account.name],task_path):
-        if path is not None:
-            receipt = archive_bytes(path,directory)
-            if receipt: archives.append(receipt)
-    history = current.setdefault('historical_unresolved',{})
-    count = 0
-    for key,versions in candidates.items():
-        for version,path in versions:
-            source = read_checkpoint(path).get('actions',{}).get(key,version)
-            receipt = archive_bytes(path,directory)
-            if receipt: archives.append(receipt)
-            identifier = source_token(path,key,version)
-            entry = dict(outcome='historical_unknown',fingerprint=fingerprint(version),
-                         account=proof['account'],action=key,record=deepcopy(version),
-                         proof=proof,archives=deepcopy(archives),isolated_at=hs.now_iso())
-            manifest[identifier] = entry
+
+    def archive(path):
+        if path is not None and (receipt := archive_bytes(path, directory)):
+            archives.append(receipt)
+
+    def remember(path, key, source, row, **owner):
+        archive(path)
+        identifier = source_token(path, key, source)
+        outcome = 'historical_retry_budget' if 'target' in owner else 'historical_unknown'
+        entry = dict(outcome=outcome, fingerprint=fingerprint(source), account=proof['account'],
+                     **owner, record=deepcopy(row))
+        if 'target' in owner:
+            entry['original'] = deepcopy(source)
+        entry.update(proof=proof, archives=[r.copy() for r in archives], isolated_at=hs.now_iso())
+        manifest[identifier] = entry
+        return identifier, entry
+
+    archive(state.account_paths[account.name])
+    archive(task_path)
+    history = current.setdefault('historical_unresolved', {})
+    for key, versions in candidates.items():
+        for version, path in versions:
+            # Re-read the origin before archiving, even when the version was carried forward.
+            read_checkpoint(path).get('actions', {}).get(key, version)
+            identifier, entry = remember(path, key, version, version, action=key)
             history[identifier] = entry
         remaining = combine_action_versions(retained[key])
         if remaining is None:
             del actions[key]
         else:
             actions[key] = remaining
-        count += 1
-    for key,(row,sources) in old_tasks.items():
-        for path,source in sources:
-            receipt = archive_bytes(path,directory)
-            if receipt: archives.append(receipt)
-            identifier = source_token(path,'task:'+key,source)
-            entry = dict(outcome='historical_unknown',fingerprint=fingerprint(source),
-                         account=proof['account'],task=key,record=deepcopy(row),
-                         proof=proof,archives=deepcopy(archives),isolated_at=hs.now_iso())
-            manifest[identifier] = entry
-            records.setdefault('_historical_unresolved',{})[identifier] = entry
+    for key, (row, sources) in old_tasks.items():
+        for path, source in sources:
+            identifier, entry = remember(path, 'task:'+key, source, row, task=key)
+            records.setdefault('_historical_unresolved', {})[identifier] = entry
         del records[key]
-        count += 1
     # A carried completed step belongs to the old attempt, too. Reusing it
     # after isolating that attempt would give a fresh battle false credit.
     for key,row in old_contexts.items():
         identifier = source_token(state.account_paths[account.name],key,row)
         current.setdefault('historical_contexts',{})[identifier] = dict(
-            record=deepcopy(row),proof=proof,archives=deepcopy(archives))
+            record=deepcopy(row), proof=proof, archives=[r.copy() for r in archives])
         del actions[key]
-    count = max(count, int(bool(old_contexts)))
+    count = max(len(candidates) + len(old_tasks), int(bool(old_contexts))) + len(retry_budgets)
     for label, (record, sources) in retry_budgets.items():
         for path, original in sources:
-            receipt = archive_bytes(path, directory)
-            if receipt:
-                archives.append(receipt)
-            identifier = source_token(path, 'retry:' + label, original)
-            entry = dict(outcome='historical_retry_budget', fingerprint=fingerprint(original),
-                         account=proof['account'], target=label, record=deepcopy(record),
-                         original=deepcopy(original), proof=proof,
-                         archives=deepcopy(archives), isolated_at=hs.now_iso())
-            manifest[identifier] = entry
+            identifier, entry = remember(path, 'retry:'+label, original, record, target=label)
             current.setdefault('historical_network_retries', {})[identifier] = entry
         del current['network_retries'][label]
-        count += 1
     # Persist the manifest first. A crash leaves current pending work intact;
     # it never turns an unknown result into a successful resolution.
     hs.atomic_json(manifest_path,manifest)
@@ -382,14 +360,14 @@ def isolate_local_anonymous(scheduler):
         if previous is None:
             continue
         previous_token = ':'.join(previous.groups())
-        if (session_started_at(previous_token) is None or session_is_alive(previous_token)
-                or started is None or session_started_at(previous_token) >= started):
+        previous_start = session_started_at(previous_token)
+        if previous_start is None or session_is_alive(previous_token) or started is None or previous_start >= started:
             continue
         for key,row in record.get('actions',{}).items():
             if (isinstance(row,dict) and row.get('status') == 'pending'
                     and not is_isolated(manifest,path,key,row)
                     and all(inactive(version,path,scheduler.state.day,started)
-                            for version in action_versions(row))):
+                            for version in _action_views(row))):
                 candidates.append((path,key,row,previous_token))
     if not candidates:
         return 0

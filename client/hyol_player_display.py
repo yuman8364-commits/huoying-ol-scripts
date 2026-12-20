@@ -115,8 +115,7 @@ def ensure_hidden(s, account, *, timeout=4,require_leaf=True):
                     break
             else:
                 samples.clear()
-            if time.monotonic() >= deadline:
-                raise hs.PendingError('玩家显示关闭后未连续确认三帧，保留原点击且不重试')
+            hs.pending_if(time.monotonic() >= deadline, '玩家显示关闭后未连续确认三帧，保留原点击且不重试')
             s.wait_interruptible(.2)
         clicks = s.content_click_count - clicks_before
         row.update(status='done', phase='hidden_verified', hidden=True,

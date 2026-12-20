@@ -1,5 +1,5 @@
 """User-selected desktop preferences; loading never starts a game task."""
-from copy import deepcopy
+from functools import cache
 import json
 from pathlib import Path
 
@@ -11,8 +11,10 @@ ENUMS=dict(section={'daily','team','independent','anniversary'},dailyMode={'manu
 CURRENT_TEAM_TASKS = ('group_instance','wanted','strong_approach','sealed','rescue_jinchuriki',
                       'team_pvp','bond','arena_3v3')
 BOOLEANS={'friendShortcut','pipelineAuto','preformedDuos','newBondRound','finalManaged','escortPriorSettled','arenaSecondSkill'}
-BOUNDS=dict(accountCount=(1,6),leader=(1,6),arenaWins=(1,200),bondCount=(1,99),
+BOUNDS=dict(accountCount=(1,6),leader=(1,6),arenaWins=(1,10),bondCount=(1,99),
     bondKillTarget=(0,999),bondScoreTarget=(0,99999),escortRemaining=(0,2))
+# Preserve historical 11..200 saves for correction without allowing new writes.
+RESTORE_BOUNDS = dict(BOUNDS, arenaWins=(1,200))
 ONE_SHOT={'newBondRound','escortPriorSettled'}
 
 
@@ -23,46 +25,56 @@ def _integer(value,low,high,name):
 
 def _slots(value,limit,name,*,nullable=False):
     if not isinstance(value,list) or len(value)>limit:raise ValueError('账号标签列表无效：'+name)
-    result=[]
-    for slot in value:
-        result.append(None if nullable and slot in (None,'') else _integer(slot,1,6,name))
-    chosen=[v for v in result if v is not None]
+    result = [None if nullable and slot in (None,'') else _integer(slot,1,6,name) for slot in value]
+    chosen = [v for v in result if v is not None] if nullable else result
     if len(chosen)!=len(set(chosen)):raise ValueError('账号标签重复：'+name)
+    if name == 'preformedPairs' and len(result) != 2:
+        raise ValueError('二人队须保存两个不同标签')
     return result
 
 
-def validate(value,*,restoring=False):
-    from hyol_daily_tasks import SOLO_OPTIONS
+@cache
+def _catalogs():
+    from hyol_runtime import CURRENT_TASKS, INDEPENDENT_MODES, PIPELINE_TEAM_TASKS, SOLO_OPTIONS
     from hyol_team_six import TASKS
-    from hyol_team_pipeline import SUPPORTED_TEAM_TASKS
-    from hyol_runtime import INDEPENDENT_MODES
-    from hyol_task_order import defaults,validate as validate_order
-    catalogs=dict(tasks=set(SOLO_OPTIONS),teamTasks=set(TASKS),pipelineTasks=set(SUPPORTED_TEAM_TASKS),
-                  currentTeamTasks=set(CURRENT_TEAM_TASKS))
-    allowed=set(ENUMS)|BOOLEANS|set(BOUNDS)|set(catalogs)|{
-        'independent','members','pipelineLeaders','preformedTrio','preformedPairs','bondTeamGoals','taskOrder','currentTaskOrder','groceryItems'}
-    if not isinstance(value,dict) or set(value)-allowed:raise ValueError('保存设置包含不支持的字段')
-    result=deepcopy(value)
+    catalogs = dict(tasks=frozenset(SOLO_OPTIONS), teamTasks=frozenset(TASKS),
+                    pipelineTasks=frozenset(PIPELINE_TEAM_TASKS), currentTeamTasks=frozenset(CURRENT_TEAM_TASKS),
+                    currentTaskOrder=CURRENT_TASKS)
+    allowed = ENUMS.keys() | BOOLEANS | BOUNDS.keys() | catalogs.keys() | {
+        'independent','members','pipelineLeaders','preformedTrio','preformedPairs','bondTeamGoals','taskOrder','groceryItems'}
+    return catalogs, allowed, INDEPENDENT_MODES
+
+
+def validate(value,*,restoring=False):
+    catalogs, allowed, modes = _catalogs()
+    if not isinstance(value,dict) or not value.keys() <= allowed:raise ValueError('保存设置包含不支持的字段')
+    # Each list and nested record is rebuilt during validation.
+    if not value:
+        return {}
+    result = value.copy()
     if 'groceryItems' in result:
         from hyol_grocery import validate_items
         result['groceryItems']=list(validate_items(result['groceryItems']))
     for key,options in ENUMS.items():
         if key in result and (type(result[key]) is not str or result[key] not in options):raise ValueError('设置选项无效：'+key)
-    if 'independent' in result and result['independent'] not in INDEPENDENT_MODES:raise ValueError('独立任务设置无效')
+    if 'independent' in result and result['independent'] not in modes:raise ValueError('独立任务设置无效')
     for key in BOOLEANS:
         if key in result and type(result[key]) is not bool:raise ValueError('设置开关须为布尔值：'+key)
-    for key,bounds in BOUNDS.items():
+        if key in result and key in ONE_SHOT:
+            result[key] = False
+    for key,bounds in (RESTORE_BOUNDS if restoring else BOUNDS).items():
         if key in result:_integer(result[key],*bounds,key)
     for key,options in catalogs.items():
-        if key in result:
-            tasks=result[key]
-            if (not isinstance(tasks,list) or any(type(t) is not str or t not in options for t in tasks)
-                    or len(tasks)!=len(set(tasks))):raise ValueError('任务选择无效：'+key)
-    if 'currentTaskOrder' in result:
-        order=result['currentTaskOrder'];allowed_current=set(SOLO_OPTIONS)|set(CURRENT_TEAM_TASKS)
-        if (not isinstance(order,list) or any(type(code) is not str or code not in allowed_current for code in order)
-                or len(order)!=len(set(order))):raise ValueError('当前账号任务顺序无效')
-        result['currentTaskOrder']=[code for code in order if code!='arena_3v3']+(['arena_3v3'] if 'arena_3v3' in order else [])
+        if key not in result:
+            continue
+        tasks = result[key]
+        if (not isinstance(tasks,list) or any(type(t) is not str or t not in options for t in tasks)
+                or len(tasks)!=len(set(tasks))):
+            raise ValueError('当前账号任务顺序无效' if key == 'currentTaskOrder' else '任务选择无效：'+key)
+        if key == 'currentTaskOrder':
+            from hyol_arena_3v3 import normalize_tasks
+            tasks = normalize_tasks(tasks)
+        result[key] = list(tasks)
     for key,limit,nullable in (('members',2,False),('pipelineLeaders',3,True),('preformedTrio',3,False)):
         if key in result:
             result[key]=_slots(result[key],limit,key,nullable=nullable)
@@ -70,36 +82,24 @@ def validate(value,*,restoring=False):
     if 'preformedPairs' in result:
         pairs=result['preformedPairs']
         if not isinstance(pairs,list) or len(pairs)>3:raise ValueError('二人队设置无效')
-        slots=[]
-        for pair in pairs:
-            got=_slots(pair,2,'preformedPairs')
-            if len(got)!=2:raise ValueError('二人队须保存两个不同标签')
-            slots.extend(got)
-        if len(slots)!=len(set(slots)):raise ValueError('二人队标签不能重叠')
+        result['preformedPairs'] = [_slots(pair, 2, 'preformedPairs') for pair in pairs]
+        if len({slot for pair in result['preformedPairs'] for slot in pair}) != 2 * len(pairs):
+            raise ValueError('二人队标签不能重叠')
     if 'bondTeamGoals' in result:
+        from hyol_bond_goals import MODES, TARGET_RANGES
         rows=result['bondTeamGoals'];leaders=[]
         if not isinstance(rows,list) or len(rows)>3:raise ValueError('分队羁绊目标无效')
         for row in rows:
             if not isinstance(row,list) or len(row)!=3:raise ValueError('分队羁绊目标格式无效')
             slot,mode,target=row;leaders.append(_integer(slot,1,6,'bondTeamGoals'))
-            if mode not in ('battles','kills','score'):raise ValueError('分队羁绊目标类型无效')
-            _integer(target,1 if mode=='battles' else 0,{'battles':99,'kills':999,'score':99999}[mode],'bondTeamGoals')
+            if mode not in MODES:raise ValueError('分队羁绊目标类型无效')
+            limits = TARGET_RANGES[mode]
+            _integer(target, limits[0], limits[-1], 'bondTeamGoals')
         if len(leaders)!=len(set(leaders)):raise ValueError('分队羁绊目标重复')
+        result['bondTeamGoals'] = [row.copy() for row in rows]
     if 'taskOrder' in result:
-        if restoring:
-            expected=defaults();order=result['taskOrder']
-            if not isinstance(order,dict) or set(order)!=set(expected):raise ValueError('保存的任务顺序无效')
-            for key,tasks in order.items():
-                if not isinstance(tasks,list) or any(type(t) is not str for t in tasks) or len(tasks)!=len(set(tasks)) or set(tasks)-set(expected[key]):
-                    raise ValueError('保存的任务顺序含未知任务')
-                order[key]=tasks+[t for t in expected[key] if t not in tasks]
-                if key=='solo' and 'grocery' not in tasks:
-                    order[key].remove('grocery')
-                    order[key].insert(order[key].index('welfare'),'grocery')
-        result['taskOrder']=validate_order(result['taskOrder'])
-    # These are confirmations for a single run, never reusable preferences.
-    for key in ONE_SHOT:
-        if key in result:result[key]=False
+        from hyol_task_order import validate as validate_order
+        result['taskOrder'] = validate_order(result['taskOrder'], restoring=restoring)
     return result
 
 

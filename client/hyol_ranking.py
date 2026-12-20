@@ -1,6 +1,7 @@
 """Ranking daily: first opponent, end battle once, verify the game counter."""
 import time
 import hashlib
+from io import BytesIO
 import re
 from pathlib import Path
 import numpy as np
@@ -19,6 +20,7 @@ HIGH_DIGIT = (1563, 156, 1586, 183)
 FIRST = (535, 845, 681, 932)
 END = (1410, 850, 1550, 980)
 RESULT = (860, 640, 1060, 710)
+ATTEMPT_ACTIONS = ('start', 'confirm', 'end', 'result', 'result_recover')
 WAITING_PHASES = frozenset(('start_pending', 'confirmed', 'end_pending',
                             'end_sent', 'result_pending', 'result_sent'))
 
@@ -43,18 +45,16 @@ def remaining(r, frame=None, *, save_unknown=True):
     frame = frame if frame is not None else r.scheduler.capture()
     if not r.visible('ranking_page.bmp', PAGE, frame, .95) or not r.visible('ranking_counter_label.bmp', COUNTER, frame, .95):
         raise hs.PendingError('排位赛页面或剩余挑战次数标签未确认')
-    if not (hs.ASSETS/'ranking_count_10_current.bmp').exists():
-        raise hs.PendingError('排位两位数10的实拍素材缺失，禁止退回单字形猜次数')
+    hs.require_observation((hs.ASSETS/'ranking_count_10_current.bmp').exists(), '排位两位数10的实拍素材缺失，禁止退回单字形猜次数')
     matches = []
-    for value in range(11):
-        name = f'ranking_count_{value}_current.bmp'
-        if (hs.ASSETS/name).exists() and r.visible(name, CURRENT_COUNTER, frame, .985):
-            matches.append(value)
-    if not matches:
-        for value in range(6):
-            name = f'ranking_digit_{value}.bmp'
-            if (hs.ASSETS/name).exists() and r.visible(name, DIGIT, frame, .985):
+    for values, pattern, roi in ((range(11),'ranking_count_{}_current.bmp',CURRENT_COUNTER),
+                                 (range(6),'ranking_digit_{}.bmp',DIGIT)):
+        for value in values:
+            name = pattern.format(value)
+            if (hs.ASSETS/name).exists() and r.visible(name, roi, frame, .985):
                 matches.append(value)
+        if matches:
+            break
     if not matches:
         scores = []
         for value in range(6, 10):
@@ -103,6 +103,18 @@ def manual_result_witness_valid(rec):
         return False
 
 
+def _counter_witness(r, rec, before):
+    # Decode the very bytes whose digest was recorded, even if the path changes.
+    try:
+        raw = Path(rec['counter_before_evidence']).read_bytes()
+        if hashlib.sha256(raw).hexdigest() != rec['counter_before_sha256']:
+            return False
+        with hs.Image.open(BytesIO(raw)) as image:
+            return remaining(r, image.convert('RGB'), save_unknown=False) == before
+    except (KeyError, OSError, ValueError, hs.PendingError):
+        return False
+
+
 def sent_result_can_reopen(r, rec):
     """Only a uniquely audited result from today may reopen its counter page."""
     if rec.get('phase') != 'result_sent':
@@ -118,21 +130,14 @@ def sent_result_can_reopen(r, rec):
     result = r.scheduler.state.action_record(r.account.name, base+'_result')
     if result.get('status') not in ('pending', 'done'):
         return False
-    for suffix in ('start', 'confirm', 'end', 'result', 'result_recover'):
+    for suffix in ATTEMPT_ACTIONS:
         action = r.scheduler.state.action_record(r.account.name, base+'_'+suffix)
         if not action:
             continue
         if (action.get('checkpoint_conflict') or action.get('origin')
                 or not str(action.get('updated_at', '')).startswith(day+'T')):
             return False
-    try:
-        path = Path(rec['counter_before_evidence'])
-        if hashlib.sha256(path.read_bytes()).hexdigest() != rec['counter_before_sha256']:
-            return False
-        with hs.Image.open(path) as image:
-            return remaining(r, image.convert('RGB'), save_unknown=False) == before
-    except (KeyError, OSError, ValueError, hs.PendingError):
-        return False
+    return _counter_witness(r, rec, before)
 
 
 def _yield_waiting_result(r, rec, detail):
@@ -156,12 +161,7 @@ def original_start_witness_valid(r, rec):
                 or row.get('origin') or row.get('checkpoint_conflict')
                 or not str(row.get('updated_at','')).startswith(day+'T')
                 or not Path(row.get('before_evidence','')).is_file()):return False
-    try:
-        path=Path(rec['counter_before_evidence'])
-        if hashlib.sha256(path.read_bytes()).hexdigest()!=rec['counter_before_sha256']:return False
-        with hs.Image.open(path) as image:
-            return remaining(r,image.convert('RGB'),save_unknown=False)==before
-    except (KeyError,OSError,ValueError,hs.PendingError):return False
+    return _counter_witness(r, rec, before)
 
 
 def natural_victory_visible(r, frame):
@@ -170,20 +170,25 @@ def natural_victory_visible(r, frame):
         ('ranking_result_stats.bmp',(890,605,1035,653),.95),
         ('ranking_result_confirm.bmp',RESULT,.95)))
 
+def _close(r, label, missing):
+    r.save()
+    r.click('ranking_close.bmp',(1600,95,1670,160),17,17,label,['ranking_page.bmp'])
+    hs.require_observation(r.scheduler.wait_until_main(12),missing)
+
+
 def run(r):
     s, rec = r.scheduler, r.record('ranking')
     if rec.get('phase', 'ready') == 'ready':
         attempt = rec.get('completed', 0) + 1
         base = action_base(rec,attempt)
-        pending = [base + '_' + suffix for suffix in ('start', 'confirm', 'end', 'result', 'result_recover')
+        pending = [base + '_' + suffix for suffix in ATTEMPT_ACTIONS
                    if s.state.action_status(r.account.name, base + '_' + suffix) == 'pending']
         if pending:
             raise hs.PendingError(
                 '排位动作账本仍有未决点击但阶段记录为ready；保留断点，禁止重复开战：' + ','.join(pending))
 
     manual_result = rec.get('manual_defeat_result_evidence')
-    recover_manual_result = (rec.get('phase') == 'confirmed'
-        and manual_result_witness_valid(rec))
+    recover_manual_result = rec.get('phase') == 'confirmed' and manual_result_witness_valid(rec)
     # A receipt permits reopening only from a verified main page. While its
     # original result/loading screen remains visible, observe that attempt
     # below instead of treating the missing main page as a recovery failure.
@@ -208,32 +213,33 @@ def run(r):
         phase = rec.get('phase', 'ready')
         index = rec.get('completed', 0) + 1
         base = action_base(rec,index)
-        if (phase != 'ready' and s.main_ready(frame)
-                and not r.visible('ranking_page.bmp', PAGE, frame, .95)):
-            if transition_loading_visible(frame):
+        on_main = phase != 'ready' and s.main_ready(frame)
+        on_page = r.visible('ranking_page.bmp', PAGE, frame, .95)
+        interleave = getattr(r, 'interleave_after_end', False)
+        waiting = interleave and phase in WAITING_PHASES
+        if on_main and not on_page:
+            loading = transition_loading_visible(frame)
+            if waiting:
+                detail = '排位结算页面正在加载，先轮询其他账号' if loading else '排位结果页尚未稳定，先轮询其他账号'
+                return _yield_waiting_result(r, rec, detail)
+            if loading:
                 main_seen_at = None
-                if getattr(r, 'interleave_after_end', False) and phase in WAITING_PHASES:
-                    return _yield_waiting_result(r, rec, '排位结算页面正在加载，先轮询其他账号')
-                s.wait_interruptible(.4)
-                continue
-            if getattr(r, 'interleave_after_end', False) and phase in WAITING_PHASES:
-                return _yield_waiting_result(r, rec, '排位结果页尚未稳定，先轮询其他账号')
-            if main_seen_at is None:
+            elif main_seen_at is None:
                 main_seen_at = time.monotonic()
-            if time.monotonic() - main_seen_at < 3:
+            if loading or time.monotonic() - main_seen_at < 3:
                 s.wait_interruptible(.4)
                 continue
             evidence = s.save_raw_evidence(frame, r.account, 'ranking_unresolved_on_main', 'pending')
             raise hs.PendingError(f'排位上次挑战结果未核实，当前已在主界面；保留未决动作：{evidence}')
         main_seen_at = None
-        if r.visible('ranking_page.bmp', PAGE, frame, .95) and not r.visible('ranking_power_warning.bmp',(790,505,1130,560),frame,.95):
+        warning = r.visible('ranking_power_warning.bmp',(790,505,1130,560),frame,.95)
+        if on_page and not warning:
             try:
-                count = stable_remaining(r, seconds=(1.5 if getattr(r, 'interleave_after_end', False)
-                                                   and phase in WAITING_PHASES else 8))
+                count = stable_remaining(r, seconds=1.5 if waiting else 8)
             except hs.PendingError:
                 if phase == 'ready':
                     raise
-                if getattr(r, 'interleave_after_end', False) and phase in WAITING_PHASES:
+                if waiting:
                     return _yield_waiting_result(r, rec, '排位剩余次数暂不可读，先轮询其他账号')
                 # The challenge starts between two captures. Observe the
                 # existing attempt; never interpret a repaint as zero/new work.
@@ -241,13 +247,13 @@ def run(r):
                 continue
             # The title and counter can paint before the opponent list.
             if count > 0 and not r.visible('ranking_challenge.bmp', FIRST, frame, .95):
-                if getattr(r, 'interleave_after_end', False):
+                if interleave:
                     return _yield_waiting_result(r, rec, '排位对手列表尚未稳定，先轮询其他账号')
                 s.wait_interruptible(.4)
                 continue
             if phase != 'ready':
                 if count == rec.get('before'):
-                    if getattr(r, 'interleave_after_end', False):
+                    if interleave:
                         return _yield_waiting_result(r, rec, '原挑战的剩余次数尚未变化，保留动作并轮询其他账号')
                     if unchanged_page_since is None:
                         unchanged_page_since = time.monotonic()
@@ -257,11 +263,10 @@ def run(r):
                     s.wait_interruptible(.4)
                     continue
                 unchanged_page_since = None
-                manual_decrement = (phase == 'confirmed'
-                    and manual_result_witness_valid(rec))
+                manual_decrement = phase == 'confirmed' and manual_result_witness_valid(rec)
                 if (phase not in ('end_sent', 'result_sent') and not manual_decrement) or count != rec.get('before', -1)-1:
                     raise hs.PendingError('排位赛上次动作与次数变化不一致，禁止重复挑战')
-                for suffix in ('start', 'confirm', 'end', 'result', 'result_recover'):
+                for suffix in ATTEMPT_ACTIONS:
                     action = base+'_'+suffix
                     if s.state.action_status(r.account.name, action) == 'pending':
                         s.commit_action(r.account, action, f'结束战斗后返回排位页，次数{rec["before"]}→{count}')
@@ -277,35 +282,26 @@ def run(r):
                         detail=f'排位第{index}场结算已核实，剩余{count}次')
                 if getattr(r, 'training_yield_each_battle', False):
                     return 'yield_after_battle'
-                deadline = time.monotonic()+60
                 index += 1
                 base = action_base(rec,index)
             if count == 0:
                 evidence = s.save_raw_evidence(s.capture(),r.account,'ranking_zero','verified')
                 rec.update(remaining=0, zero_verified=True, zero_evidence=str(evidence))
-                r.save()
-                r.click('ranking_close.bmp',(1600,95,1670,160),17,17,'ranking_close',['ranking_page.bmp'])
-                if not s.wait_until_main(12):
-                    raise hs.PendingError('排位次数归零，关闭后尚未确认主界面')
+                _close(r, 'ranking_close', '排位次数归零，关闭后尚未确认主界面')
                 return
             request = getattr(r, 'training_request', None)
             if isinstance(request, dict) and request.get('task') == 'ranking':
-                from hyol_training_policy import bounded_count
+                from hyol_training_policy import bounded_count, local_day
                 request['available'] = count
                 if request.get('scheduled') is None:
                     request['scheduled'] = bounded_count(request['required'], count)
                 settled = rec.get('completed', 0)-request['base_completed']
                 request.update(settled=settled, quantity_state='verified')
-                from hyol_training_policy import local_day
                 date_changed = request['execution_day'] != local_day()
                 if settled >= request['scheduled'] or date_changed:
                     request.update(status='deferred' if date_changed else 'satisfied',
                                    stop_reason='执行日期已改变，原场已结算' if date_changed else '目标缺口已补足')
-                    r.save()
-                    r.click('ranking_close.bmp',(1600,95,1670,160),17,17,
-                            'ranking_training_target_close',['ranking_page.bmp'])
-                    if not s.wait_until_main(12):
-                        raise hs.PendingError('排位本次目标已满足，关闭后尚未核实主界面')
+                    _close(r, 'ranking_training_target_close', '排位本次目标已满足，关闭后尚未核实主界面')
                     rec['training_request_satisfied'] = request['id']
                     r.save()
                     return 'training_day_changed' if date_changed else 'training_target_reached'
@@ -315,18 +311,16 @@ def run(r):
                        counter_before_sha256=hashlib.sha256(Path(counter_evidence).read_bytes()).hexdigest())
             r.save()
             r.click('ranking_challenge.bmp',FIRST,30,10,base+'_start',['ranking_page.bmp'],True)
-            deadline = time.monotonic()+60
-        elif r.visible('ranking_power_warning.bmp',(790,505,1130,560),frame,.95):
+        elif warning:
             if phase != 'start_pending' or s.state.action_status(r.account.name,base+'_confirm') != 'new':
                 raise hs.PendingError('排位确认已发送或无对应挑战，禁止重复确认')
             r.click('ranking_power_confirm.bmp',(810,560,940,610),30,10,
                     base+'_confirm',['ranking_power_warning.bmp'],True)
             rec['phase']='confirmed'
             r.save()
-            deadline=time.monotonic()+60
         elif r.visible('ranking_result_confirm.bmp',RESULT,frame,.95) and r.visible('ranking_result_stats.bmp',(890,605,1035,653),frame,.95):
             if phase == 'result_sent' or (phase == 'result_pending' and s.state.action_status(r.account.name,base+'_result') == 'pending'):
-                if getattr(r, 'interleave_after_end', False):
+                if interleave:
                     return _yield_waiting_result(r, rec, '结果确认仍在处理，先轮询其他账号')
                 s.wait_interruptible(.4)
                 continue
@@ -354,7 +348,7 @@ def run(r):
                         completed=index)
             # The result button can appear while the final skill dialogue still
             # intercepts mouse input. Let that animation settle before one click.
-            s.wait_interruptible(.4 if getattr(r, 'interleave_after_end', False) else 3)
+            s.wait_interruptible(.4 if interleave else 3)
             if not r.visible('ranking_result_confirm.bmp',RESULT,threshold=.95):
                 continue
             rec['phase']='result_pending'
@@ -362,10 +356,9 @@ def run(r):
             r.click('ranking_result_confirm.bmp',RESULT,55,15,base+'_result',['ranking_result_stats.bmp'],True)
             rec['phase']='result_sent'
             r.save()
-            deadline=time.monotonic()+60
         elif phase in ('start_pending','confirmed','end_pending') and r.visible('ranking_battle_anchor.bmp',(1400,205,1510,251),frame,.95) and r.visible('ranking_end_battle.bmp',END,frame,.93):
             if phase == 'end_pending' and s.state.action_status(r.account.name,base+'_end') != 'new':
-                if getattr(r, 'interleave_after_end', False):
+                if interleave:
                     return _yield_waiting_result(r, rec, '结束战斗点击结果未决，先轮询其他账号')
                 s.wait_interruptible(.4)
                 continue
@@ -381,19 +374,16 @@ def run(r):
                 continue  # Button repainted before input; observe the original attempt.
             rec['phase']='end_sent'
             r.save()
-            if getattr(r, 'interleave_after_end', False):
+            if interleave:
                 # Multi-account mode yields immediately after the guarded end
                 # click. The result dialog/counter is reconciled on this
                 # account's next round-robin turn; never replay the end click.
                 r.event('daily_ranking_end_sent_yield',
                         detail='结束战斗动作已发送，结果留待下轮核实')
                 return 'yield_after_end'
-            deadline=time.monotonic()+60
         current_phase = rec.get('phase', phase)
-        if (getattr(r, 'interleave_after_end', False)
-                and (current_phase in ('end_sent', 'result_sent')
-                     or (current_phase == phase and phase in WAITING_PHASES))):
+        if interleave and (current_phase in ('end_sent','result_sent') or current_phase == phase and waiting):
             return _yield_waiting_result(r, rec, '当前账号尚无可核实的排位结算状态，先轮询其他账号')
-        if not r.visible('ranking_page.bmp', PAGE, frame, .95):
+        if not on_page:
             unchanged_page_since = None
         s.wait_interruptible(.4)

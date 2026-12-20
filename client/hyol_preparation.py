@@ -21,10 +21,8 @@ def validate_scope(value=None):
 
 def scope_for_request(request):
     mode = request.mode
-    if mode == 'team_then_multi' and getattr(request,'preformed_trio',()):
-        slots=list(request.preformed_trio)
-    elif mode == 'team_then_multi':
-        slots = list(range(1,7))
+    if mode == 'team_then_multi':
+        slots = list(getattr(request, 'preformed_trio', ()) or range(1, 7))
     elif mode in ('multi','anniversary'):
         slots = list(range(1,request.account_count+1))
     elif mode == 'team':
@@ -49,8 +47,7 @@ def expose_identity(s, account, frame):
             frame=dismiss_identity_overlays(s,account,frame,only_kind=kind)
     if _final_result(s,frame) is not None:
         frame = dismiss_current_final_result(s,account,frame,allow_reward_confirmation=False)
-    if preparation_blocked(s,frame):
-        raise hs.PendingError('战斗、加载或未决结算仍在进行，保留原页面与凭据')
+    hs.pending_if(preparation_blocked(s,frame), '战斗、加载或未决结算仍在进行，保留原页面与凭据')
     return dismiss_identity_overlays(s, account, frame,
                                     frame_predicate=lambda current: not preparation_blocked(s, current))
 
@@ -80,8 +77,7 @@ def hide_first_world(s,account,frame,row):
     from hyol_player_display import ensure_hidden,observe
     if s.config.get('HideOtherPlayers','1')!='1':return
     if not (s.main_ready(frame) or organization_world_visible(s,frame)):return
-    if preparation_blocked(s,frame):
-        raise hs.PendingError('首次关闭其他忍者前仍有加载、战斗或结果遮挡')
+    hs.pending_if(preparation_blocked(s,frame), '首次关闭其他忍者前仍有加载、战斗或结果遮挡')
     current=observe(s,frame)
     if row.get('player_display_first') and current and current[0]=='closed':return
     result=ensure_hidden(s,account,require_leaf=False,timeout=10)
@@ -99,16 +95,13 @@ def prepare_home_startup(s,account,frame,row):
     from hyol_navigation import hot_spring_visible,home_visible,leave_hot_spring,return_to_leaf
     if not (hot_spring_visible(s,frame) or home_visible(s,frame)):return frame
     if active_observation(s,frame)['active']:
-        if not exit_visible_status(s,account,frame):
-            raise hs.PendingError('家园/温泉仍在托管，但退出托管控件未确认，未先关闭温泉')
+        hs.require_observation(exit_visible_status(s,account,frame), '家园/温泉仍在托管，但退出托管控件未确认，未先关闭温泉')
         row['managed_stopped_before_home_exit']=True
         frame=s.capture()
     if hot_spring_visible(s,frame):
-        if leave_hot_spring(s,account) is not True:
-            raise hs.PendingError('启动时温泉退出尚未核实')
+        hs.pending_if(leave_hot_spring(s,account) is not True, '启动时温泉退出尚未核实')
     elif home_visible(s,frame):
-        if return_to_leaf(s,account,allow_pending_navigation=True) is not True:
-            raise hs.PendingError('启动时家园离开尚未核实')
+        hs.pending_if(return_to_leaf(s,account,allow_pending_navigation=True) is not True, '启动时家园离开尚未核实')
     frame=s.capture()
     row['home_startup_exit']=dict(evidence=str(s.save_raw_evidence(
         frame,account,'prepare_home_startup_exit','verified')),
@@ -143,8 +136,7 @@ def prepare_accounts(s, scope):
     frame = _capture_observed_account(s)
     markers = tab_close_positions(frame)
     s.wait_interruptible(.2)
-    if markers != tab_close_positions(_capture_observed_account(s)):
-        raise hs.PendingError('检查期间标签布局变化，未操作账号内容')
+    hs.pending_if(markers != tab_close_positions(_capture_observed_account(s)), '检查期间标签布局变化，未操作账号内容')
     centers = active_tab_centers(markers)
     s.config['TabXs'] = ','.join(map(str,centers))
     if scope['scope'] == 'current':
@@ -154,6 +146,32 @@ def prepare_accounts(s, scope):
         slots = scope['slots']
     rows, observations, frames = {}, {}, {}
     s._preparation_rows = rows
+
+    def bind_slot(slot, row):
+        mapping, _, accounts = bind_observed(s, centers, observations)
+        if slot not in mapping:
+            reason = getattr(s, '_identity_unavailable_reasons', {}).get(slot, '当前账号身份尚未唯一确认')
+            raise hs.PendingError(reason)
+        account = next(a for a in accounts if a.index == slot)
+        row['account'] = account.name
+        s.active = account
+        s._capture_binding_probe = False
+        return account
+
+    def verify_return(account, row, *, fresh=None):
+        relogin = getattr(s, '_recovered_offline_proofs', {}).get(account.name)
+        if relogin:
+            from hyol_navigation import restart_return_after_offline
+            restart_return_after_offline(s, account, relogin)
+        if fresh is None:
+            s.event('preparation_return_started', account, detail='先确认返回木叶村，再进行其他检查')
+        elif s.main_ready(fresh) and not preparation_blocked(s, fresh):
+            s.clear_transient_notifications(account, fresh)
+        hs.pending_if(return_to_leaf(s, account, allow_pending_navigation=True) is not True, '回村尚未核实')
+        proof = s.state.accounts[account.name]['navigation']['return_leaf']
+        row.update(status='ready', account=account.name, leaf_verified=True,
+                   evidence=proof['evidence'], samples=list(proof.get('samples', ())))
+
     def prepare_slot(slot):
         s.check_stop()
         row = rows.setdefault(slot,dict(tab_index=slot,status='pending',leaf_verified=False,navigation_clicks=0))
@@ -175,8 +193,7 @@ def prepare_accounts(s, scope):
                 from hyol_browser_recovery import recover_white_browser
                 if recover_white_browser(s,a):
                     frame = _capture_observed_account(s)
-            if getattr(frame,'_hyol_chrome_only',False):
-                raise hs.PendingError('当前标签没有可确认的游戏内容')
+            hs.pending_if(getattr(frame,'_hyol_chrome_only',False), '当前标签没有可确认的游戏内容')
             if s.offline_dialog_visible(frame):
                 raise hs.AccountOffline(a,'当前标签已确认掉线')
             row['before_evidence'] = str(s.save_raw_evidence(frame,a,'prepare_before','pending'))
@@ -197,32 +214,14 @@ def prepare_accounts(s, scope):
                 # Spring leaves the role strip visible. Bind its three fresh
                 # observations before the exit; never stop an anonymous role.
                 observations[slot],frames[slot]=observe_home_identity(s,a,frame)
-                _mapping,_refs,bound=bind_observed(s,centers,observations)
-                if slot not in _mapping:
-                    raise hs.PendingError(getattr(s,'_identity_unavailable_reasons',{}).get(slot,'当前账号身份尚未唯一确认'))
-                a=next(item for item in bound if item.index==slot)
-                row['account']=a.name;s.active=a;s._capture_binding_probe=False
+                a = bind_slot(slot, row)
                 frame=prepare_home_startup(s,a,s.capture(),row)
             frame = expose_identity(s,a,frame)
             observations[slot], frames[slot] = collect_current_identity(s,a,frame)
             # Normalize this role immediately. The user must not wait for a
             # full discovery pass before the first return-to-village request.
-            mapping,refs,accounts=bind_observed(s,centers,observations)
-            if slot not in mapping:
-                raise hs.PendingError(getattr(s,'_identity_unavailable_reasons',{}).get(slot,'当前账号身份尚未唯一确认'))
-            observed=next(bound for bound in accounts if bound.index==slot)
-            row['account']=observed.name
-            s.active=observed;s._capture_binding_probe=False
-            relogin_proof=getattr(s,'_recovered_offline_proofs',{}).get(observed.name)
-            if relogin_proof:
-                from hyol_navigation import restart_return_after_offline
-                restart_return_after_offline(s,observed,relogin_proof)
-            s.event('preparation_return_started',observed,detail='先确认返回木叶村，再进行其他检查')
-            if return_to_leaf(s,observed,allow_pending_navigation=True) is not True:
-                raise hs.PendingError('回村尚未核实')
-            proof=s.state.accounts[observed.name]['navigation']['return_leaf']
-            row.update(status='ready',leaf_verified=True,evidence=proof['evidence'],
-                       samples=list(proof.get('samples',())))
+            observed = bind_slot(slot, row)
+            verify_return(observed, row)
             fresh=s.capture()
             if s.main_ready(fresh) and not preparation_blocked(s,fresh):
                 s.clear_transient_notifications(observed,fresh)
@@ -292,18 +291,7 @@ def prepare_accounts(s, scope):
                             detail='当前账号已核实，无需重复点击当前标签')
                 else:
                     s.switch_account(a)
-                fresh = s.capture()
-                relogin_proof=getattr(s,'_recovered_offline_proofs',{}).get(a.name)
-                if relogin_proof:
-                    from hyol_navigation import restart_return_after_offline
-                    restart_return_after_offline(s,a,relogin_proof)
-                if (s.main_ready(fresh) and not preparation_blocked(s, fresh)):
-                    s.clear_transient_notifications(a, fresh)
-                if return_to_leaf(s,a,allow_pending_navigation=True) is not True:
-                    raise hs.PendingError('回村尚未核实')
-                proof = s.state.accounts[a.name]['navigation']['return_leaf']
-                row.update(status='ready',account=a.name,leaf_verified=True,evidence=proof['evidence'],
-                           samples=list(proof.get('samples',())))
+                verify_return(a, row, fresh=s.capture())
                 hide_first_world(s,a,s.capture(),row)
                 if s.config.get('HideOtherPlayers', '0') == '1':
                     row['player_display'] = dict(s.state.accounts[a.name]['player_display'])
@@ -353,7 +341,8 @@ def handoff_start_window(s):
     s.hwnd = hwnd = windows[0]
     def native_blank():
         try:
-            if hs.Win32.rect(hwnd) != hs.EXPECTED_WINDOW or hs.Win32.user32.IsIconic(hwnd):
+            adaptive = getattr(s, 'config', {}).get('AdaptiveGeometry', '1') == '1'
+            if hs.Win32.user32.IsIconic(hwnd) or not adaptive and hs.Win32.rect(hwnd) != hs.EXPECTED_WINDOW:
                 return False
             hs.Win32.game_content_rect(hwnd)
         except hs.SafetyError as exc:
@@ -418,8 +407,7 @@ def run(root, scope=None, *, stop_event=None, event_sink=None, on_scheduler=None
     try:
         s.check_stop()
         owned = lease.acquire()
-        if not owned:
-            raise hs.PendingError('已有脚本占用游戏窗口，准备检查不争用控制权')
+        hs.require_observation(owned, '已有脚本占用游戏窗口，准备检查不争用控制权')
         # Only an explicit new check/start reaches this operation.
         clear_manual_pause(Path(root),'用户主动检查并回村')
         s.check_stop()

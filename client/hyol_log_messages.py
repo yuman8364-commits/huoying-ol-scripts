@@ -1,6 +1,13 @@
 """Chinese presentation of events; original diagnostics remain unchanged."""
+from functools import lru_cache, wraps
 import json
 import re
+
+
+def event_labels(group, subject='', /, **states):
+    """Keep related event suffixes beside their common wording."""
+    return {f'{group}_{suffix}': subject + text for suffix, text in states.items()}
+
 
 LABELS = dict(mail='邮件', escort='押镖', ranking='排位赛', survival='生存演习',
               quiz='忍者测验', arena='竞技场', welfare='在线福利', managed='最后托管',
@@ -23,22 +30,18 @@ EVENTS = dict(account_bound='账号身份已核实', dynamic_accounts_bound='本
               daily_task_started='开始执行任务', daily_task_complete='任务完成并已返回木叶村',
               daily_summary='本轮执行结果已保存', unified_finished='本轮执行结束',
               treasure_timer='正在挖宝，等待本轮计时结束',
-              survival_rewards_already_verified='生存奖励已核实，复用原领取记录',
-              survival_highest_grade_selected='已选择最高可挑战等级',
-              survival_second_run_started='生存第二轮已开始',
-              survival_first_run_archived='生存第一轮记录已归档',
-              survival_reward_observed='生存奖励状态与来源已核实',
+              **event_labels('survival', rewards_already_verified='生存奖励已核实，复用原领取记录',
+                             highest_grade_selected='已选择最高可挑战等级', second_run_started='生存第二轮已开始',
+                             first_run_archived='生存第一轮记录已归档', reward_observed='生存奖励状态与来源已核实'),
               daruma_catalogue_page_observed='达摩活动目录已核实',
               treasure_trap_naturally_advanced='挖宝陷阱已自然推进，继续原流程',
-              training_series_boundary_verified='修行录新解锁目标已核实，继续执行本号计划',
-              training_scan_progress='正在核实修行录目标列表',
-              training_task_resumed='修行录原任务已恢复观察',
-              training_scan_panel_reused='复用当前修行录任务页，核实领奖后的目标',
+              **event_labels('training', series_boundary_verified='修行录新解锁目标已核实，继续执行本号计划',
+                             scan_progress='正在核实修行录目标列表', task_resumed='修行录原任务已恢复观察',
+                             scan_panel_reused='复用当前修行录任务页，核实领奖后的目标'),
               combat_module_done='本项战斗及收尾已核实',
               irreversible_committed='原操作结果已核实',
-              daily_ranking_waiting_result_yield='排位赛等待原场结算，继续观察其他账号',
-              daily_ranking_end_sent_yield='排位赛已结束原场，等待结算确认',
-              daily_ranking_battle_complete='排位赛本场结果已核实',
+              **event_labels('daily_ranking', '排位赛', waiting_result_yield='等待原场结算，继续观察其他账号',
+                             end_sent_yield='已结束原场，等待结算确认', battle_complete='本场结果已核实'),
               daily_quiz_submitted='测验答案已提交，等待结果',
               log_write_warning='运行日志写入异常', log_write_recovered='运行日志写入已恢复')
 
@@ -74,9 +77,24 @@ _ERRORS = (
 )
 
 
+_TASK_NAMES = re.compile(r'(?<!\w)(' + '|'.join(map(re.escape, LABELS)) + r')(?!\w)')
+_PROBLEMS = tuple((re.compile(pattern, re.I), title, tip) for pattern, title, tip in _ERRORS)
+
+
 def task_label(value):
     if value == 'grocery':return '杂货屋'
     return LABELS.get(str(value or ''), '当前任务' if value else '')
+
+
+def short_text_cache(render):
+    """Keep bounded, immutable display results. Large diagnostics bypass the cache."""
+    cached = lru_cache(maxsize=256)(render)
+
+    @wraps(render)
+    def lookup(value):
+        text = str(value)
+        return cached(text) if len(text) <= 256 else render(text)
+    return lookup
 
 
 def chinese_text(value, fallback='状态尚未核实，请展开诊断查看原始记录。'):
@@ -84,67 +102,81 @@ def chinese_text(value, fallback='状态尚未核实，请展开诊断查看原�
     raw = str(value or '').strip()
     if not raw:
         return ''
+    return _translated(raw) or fallback
+
+
+@short_text_cache
+def _translated(raw):
     text = re.sub(r'\b(?:SafetyError|PendingError|RuntimeError|ValueError|OSError|TypeError|LeaseBlocked):\s*', '', raw)
     text = re.split(r'[；;]\s*(?:截图|画面|证据|evidence)\s*[=:：]', text, maxsplit=1)[0]
     text = re.sub(r'[A-Za-z]:[\\/][^\n；]+', '（本地文件，见诊断）', text)
     text = re.sub(r'\b[\w.-]+\.(?:bmp|png|jpg|jsonl|json|py)\b', '（识别素材，见诊断）', text)
-    for key in sorted(LABELS, key=len, reverse=True):
-        text = re.sub(r'(?<![\w])' + re.escape(key) + r'(?![\w])', LABELS[key], text)
+    text = _TASK_NAMES.sub(lambda match: LABELS[match[0]], text)
     text = text.replace('3v3', '三对三').replace('x2', '二倍速').replace('x1', '一倍速')
     check = re.sub(r'\b(?:SS|S|A|B|C|QQ|F12|VIP|OpenCV|YOLO)\b', '', text)
     if not re.search(r'[\u3400-\u9fff]', text) or re.search(r'[A-Za-z_]{2,}', check):
-        return fallback
+        return None
     return text
+
+
+@short_text_cache
+def _problem(raw):
+    for pattern, message, suggestion in _PROBLEMS:
+        if pattern.search(raw):
+            return message, suggestion
 
 
 def error_message(value, fallback='当前操作未完成。'):
     raw = str(value or '')
-    for pattern, message, suggestion in _ERRORS:
-        if re.search(pattern, raw, re.I):
-            return message, suggestion
-    return chinese_text(raw, fallback) or fallback, '请查看原始诊断和图片证据，核实当前状态后继续。'
+    return _problem(raw) or (chinese_text(raw, fallback) or fallback, '请查看原始诊断和图片证据，核实当前状态后继续。')
 
 
-def present_event(event):
+@short_text_cache
+def _event_level(name):
+    if re.search('error|failed|failure|disconnected|offline', name):
+        return 'error'
+    if re.search('pending|skipped|stop|not_open|unavailable', name):
+        return 'warning'
+    return 'success' if re.search('complete|_done|_verified', name) else 'info'
+
+
+_TITLES = (('_stage_started', '开始任务阶段'), ('_stage_finished', '任务阶段结束'),
+           ('_task_started', '开始执行'), ('_task_complete', '完成并核实'), ('_waiting', '等待原操作结果'))
+_REPEAT = frozenset(('account_bound', 'account_verified', 'identity_bound', 'combat_account_bound',
+                     'combat_account_bound_by_page', 'treasure_timer', 'daily_ranking_waiting_result_yield'))
+
+
+def present_event(event, *, include_diagnostic=True):
     name = str(event.get('event', ''))
     raw = str(event.get('detail') or event.get('reason') or event.get('message') or '')
-    if name == 'daily_status_observed':
-        raw = raw or event.get('observation',{}).get('label','日常状态检查结束')
+    if name == 'daily_status_observed' and not raw:
+        raw = event.get('observation',{}).get('label','日常状态检查结束')
     task = str(event.get('task') or event.get('mode') or '')
     label = task_label(task)
-    failure = any(k in name for k in ('error', 'failed', 'failure', 'disconnected', 'offline'))
-    pending = any(k in name for k in ('pending', 'skipped', 'stop', 'not_open', 'unavailable'))
-    if name.endswith(('summary', 'finished')) and event.get('result') not in (None, 0):
-        pending = True
-    diagnostic = json.dumps(event, ensure_ascii=False, default=str, sort_keys=True)
+    level = _event_level(name)
+    if level != 'error' and name.endswith(('summary', 'finished')) and event.get('result') not in (None, 0):
+        level = 'warning'
+    diagnostic = json.dumps(event, ensure_ascii=False, default=str, sort_keys=True) if include_diagnostic else ''
     suggestion = ''
-    if failure or pending:
-        message, suggestion = error_message(raw, '当前操作出现异常。' if failure else '当前任务保留待核实。')
-        if 'stop' in name and not failure:
-            message, suggestion = chinese_text(raw, EVENTS.get(name, '已停止，原断点保留。')), ''
-        level, debug = ('error' if failure else 'warning'), False
+    if level in ('error','warning'):
+        if 'stop' in name and level == 'warning':
+            message = chinese_text(raw, EVENTS.get(name, '已停止，原断点保留。'))
+        else:
+            message, suggestion = error_message(raw, '当前操作出现异常。' if level == 'error' else '当前任务保留待核实。')
     else:
-        message = chinese_text(raw, '') if raw else ''
-        debug = False
+        message = (chinese_text(raw, '') if raw else '') or EVENTS.get(name)
         if not message:
-            message = EVENTS.get(name, '')
-        if not message:
-            for suffix, title in (('_stage_started', '开始任务阶段'), ('_stage_finished', '任务阶段结束'),
-                                  ('_task_started', '开始执行'), ('_task_complete', '完成并核实'),
-                                  ('_waiting', '等待原操作结果')):
+            for suffix, title in _TITLES:
                 if name.endswith(suffix):
                     message = title + ('：' + label if label else '')
                     break
-        if not message:
-            message, debug = '已记录运行诊断。', True
-        level = 'debug' if debug else 'success' if any(k in name for k in ('complete', '_done', '_verified')) else 'info'
-    repeatable = name in ('account_bound', 'account_verified', 'identity_bound', 'combat_account_bound',
-                         'combat_account_bound_by_page', 'treasure_timer', 'daily_ranking_waiting_result_yield') or name.endswith('_waiting')
-    return dict(message=message, suggestion=suggestion, diagnostic=diagnostic, level=level,
-                debug=debug, task=task, task_label=label, repeatable=repeatable)
+            else:
+                message, level = '已记录运行诊断。', 'debug'
+    return dict(message=message, suggestion=suggestion, diagnostic=diagnostic, level=level, debug=level=='debug',
+                task=task, task_label=label, repeatable=name in _REPEAT or name.endswith('_waiting'))
 
 
 def describe_event(event):
     """Compatibility for legacy callers; error visibility never depends on language."""
-    row = present_event(event)
+    row = present_event(event, include_diagnostic=False)
     return row['message'], row['debug']

@@ -21,7 +21,8 @@ import hyol_scheduler as hs
 BACKEND_NAME = '拼图 忍术训练V2.1.exe'
 BACKEND_SHA256 = 'ffa2ca6cd1eb8c3cc4185bd8cd52b5d85e3d9ad6864d779e1295a548db3425be'
 SOURCE_PATH = Path.home() / 'Desktop' / '可用脚本' / BACKEND_NAME
-REQUIRED = ('启动', '中止', '保存设置', '拼图', '忍术修炼', '自动识别')
+OPTIONS = {'拼图': 1, '忍术修炼': 0, '自动识别': 1}
+REQUIRED = ('启动', '中止', '保存设置', *OPTIONS)
 
 
 def backend_path():
@@ -54,16 +55,14 @@ class NativeApi:
         self.u = ctypes.WinDLL('user32',use_last_error=True)
         self.k = ctypes.WinDLL('kernel32',use_last_error=True)
         self.callback = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
-        self.u.GetWindowTextW.argtypes = [wt.HWND, wt.LPWSTR, ctypes.c_int]
-        self.u.GetClassNameW.argtypes = [wt.HWND, wt.LPWSTR, ctypes.c_int]
-        self.u.GetParent.argtypes = [wt.HWND]
+        for fn in (self.u.GetWindowTextW, self.u.GetClassNameW):
+            fn.argtypes = [wt.HWND, wt.LPWSTR, ctypes.c_int]
+        for fn in (self.u.GetParent, self.u.GetDlgCtrlID, self.u.IsWindow, self.u.IsWindowEnabled):
+            fn.argtypes = [wt.HWND]
         self.u.GetParent.restype = wt.HWND
         self.u.GetWindowThreadProcessId.argtypes = [wt.HWND, ctypes.POINTER(wt.DWORD)]
         self.u.EnumWindows.argtypes = [self.callback, wt.LPARAM]
         self.u.EnumChildWindows.argtypes = [wt.HWND, self.callback, wt.LPARAM]
-        self.u.GetDlgCtrlID.argtypes = [wt.HWND]
-        self.u.IsWindow.argtypes = [wt.HWND]
-        self.u.IsWindowEnabled.argtypes = [wt.HWND]
         self.u.GetWindowLongW.argtypes = [wt.HWND,ctypes.c_int]
         self.u.ShowWindow.argtypes = [wt.HWND, ctypes.c_int]
         self.u.PostMessageW.argtypes = [wt.HWND,wt.UINT,wt.WPARAM,wt.LPARAM]
@@ -120,7 +119,7 @@ class NativeApi:
                       kind=name.value, identifier=self.u.GetDlgCtrlID(hwnd),
                       enabled=bool(self.u.IsWindowEnabled(hwnd)),visible=bool(self.u.IsWindowVisible(hwnd)),
                       own_visible=bool(self.u.GetWindowLongW(hwnd,-16)&0x10000000))
-        if query_state and name.value == 'Button' and result['text'] in ('拼图','忍术修炼','自动识别'):
+        if query_state and name.value == 'Button' and result['text'] in OPTIONS:
             result['checked'] = self.send(hwnd, 0xF0)
         if query_state and name.value == 'ComboBox':
             result['selection'] = self.send(hwnd, 0x147)
@@ -162,24 +161,24 @@ class NativeApi:
 
     def prepare_window(self, window):
         """Leave the host's introduction without issuing the script's Start."""
-        introductory=[row for row in self.children(window['hwnd'],query_state=False)
-                      if row['text']=='开始使用>>' and row.get('relative_visible',row['own_visible'])]
-        if len(introductory)>1:
-            raise hs.PendingError('原拼图脚本开始使用入口不唯一，未启动游戏')
-        if introductory:
-            self.click(introductory[0])
-            deadline=time.monotonic()+30
-            while time.monotonic()<deadline:
-                remaining=[row for row in self.children(window['hwnd'],query_state=False)
-                           if row['text']=='开始使用>>' and row.get('relative_visible',row['own_visible'])]
-                if not remaining:
-                    try:
-                        self.send(window['hwnd'],0,timeout_ms=250)
-                        return
-                    except hs.PendingError:
-                        pass
-                time.sleep(.1)
-            raise hs.PendingError('原拼图脚本介绍页仍在加载，未启动游戏')
+        def introductory():
+            return [row for row in self.children(window['hwnd'], query_state=False)
+                    if row['text']=='开始使用>>' and row.get('relative_visible', row['own_visible'])]
+        buttons = introductory()
+        hs.require_observation(len(buttons) <= 1, '原拼图脚本开始使用入口不唯一，未启动游戏')
+        if not buttons:
+            return
+        self.click(buttons[0])
+        deadline = time.monotonic()+30
+        while time.monotonic() < deadline:
+            if not introductory():
+                try:
+                    self.send(window['hwnd'], 0, timeout_ms=250)
+                    return
+                except hs.PendingError:
+                    pass
+            time.sleep(.1)
+        raise hs.PendingError('原拼图脚本介绍页仍在加载，未启动游戏')
 
     def windows(self):
         items = []
@@ -188,7 +187,7 @@ class NativeApi:
             if self.window_text(hwnd) == '拼图 忍术训练V2.1':
                 row = self.describe(hwnd,query_state=False)
                 controls = self.children(hwnd,query_state=False)
-                if all(any(c['text'] == label for c in controls) for label in REQUIRED):
+                if set(REQUIRED).issubset(c['text'] for c in controls):
                     row['controls'] = controls
                     row['path'] = self.process_path(row['pid'])
                     items.append(row)
@@ -203,8 +202,7 @@ class NativeApi:
                         ('parent', wt.DWORD), ('priority', wt.LONG), ('flags', wt.DWORD),
                         ('exe', wt.WCHAR * 260)]
         snapshot = self.k.CreateToolhelp32Snapshot(2, 0)
-        if snapshot == ctypes.c_void_p(-1).value:
-            raise hs.PendingError('拼图程序的子进程归属无法核实')
+        hs.require_observation(snapshot != ctypes.c_void_p(-1).value, '拼图程序的子进程归属无法核实')
         parents = {}
         try:
             entry = Entry(size=ctypes.sizeof(Entry))
@@ -248,11 +246,9 @@ class NativeApi:
 
     def assign(self, job, pid):
         handle = self.k.OpenProcess(0x100 | 0x1 | 0x1000, False, pid)
-        if not handle:
-            raise hs.PendingError('无法控制拼图程序的完整进程树')
+        hs.require_observation(handle, '无法控制拼图程序的完整进程树')
         try:
-            if not self.k.AssignProcessToJobObject(job, handle):
-                raise hs.PendingError('拼图程序子进程无法纳入急停，未启动解题')
+            hs.require_observation(self.k.AssignProcessToJobObject(job, handle), '拼图程序子进程无法纳入急停，未启动解题')
         finally:
             self.k.CloseHandle(handle)
 
@@ -301,9 +297,8 @@ class NativeApi:
             raise hs.PendingError('拼图程序控件发生变化，停止发送命令')
         if control['text']=='开始使用>>':
             parent=self.u.GetParent(control['hwnd'])
-            if not self.u.PostMessageW(parent,0x111,control['identifier'],control['hwnd']):
-                raise hs.PendingError('原拼图脚本介绍页命令未送达，未启动游戏')
-        elif control['text'] in ('拼图', '忍术修炼', '自动识别'):
+            hs.require_observation(self.u.PostMessageW(parent,0x111,control['identifier'],control['hwnd']), '原拼图脚本介绍页命令未送达，未启动游戏')
+        elif control['text'] in OPTIONS:
             self.send(control['hwnd'], 0xF5)  # BM_CLICK updates both check state and script variables.
         else:
             parent = self.u.GetParent(control['hwnd'])
@@ -349,8 +344,7 @@ class NativeApi:
             deadline = time.monotonic() + 2
             for _, handle in handles:
                 milliseconds = max(0, round((deadline-time.monotonic())*1000))
-                if self.k.WaitForSingleObject(handle, milliseconds) != 0:
-                    raise hs.PendingError('拼图解题进程急停尚未确认；禁止切换账号')
+                hs.require_observation(self.k.WaitForSingleObject(handle, milliseconds) == 0, '拼图解题进程急停尚未确认；禁止切换账号')
             return dict(members=members, all_exited=True, mouse_released=True)
         finally:
             for _, handle in handles:
@@ -374,45 +368,44 @@ class PuzzleScriptSession:
 
     def _permit(self):
         self.s.check_input_pause()
-        if self.s.no_content_clicks:
-            raise hs.PendingError('本次调用禁止内容操作，未启动拼图程序')
+        hs.require_observation(not self.s.no_content_clicks, '本次调用禁止内容操作，未启动拼图程序')
 
     def _controls(self):
         items = self.api.children(self.window['hwnd'])
-        mapping = {}
-        for label in REQUIRED:
-            matched = [item for item in items if item['text'] == label and item['kind'] == 'Button']
-            if len(matched) != 1:
+        mapping = dict.fromkeys(REQUIRED)
+        for item in items:
+            label = item['text']
+            if label in mapping and item['kind'] == 'Button':
+                # None is unseen. A duplicate stays invalid even on a third match.
+                mapping[label] = item if mapping[label] is None else False
+        for label, control in mapping.items():
+            if not control:
                 raise hs.PendingError('拼图程序控件无法唯一识别：' + label)
-            mapping[label] = matched[0]
-        if any(not self.api.contained(self.job, control['pid']) for control in mapping.values()):
-            raise hs.PendingError('拼图运行控件未全部纳入急停进程树')
+        hs.pending_if(any(not self.api.contained(self.job, control['pid']) for control in mapping.values()), '拼图运行控件未全部纳入急停进程树')
         return mapping, items
+
+    def _verify_preview(self, missing):
+        frame = self.s.content_guard(self.account, ['puzzle_game_anchor.bmp'], anchor_threshold=.95)
+        require_account_tab(self.s, self.account, frame)
+        hs.require_observation(hs.visible(self.s, 'puzzle_game_start.bmp', hs.VIEW, frame, .95), missing)
 
     def __enter__(self):
         try:
             self._permit()
-            frame = self.s.content_guard(self.account, ['puzzle_game_anchor.bmp'], anchor_threshold=.95)
-            require_account_tab(self.s, self.account, frame)
-            if not self.s.template('puzzle_game_start.bmp', hs.VIEW, frame, threshold=.95)[0]:
-                raise hs.PendingError('必须先进入开始拼图的界面；未启动或接管原程序')
+            self._verify_preview('必须先进入开始拼图的界面；未启动或接管原程序')
             self.executable = verify_executable(self.executable)
             existing = self.api.windows()
-            trusted = [row for row in existing if Path(row['path']).resolve() in
-                       (self.executable, SOURCE_PATH.resolve())]
-            if len(trusted) != len(existing):
+            if any(Path(row['path']).resolve() not in (self.executable, SOURCE_PATH.resolve()) for row in existing):
                 # An unknown copy can still click the same shared game surface.
                 # Never start a second solver while its input ownership is unclear.
                 raise hs.PendingError('发现来源不明的拼图脚本窗口；请先关闭原程序，避免多个脚本同时控制游戏')
-            if len(trusted) > 1:
-                raise hs.PendingError('存在多个拼图程序窗口，无法确定解题控制权')
+            hs.require_observation(len(existing) <= 1, '存在多个拼图程序窗口，无法确定解题控制权')
             self.job = self.api.create_job()
-            if trusted:
-                self.window = trusted[0]
+            if existing:
+                self.window = existing[0]
                 verify_executable(self.window['path'])
                 tree = self.api.process_tree(self.window['pid'])
-                if any(item['pid'] not in tree for item in self.window['controls']):
-                    raise hs.PendingError('拼图控件的进程归属不明，未接管其他脚本')
+                hs.pending_if(any(item['pid'] not in tree for item in self.window['controls']), '拼图控件的进程归属不明，未接管其他脚本')
                 # Assign the parent first so any new descendants inherit the job.
                 for pid in [self.window['pid']] + sorted(tree-{self.window['pid']}):
                     self._permit()
@@ -427,8 +420,7 @@ class PuzzleScriptSession:
                         self.window = matched[0]
                         break
                     self.s.wait_interruptible(.1)
-                if not self.window:
-                    raise hs.PendingError('拼图自动识别控件加载超时，未启动解题')
+                hs.require_observation(self.window, '拼图自动识别控件加载超时，未启动解题')
             prepare=getattr(self.api,'prepare_window',None)
             if callable(prepare):
                 self._permit()
@@ -442,13 +434,11 @@ class PuzzleScriptSession:
                 if controls[label]['checked'] != 1:
                     self.api.click(controls[label])
             controls, items = self._controls()
-            if (controls['拼图']['checked'] != 1 or controls['忍术修炼']['checked'] != 0
-                    or controls['自动识别']['checked'] != 1):
-                raise hs.PendingError('拼图/自动识别选项未确认；未启动游戏')
+            hs.pending_if(any(controls[name]['checked'] != state for name, state in OPTIONS.items()),
+                          '拼图/自动识别选项未确认；未启动游戏')
             grids = [item for item in items if item['kind'] == 'ComboBox'
                      and item.get('items') == ['4×4', '5×5', '6×6']]
-            if len(grids) != 1 or grids[0]['enabled']:
-                raise hs.PendingError('自动识别未接入难度选择，未启动解题')
+            hs.require_observation(len(grids) == 1 and not grids[0]['enabled'], '自动识别未接入难度选择，未启动解题')
             self._permit()
             self.api.click(controls['保存设置'])
             self.api.hide(self.window['hwnd'])
@@ -494,10 +484,7 @@ class PuzzleScriptSession:
     def start(self):
         self._permit()
         hs.Win32.activate(self.s.hwnd)
-        frame = self.s.content_guard(self.account, ['puzzle_game_anchor.bmp'], anchor_threshold=.95)
-        require_account_tab(self.s, self.account, frame)
-        if not self.s.template('puzzle_game_start.bmp', hs.VIEW, frame, threshold=.95)[0]:
-            raise hs.PendingError('必须先进入开始拼图的界面；未发送启动命令')
+        self._verify_preview('必须先进入开始拼图的界面；未发送启动命令')
         controls, _ = self._controls()
         self.geometry = self.api.geometry(self.s.hwnd)
         self.check_running()
