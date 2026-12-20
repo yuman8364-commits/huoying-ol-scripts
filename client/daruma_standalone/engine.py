@@ -1,6 +1,7 @@
 """Finite Daruma workflow, isolated from DailyRunner and the weekend scheduler."""
 from __future__ import annotations
 
+from collections import deque
 from datetime import datetime
 from pathlib import Path
 import threading
@@ -9,13 +10,15 @@ import time
 import numpy as np
 from PIL import Image
 
+from hyol_daruma import CATALOGUE_ARROWS, MENU, _catalogue_arrow_enabled
+
 from .journal import Journal, atomic_json
 from .runtime import Desktop, RUNTIME
 from .trace import REWARDS, crop_roi, save_trace, measured_latency
-from .vision import (BAR, BOTTOM, CLOSE, START, TRACE,
+from .vision import (BAR, BOTTOM, CLOSE, HOTSPOT, START, TRACE,
                      Pending, Stopped, bottom_bounds, dispatch_at, estimate_motion,
-                     f1, flame_columns, judgment_from_frames, layer_count, perfect_zone, binding_matches,
-                     moving_column)
+                     flame_columns, judgment_from_columns, judgment_from_frames,
+                     layer_count, perfect_zone, binding_matches, moving_column)
 
 
 class DarumaRunner:
@@ -54,27 +57,22 @@ class DarumaRunner:
         try:
             with desktop:
                 frame = desktop.capture()
-                page = desktop.vision.page(frame)
                 if readonly:
                     return self.inspect_frame(desktop, frame)
-                if self.expected_binding is not None and not binding_matches(self.expected_binding, desktop.binding):
-                    raise Pending('当前账号与本次指定的测试账号不符，未开始挑战')
-                self.journal = Journal(self.root, desktop.binding, self.sink)
-                desktop.journal = self.journal
-                saved = self.journal.data['binding']
-                if (saved['session'] != desktop.binding['session']
-                        or f1(np.asarray(saved['identity'], bool),
-                              np.asarray(desktop.binding['identity'], bool)) < .94):
-                    raise Pending('独立断点与当前角色不一致；未导入旧主脚本记录')
+                page = desktop.vision.page(frame)
+                Pending.when(self.expected_binding is not None and not binding_matches(self.expected_binding, desktop.binding),
+                             '当前账号与本次指定的测试账号不符，未开始挑战')
+                self.journal = desktop.journal = Journal(self.root, desktop.binding, self.sink)
+                Pending.when(not binding_matches(self.journal.data['binding'], desktop.binding),
+                             '独立断点与当前角色不一致；未导入旧主脚本记录')
                 day = datetime.now().date().isoformat()
-                if self.journal.data.get('day', day) != day:
-                    raise Pending('独立断点已经跨日，先核实原局；不自动重开')
-                if self.journal.data['status'] == 'new' and page not in ('ready', 'playing', 'over', 'weekend'):
-                    raise Pending('请先打开指定账号的达摩挑战页或周末福利达摩页')
+                Pending.when(self.journal.data.get('day', day) != day, '独立断点已经跨日，先核实原局；不自动重开')
+                Pending.when(self.journal.data['status'] == 'new' and page not in ('ready', 'playing', 'over', 'weekend'),
+                             '请先打开指定账号的达摩挑战页或周末福利达摩页')
                 self.journal.save(status='running', day=day, reason='')
                 if self.round_limit is not None:
-                    if type(self.round_limit) is not int or self.round_limit < 1 or not self.quantity_request_id:
-                        raise Pending('达摩数量请求无效，未消耗新机会')
+                    Pending.when(type(self.round_limit) is not int or self.round_limit < 1 or not self.quantity_request_id,
+                                 '达摩数量请求无效，未消耗新机会')
                     requests = dict(self.journal.data.get('quantity_requests', {}))
                     requests.setdefault(self.quantity_request_id, dict(
                         base_round=max(0,int(self.journal.data.get('round',0))
@@ -86,12 +84,11 @@ class DarumaRunner:
                 self.emit('bound', hwnd=self.hwnd, tab_x=desktop.binding['tab_x'],
                           binding_key=desktop.binding['key'], checkpoint=str(self.journal.path))
                 self.drive()
+                result = dict(checkpoint=str(self.journal.path), content_clicks=desktop.content_clicks)
                 if self.quantity_satisfied:
                     return dict(status='request_satisfied', reason='本次修行录完整局数已满足，日常剩余奖励保持实读',
-                                checkpoint=str(self.journal.path), content_clicks=desktop.content_clicks,
-                                quantity_request_id=self.quantity_request_id)
-                return dict(status='done', reason='剩余奖励已正向核实为0，停留活动界面',
-                            checkpoint=str(self.journal.path), content_clicks=desktop.content_clicks)
+                                **result, quantity_request_id=self.quantity_request_id)
+                return dict(status='done', reason='剩余奖励已正向核实为0，停留活动界面', **result)
         except (Pending, KeyboardInterrupt) as exc:
             status = 'stopped' if isinstance(exc, (Stopped, KeyboardInterrupt)) else 'pending'
             return self.finish_failure(desktop, status, exc)
@@ -105,8 +102,11 @@ class DarumaRunner:
                               content_clicks=desktop.content_clicks)
             report['checkpoint'] = str(self.journal.path)
         report.update(status=status, reason=str(reason))
+        return self._report(desktop, report, 'finished')
+
+    def _report(self, desktop, report, event):
         atomic_json(Path(report['report_path']), {**report, 'binding': desktop.binding})
-        self.emit('finished', **report)
+        self.emit(event, **report)
         return report
 
     def inspect_frame(self, desktop, frame):
@@ -119,35 +119,30 @@ class DarumaRunner:
                 report['perfect_zone'] = perfect_zone(np.asarray(frame.crop(BAR)))
         elif page == 'weekend':
             report['remaining'] = desktop.vision.digit(frame, 'reward')
-        atomic_json(Path(report['report_path']), {**report, 'binding': desktop.binding})
-        self.emit('observation', **report)
-        return report
+        return self._report(desktop, report, 'observation')
 
-    def stable_game(self, timeout=4, *, wait_for_change_from=None):
+    def _pages(self, timeout):
         deadline = time.monotonic()+timeout
-        previous = None
-        last_stable = None
-        last_reason = '达摩页面未稳定'
         while time.monotonic() < deadline:
             frame = self.desktop.capture()
-            page = self.desktop.vision.page(frame)
-            if page not in ('ready', 'playing', 'over'):
-                raise Pending(f'当前页面不是达摩挑战：{page}')
+            yield self.desktop.vision.page(frame), frame
+
+    def stable_game(self, timeout=4, *, wait_for_change_from=None):
+        previous = last_stable = None
+        last_reason = '达摩页面未稳定'
+        for page, frame in self._pages(timeout):
+            Pending.when(page not in ('ready', 'playing', 'over'), f'当前页面不是达摩挑战：{page}')
             try:
                 observation = (page, layer_count(frame), self.desktop.vision.digit(frame, 'chance'))
             except Pending as exc:
                 last_reason = str(exc)
-                previous = None
-                last_stable = None
+                previous = last_stable = None
                 self.desktop.wait(.15)
                 continue
-            if previous == observation:
-                last_stable = observation, frame
-                if (wait_for_change_from is None or observation[1] != wait_for_change_from
-                        or page == 'over'):
-                    return observation, frame
-            else:
-                last_stable = None
+            last_stable = (observation, frame) if previous == observation else None
+            if last_stable and (wait_for_change_from is None or observation[1] != wait_for_change_from
+                                or page == 'over'):
+                return last_stable
             previous = observation
             self.desktop.wait(.06 if wait_for_change_from is not None else .12)
         if last_stable is not None and wait_for_change_from is not None:
@@ -159,30 +154,24 @@ class DarumaRunner:
         obscured = 0
         while True:
             frame = frame if frame is not None else self.desktop.capture()
-            if self.desktop.vision.page(frame) != 'playing':
-                raise Pending('敲击前页面变化；未发送新的敲击')
+            Pending.when(self.desktop.vision.page(frame) != 'playing', '敲击前页面变化；未发送新的敲击')
             try:
                 count = layer_count(frame)
             except Pending:
                 obscured += 1
-                if time.perf_counter() >= deadline:
-                    raise Pending('奖励栏持续遮挡，7秒内无法核实；未发送新的敲击')
+                Pending.when(time.perf_counter() >= deadline, '奖励栏持续遮挡，7秒内无法核实；未发送新的敲击')
                 self.desktop.wait(.10)
                 frame = None
                 continue
-            if count != layers:
-                raise Pending('敲击前层数变化；未发送新的敲击')
+            Pending.when(count != layers, '敲击前层数变化；未发送新的敲击')
             if obscured:
                 self.emit('occlusion_cleared', frames=obscured)
             return frame, bool(obscured)
 
     def stable_reward(self):
         previous = None
-        deadline = time.monotonic()+4
-        while time.monotonic() < deadline:
-            frame = self.desktop.capture()
-            if self.desktop.vision.page(frame) != 'weekend':
-                raise Pending('剩余奖励只能从已确认的周末福利页读取')
+        for page, frame in self._pages(4):
+            Pending.when(page != 'weekend', '剩余奖励只能从已确认的周末福利页读取')
             try:
                 count = self.desktop.vision.digit(frame, 'reward')
             except Pending:
@@ -191,24 +180,20 @@ class DarumaRunner:
                 continue
             if count == 0 and not self.desktop.vision.reward_completed(frame):
                 previous = None
-                self.desktop.wait(.20)
-                continue
-            if previous == count:
+            elif previous == count:
                 evidence = self.journal.evidence(frame, 'reward_'+str(count))
                 self.progress('reward_verified', remaining=count, remaining_estimate=count,
                               reward_needs_check=False, reward_check_round=int(self.journal.data['round']),
                               reward_evidence=evidence)
                 return count
-            previous = count
+            else:
+                previous = count
             self.desktop.wait(.20)
         raise Pending('剩余奖励数字不明确，不能推断为0')
 
     def wait_page(self, expected, seconds=8):
-        deadline = time.monotonic()+seconds
         last = None
-        while time.monotonic() < deadline:
-            frame = self.desktop.capture()
-            page = self.desktop.vision.page(frame)
+        for page, frame in self._pages(seconds):
             if page in expected and page == last:
                 return page, frame
             last = page
@@ -217,14 +202,12 @@ class DarumaRunner:
 
     def click_template(self, name, roi, offset, allowed, expected, kind, *, threshold=.93, frame_predicate=None):
         frame = self.desktop.capture()
-        if self.desktop.vision.page(frame) not in allowed:
-            raise Pending(f'{kind} 操作前页面不符')
-        if frame_predicate is not None and not frame_predicate(frame):
-            raise Pending('活动目录在操作前发生变化，未发送点击')
+        page = self.desktop.vision.page(frame)
+        Pending.when(page not in allowed, f'{kind} 操作前页面不符')
+        Pending.when(frame_predicate is not None and not frame_predicate(frame), '活动目录在操作前发生变化，未发送点击')
         matched, _score, x, y = self.desktop.vision.match(frame, name, roi, threshold)
-        if not matched:
-            raise Pending(f'{kind} 按钮未可靠定位')
-        self.journal.begin(kind, expected=list(expected), before_page=self.desktop.vision.page(frame),
+        Pending.when(not matched, f'{kind} 按钮未可靠定位')
+        self.journal.begin(kind, expected=list(expected), before_page=page,
                            before_evidence=self.journal.evidence(frame, kind+'_before'))
         self.desktop.pulse((x+offset[0], y+offset[1]))
         _page, after = self.wait_page(expected)
@@ -237,44 +220,36 @@ class DarumaRunner:
                                 ('weekend', 'field', 'home'), 'close_game')
             page = self.desktop.vision.page(self.desktop.capture())
         if page in ('field', 'home'):
-            self.click_template('daruma_hotspot.bmp', (450, 69, 550, 145), (27, 27),
+            self.click_template('daruma_hotspot.bmp', HOTSPOT, (27, 27),
                                 (page,), ('menu',), 'open_hotspot')
             page = 'menu'
         if page == 'menu':
-            self.select_weekend()
-            page = 'weekend'
-        if page != 'weekend':
-            raise Pending('无法从当前已核实页面进入周末福利；未强制回村')
+            return self.select_weekend()
+        Pending.when(page != 'weekend', '无法从当前已核实页面进入周末福利；未强制回村')
 
     def select_weekend(self):
-        from hyol_anniversary import color_fraction
-        vision=self.desktop.vision;menu=(475,340,690,745);visited=set()
+        from hyol_anniversary import name
+        vision, visited = self.desktop.vision, set()
         core='daruma_weekend_menu_core.bmp'
         for number in range(4):
             frame=self.desktop.capture()
-            if vision.visible(frame,core,menu,.95):
-                self.click_template(core,menu,(30,8),('menu',),('weekend',),'open_weekend',threshold=.95)
+            if vision.visible(frame,core,MENU,.95):
+                self.click_template(core,MENU,(30,8),('menu',),('weekend',),'open_weekend',threshold=.95)
                 return
-            if not vision.catalogue(frame):
-                raise Pending('周末活动目录未核实，未翻页')
-            signature=frame.crop(menu).tobytes();selected=None
-            for key,roi in (('list_down',(595,753,645,800)),('list_up',(515,753,565,800))):
-                asset='anniversary_'+key+'_20261105.bmp'
-                def enabled(fresh, asset=asset,roi=roi):
-                    matched,_score,x,y=vision.match(fresh,asset,roi,.98)
-                    if not matched:return False
-                    with Image.open(vision.asset(asset)) as marker:w,h=marker.size
-                    return color_fraction(fresh,(x,y,x+w,y+h),'gold')>.04
-                if (signature,key) not in visited and enabled(frame):
-                    selected=(key,asset,roi,enabled);break
-            if selected is None:raise Pending('活动目录没有可核实的翻页入口，未找到周末活动')
-            key,asset,roi,enabled=selected;visited.add((signature,key))
-            self.click_template(asset,roi,(12,12),('menu',),('menu',),'catalogue_'+key,threshold=.98,
+            Pending.when(not vision.catalogue(frame), '周末活动目录未核实，未翻页')
+            signature = frame.crop(MENU).tobytes()
+            for key, roi in CATALOGUE_ARROWS:
+                if (signature, key) not in visited and _catalogue_arrow_enabled(vision, key, roi, frame, standalone=True):
+                    break
+            else:
+                raise Pending('活动目录没有可核实的翻页入口，未找到周末活动')
+            visited.add((signature,key))
+            self.click_template(name(key),roi,(12,12),('menu',),('menu',),'catalogue_'+key,threshold=.98,
                 frame_predicate=lambda fresh:vision.catalogue(fresh)
-                    and fresh.crop(menu).tobytes()==signature and enabled(fresh))
+                    and fresh.crop(MENU).tobytes()==signature
+                    and _catalogue_arrow_enabled(vision, key, roi, fresh, standalone=True))
             self.desktop.wait(.3)
-            if self.desktop.capture().crop(menu).tobytes()==signature:
-                raise Pending('活动目录翻页未推进，保留原动作，不重复点击')
+            Pending.when(self.desktop.capture().crop(MENU).tobytes()==signature, '活动目录翻页未推进，保留原动作，不重复点击')
         raise Pending('活动目录翻页后仍未找到周末活动')
 
     def reconcile(self):
@@ -285,8 +260,7 @@ class DarumaRunner:
         if kind == 'strike':
             if self.desktop.vision.page(self.desktop.capture()) == 'weekend':
                 remaining = self.stable_reward()
-                if remaining != 0:
-                    raise Pending('上次敲击未决且当前已离开挑战页；奖励未归零，保留原动作')
+                Pending.when(remaining != 0, '上次敲击未决且当前已离开挑战页；奖励未归零，保留原动作')
                 self.journal.resolve('superseded_by_verified_reward_zero',
                     state=dict(round_active=False, layer_details_incomplete=True),
                     evidence=self.journal.data['reward_evidence'], replayed=False)
@@ -312,11 +286,7 @@ class DarumaRunner:
             return
         if (self.round_limit is not None and self._quantity_met()
                 and not self.journal.data.get('intent') and not self.journal.data.get('round_active')):
-            self.open_activity()
-            self.stable_reward()
-            self.quantity_satisfied = True
-            self.progress('request_satisfied',status='pending',round_active=False)
-            return
+            return self._finish_quantity()
         self.refresh_calibration()
         while True:
             self.desktop.check_stop()
@@ -325,22 +295,18 @@ class DarumaRunner:
             if verified is not None:
                 (page, count, chance), frame = verified
             else:
-                frame = self.desktop.capture()
-                page = self.desktop.vision.page(frame)
+                page = self.desktop.vision.page(self.desktop.capture())
+                if page in ('playing', 'over'):
+                    (_, count, chance), frame = self.stable_game()
             if page == 'playing':
-                if verified is None:
-                    (page, count, chance), frame = self.stable_game()
                 if rec.get('round_active'):
-                    if count != rec['layers']:
-                        raise Pending('当前层数与独立断点不一致，不能猜测上次结果')
+                    Pending.when(count != rec['layers'], '当前层数与独立断点不一致，不能猜测上次结果')
                 else:
                     self.progress('adopted_round', layers=count, chance=chance, round_active=True,
                                   round=int(rec['round'])+1, adopted=True, retries=0)
                 self.play_layer(frame)
                 continue
             if page == 'over':
-                if verified is None:
-                    (page, count, chance), frame = self.stable_game()
                 results = list(rec.get('round_results', []))
                 if not any(r['round'] == rec['round'] for r in results):
                     results.append(dict(round=rec['round'], layers=count, six_icons_verified=count == 6))
@@ -350,36 +316,34 @@ class DarumaRunner:
                               round_results=results, remaining_estimate=allowance, reward_needs_check=True,
                               six_icons_verified=count == 6, game_over_verified=True)
                 if self.round_limit is not None and self._quantity_met():
-                    self.open_activity()
-                    self.stable_reward()
-                    self.quantity_satisfied = True
-                    self.progress('request_satisfied', status='pending', round_active=False)
-                    return
+                    return self._finish_quantity()
                 if chance > 0 and allowance is not None and allowance > 0:
                     self.progress('restart_round')
                     self.start_round()
                     continue
-                self.open_activity()
-            elif page == 'ready':
+            elif page == 'ready' and rec.get('reward_checked_for_start'):
                 # Read the activity reward counter before spending a new chance.
-                if rec.get('reward_checked_for_start'):
-                    self.start_round()
-                    continue
-                self.open_activity()
-            elif page in ('field', 'home', 'menu'):
-                self.open_activity()
-            elif page != 'weekend':
+                self.start_round()
+                continue
+            elif page not in ('ready', 'field', 'home', 'menu', 'weekend'):
                 raise Pending(f'未知页面 {page}，已保留现场')
+            if page != 'weekend':
+                self.open_activity()
             remaining = self.stable_reward()
             if remaining == 0:
                 self.progress('done', status='done', round_active=False, zero_verified=True,
                               zero_evidence=self.journal.data['reward_evidence'])
                 return
-            if rec.get('chance') == 0 and not rec.get('round_active'):
-                raise Pending(f'当前局已结束，奖励还剩{remaining}，今日机会已耗尽')
+            Pending.when(rec.get('chance') == 0 and not rec.get('round_active'), f'当前局已结束，奖励还剩{remaining}，今日机会已耗尽')
             self.click_template('daruma_go.bmp', (1190, 635, 1330, 710), (47, 18),
                                 ('weekend',), ('ready',), 'go_game')
             self.progress('ready', reward_checked_for_start=True, round_active=False)
+
+    def _finish_quantity(self):
+        self.open_activity()
+        self.stable_reward()
+        self.quantity_satisfied = True
+        self.progress('request_satisfied', status='pending', round_active=False)
 
     def _quantity_met(self):
         request = self.journal.data.get('quantity_requests', {}).get(self.quantity_request_id, {})
@@ -399,15 +363,11 @@ class DarumaRunner:
 
     def start_round(self):
         (page, count, chance), frame = self.stable_game()
-        if page not in ('ready', 'over') or (page == 'ready' and count != 0):
-            raise Pending('开始前页面或奖励图标不符，不消耗机会')
-        if chance <= 0:
-            raise Pending('没有新的挑战机会，未点击开始')
-        if not self.round_allowance():
-            raise Pending('缺少已核实的剩余奖励，不开始新局')
+        Pending.when(page not in ('ready', 'over') or (page == 'ready' and count != 0), '开始前页面或奖励图标不符，不消耗机会')
+        Pending.when(chance <= 0, '没有新的挑战机会，未点击开始')
+        Pending.when(not self.round_allowance(), '缺少已核实的剩余奖励，不开始新局')
         ok, _score, x, y = self.desktop.vision.match(frame, 'daruma_start.bmp', START)
-        if not ok:
-            raise Pending('达摩开始按钮未确认')
+        Pending.when(not ok, '达摩开始按钮未确认')
         intent = self.journal.begin('start', chance_before=chance, expected=['playing', 'over'],
                                     before_evidence=self.journal.evidence(frame, 'start_before'))
         self.desktop.pulse((x+105, y+46))
@@ -416,8 +376,7 @@ class DarumaRunner:
     def verify_start(self, intent):
         self.wait_page(('playing', 'over'))
         (page, count, chance), frame = self.stable_game()
-        if page != 'playing' or count != 0 or chance != intent['chance_before']-1:
-            raise Pending('开始后的页面和机会变化未对账，不重复点击开始')
+        Pending.when(page != 'playing' or count != 0 or chance != intent['chance_before']-1, '开始后的页面和机会变化未对账，不重复点击开始')
         state = dict(chance=chance, layers=count, round_active=True, adopted=False,
                      round=int(self.journal.data['round'])+1, retries=0, reward_checked_for_start=False)
         self.journal.resolve('started', state=state, evidence=self.journal.evidence(frame, 'start_verified'))
@@ -425,38 +384,35 @@ class DarumaRunner:
         self.motion_samples = []
         self.progress('playing', **state)
 
+    def _probe_bottom(self, point):
+        self.desktop.move(point)
+        self.desktop.wait(.04)
+        return bottom_bounds(self.desktop.roi(BOTTOM)[0])
+
     def select_bottom(self):
         for probe in ((1045, 645), (995, 645), (1090, 645), (950, 645), (1140, 645)):
-            self.desktop.move(probe)
-            self.desktop.wait(.04)
-            pixels, _, _ = self.desktop.roi(BOTTOM)
-            bounds = bottom_bounds(pixels)
+            bounds = self._probe_bottom(probe)
             if bounds is None:
                 continue
             centre = round(sum(bounds)/2)
             side = self.journal.data.get('side', 'left')
             point = (centre + (20 if side == 'right' else -20), 650)
-            self.desktop.move(point)
-            self.desktop.wait(.04)
-            pixels, _, _ = self.desktop.roi(BOTTOM)
-            confirmed = bottom_bounds(pixels)
+            confirmed = self._probe_bottom(point)
             if confirmed and abs(sum(confirmed)/2-centre) <= 6:
                 return confirmed, point
         raise Pending('最下层圆柱和选中轮廓无法可靠定位；未敲击')
 
     def play_layer(self, before):
         rec = self.journal.data
-        if rec['layers'] >= 6:
-            raise Pending('六个图标已齐，等待结算核实，禁止继续敲击')
-        if rec['retries'] > 2 or rec.get('correction_exhausted'):
-            raise Pending('本层已自动纠正两次，保留现场')
+        Pending.when(rec['layers'] >= 6, '六个图标已齐，等待结算核实，禁止继续敲击')
+        Pending.when(rec['retries'] > 2 or rec.get('correction_exhausted'), '本层已自动纠正两次，保留现场')
         self.progress('select_bottom')
         bounds, point = self.select_bottom()
         deadline = time.perf_counter()+7
         before, _ = self.playing_frame(rec['layers'], deadline=deadline)
         evidence = self.journal.evidence(before, 'layer_before')
         zone = None
-        samples, velocities = list(self.motion_samples), []
+        samples, velocities = deque(self.motion_samples, maxlen=48), deque(maxlen=4)
         metrics = dict(frames=0, unique_positions=0, fits=0, unstable_velocity=0, rejected_predictions=0)
         self.progress('timing')
         last_full = time.perf_counter()
@@ -472,8 +428,7 @@ class DarumaRunner:
                 last_full = time.perf_counter()
             pixels, at, elapsed = self.desktop.roi(BAR)
             metrics['frames'] += 1
-            columns = flame_columns(pixels)
-            column = moving_column(columns, rec.get('judgment_x'))
+            column = moving_column(flame_columns(pixels), rec.get('judgment_x'))
             if column is None:
                 samples.clear()
                 velocities.clear()
@@ -492,7 +447,6 @@ class DarumaRunner:
                 continue
             metrics['unique_positions'] += 1
             samples.append((at, column, elapsed))
-            samples = samples[-48:]
             motion = estimate_motion(samples)
             if motion is None:
                 self.desktop.wait(.004)
@@ -502,7 +456,6 @@ class DarumaRunner:
                 noise=motion.noise, capture_ms=motion.capture_seconds*1000, samples=motion.sample_count,
                 span=at-samples[0][0], zone=zone)
             velocities.append(motion.velocity)
-            velocities = velocities[-4:]
             if len(velocities) < 4 or max(velocities)-min(velocities) > 25:
                 metrics['unstable_velocity'] += 1
                 continue
@@ -536,60 +489,63 @@ class DarumaRunner:
         if not trace or not Path(trace).is_file() or self.journal.data.get('calibrated_action') == action['id']:
             return
         with np.load(trace, allow_pickle=False) as recording:
-            judgment = judgment_from_frames(list(recording['frames']), tuple(action['zone']), tuple(recording['roi']))
+            judgment = judgment_from_frames(recording['frames'], tuple(action['zone']), tuple(recording['roi']))
         if judgment is not None:
-            latency, history = measured_latency(self.journal.data, action, judgment)
-            self.journal.save(latency=latency, latency_history=history, judgment_x=judgment,
-                              calibrated_action=action['id'])
-            self.emit('timing_measured', judgment_x=judgment, latency=latency, trace=trace)
+            self._calibrate(action, judgment, trace)
+
+    def _calibrate(self, action, judgment, trace):
+        latency, history = measured_latency(self.journal.data, action, judgment)
+        self.journal.save(latency=latency, latency_history=history, judgment_x=judgment,
+                          calibrated_action=action['id'])
+        self.emit('timing_measured', judgment_x=judgment, latency=latency, trace=trace)
 
     def record_trace(self, intent):
-        bars, bottoms, rewards, times, durations = [], [], [], [], []
+        samples, times, columns = [], [], []
         path = self.journal.directory/('trace_'+intent['id']+'.npz')
         self.journal.data['intent']['trace'] = str(path)
         self.journal.save()
         deadline = time.perf_counter()+.75
         previous_bounds = None
-        before_bottom = np.asarray(Image.open(intent['before_evidence']).crop(BOTTOM), dtype=np.int16)
+        with Image.open(intent['before_evidence']) as image:
+            before_bottom = np.asarray(image.crop(BOTTOM), dtype=np.int16)
         self.motion_samples = []
         try:
             while time.perf_counter() < deadline:
-                pixels, at, _elapsed = self.desktop.roi(TRACE)
-                bars.append(crop_roi(pixels, BAR))
-                bottoms.append(crop_roi(pixels, BOTTOM))
-                rewards.append(crop_roi(pixels, REWARDS))
+                pixels, at, elapsed = self.desktop.roi(TRACE)
+                bar, bottom, reward = (crop_roi(pixels, area) for area in (BAR, BOTTOM, REWARDS))
+                samples.append((bar, bottom, reward, elapsed))
                 times.append(at)
-                durations.append(_elapsed)
+                columns.append(flame_columns(bar))
                 if intent['before_layers'] < 5:
                     try:
-                        count = layer_count(Image.fromarray(rewards[-1]), origin=REWARDS[:2])
+                        count = layer_count(reward, origin=REWARDS[:2])
                     except Pending:
                         count = None
-                    bounds = bottom_bounds(bottoms[-1])
-                    judgment = judgment_from_frames(bars, tuple(intent['zone']), roi=BAR)
-                    changed = float(np.abs(before_bottom-bottoms[-1].astype(np.int16)).mean()) >= 4
+                    bounds = bottom_bounds(bottom)
                     stable = bounds is not None and bounds == previous_bounds
                     previous_bounds = bounds
-                    if (count == intent['before_layers']+1 and stable and changed and judgment is not None):
+                    if (count == intent['before_layers']+1 and stable
+                            and float(np.abs(before_bottom-bottom.astype(np.int16)).mean()) >= 4
+                            and judgment_from_columns(columns, intent['zone']) is not None):
                         self.emit('animation_ready', observation_ms=round((times[-1]-times[0])*1000, 1))
                         break
                 self.desktop.wait(.012)
         finally:
-            if bars:
+            if samples:
+                bars, bottoms, rewards, durations = zip(*samples)
                 began = time.perf_counter()
                 save_trace(path, bars, bottoms, rewards, times)
                 self.emit('trace_saved', compression_ms=round((time.perf_counter()-began)*1000, 2),
                           frames=len(bars), bytes=path.stat().st_size, trace=str(path))
                 self.journal.save(last_trace=str(path))
-                judgment = judgment_from_frames(bars, tuple(intent['zone']), roi=BAR)
-                for bar, at, elapsed in zip(bars, times, durations):
-                    column = moving_column(flame_columns(bar), judgment)
+                judgment = judgment_from_columns(columns, intent['zone'])
+                for observed, at, elapsed in zip(columns, times, durations):
+                    column = moving_column(observed, judgment)
                     if column is not None:
                         self.motion_samples.append((at, column, elapsed))
 
     def verify_strike(self, intent, *, resuming=False):
-        frames = []
-        trace_roi = TRACE
+        frames, trace_roi = (), TRACE
         trace = intent.get('trace')
         if trace and Path(trace).is_file():
             with np.load(trace, allow_pickle=False) as recording:
@@ -597,40 +553,33 @@ class DarumaRunner:
                 if not (trace_roi[0] <= BAR[0] and trace_roi[1] <= BAR[1]
                         and trace_roi[2] >= BAR[2] and trace_roi[3] >= BAR[3]):
                     raise Pending('敲击轨迹区域不符')
-                frames = list(recording['frames'])
+                frames = recording['frames']
         zone = tuple(intent['zone'])
-        judgment = judgment_from_frames(frames, zone, roi=trace_roi) if frames else None
+        judgment = judgment_from_frames(frames, zone, roi=trace_roi) if len(frames) else None
         (page, count, chance), after = self.stable_game(10 if intent['before_layers'] == 5 else 4,
                                                      wait_for_change_from=intent['before_layers'])
-        if chance != intent['before_chance']:
-            raise Pending('敲击后机会数异常变化，不重复输入')
+        Pending.when(chance != intent['before_chance'], '敲击后机会数异常变化，不重复输入')
         evidence = self.journal.evidence(after, 'strike_after')
         if judgment is not None:
-            corrected, history = measured_latency(self.journal.data, intent, judgment)
-            self.journal.save(latency=corrected, latency_history=history,
-                              judgment_x=judgment, calibrated_action=intent['id'])
-            self.emit('timing_measured', judgment_x=judgment, latency=corrected, trace=trace)
+            self._calibrate(intent, judgment, trace)
         before = Image.open(intent['before_evidence']).convert('RGB')
         body_change = float(np.abs(np.asarray(before.crop(BOTTOM), dtype=np.int16)
                                    - np.asarray(after.crop(BOTTOM), dtype=np.int16)).mean())
         if count == intent['before_layers']+1 and (body_change >= 4 or page == 'over'):
-            if judgment is not None and not zone[0] <= judgment <= zone[1]:
-                raise Pending('奖励图标增加，但判定轨迹与Perfect区域矛盾')
+            Pending.when(judgment is not None and not zone[0] <= judgment <= zone[1], '奖励图标增加，但判定轨迹与Perfect区域矛盾')
             state = dict(layers=count, chance=chance, retries=0, last_layer_evidence=evidence)
             self.journal.resolve('layer_hit', state=state, evidence=evidence, judgment_x=judgment,
                                  perfect_verified=judgment is not None, resumed=resuming)
             self.verified_frame = ((page, count, chance), after)
             self.progress('layer_verified', **state)
             return
-        if count != intent['before_layers']:
-            raise Pending('敲击后图标数量跳变，不能按预定敲击次数记完成')
+        Pending.when(count != intent['before_layers'], '敲击后图标数量跳变，不能按预定敲击次数记完成')
         if page == 'over':
             self.journal.resolve('round_ended_without_new_layer', state=dict(chance=chance, round_active=False),
                                  evidence=evidence)
             self.progress('round_finished', chance=chance, round_active=False)
             return
-        if page != 'playing' or judgment is None or zone[0] <= judgment <= zone[1]:
-            raise Pending('敲击结果未核实；未把图标不增加直接判为空击')
+        Pending.when(page != 'playing' or judgment is None or zone[0] <= judgment <= zone[1], '敲击结果未核实；未把图标不增加直接判为空击')
         a, _, _ = self.desktop.roi(BAR)
         self.desktop.wait(.12)
         b, _, _ = self.desktop.roi(BAR)
@@ -640,17 +589,11 @@ class DarumaRunner:
         after_bounds = bottom_bounds(np.asarray(after.crop(BOTTOM)))
         displaced = (after_bounds is not None
                      and abs(sum(after_bounds)/2-sum(intent['before_bottom'])/2) >= 8)
-        if not moving or not displaced:
-            raise Pending('未命中判定缺少持续移动或圆柱偏移证据；不重试')
-        if int(self.journal.data['retries']) >= 2:
-            self.journal.resolve('weak_hit_verified', state=dict(correction_exhausted=True),
-                                 evidence=evidence, judgment_x=judgment)
-            raise Pending('本层已自动纠正两次，保留当前局')
+        Pending.when(not moving or not displaced, '未命中判定缺少持续移动或圆柱偏移证据；不重试')
         retries = int(self.journal.data['retries'])+1
-        side = 'right' if intent['side'] == 'left' else 'left'
-        self.journal.resolve('weak_hit_verified', state=dict(retries=retries, side=side),
-                             evidence=evidence, judgment_x=judgment)
-        self.progress('correcting', retries=retries, side=side)
-        self.emit('correction', reason='过早' if judgment < zone[0] else '过晚', next_side=side, retries=retries)
-        if retries > 2:
-            raise Pending('本层已自动纠正两次，保留当前局')
+        state = (dict(correction_exhausted=True) if retries > 2 else
+                 dict(retries=retries, side='right' if intent['side'] == 'left' else 'left'))
+        self.journal.resolve('weak_hit_verified', state=state, evidence=evidence, judgment_x=judgment)
+        Pending.when(retries > 2, '本层已自动纠正两次，保留当前局')
+        self.progress('correcting', **state)
+        self.emit('correction', reason='过早' if judgment < zone[0] else '过晚', next_side=state['side'], retries=retries)

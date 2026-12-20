@@ -12,7 +12,10 @@ import time
 import numpy as np
 from PIL import Image
 
+from hyol_daruma import _screen_roi
 from hyol_geometry import GameGeometry
+from hyol_vision import content_loaded
+from hyol_gdi import GDISurface
 from hyol_scheduler import Win32, ForegroundRuntimeLease
 from hyol_accounts import game_session_token
 
@@ -60,84 +63,27 @@ class WinRTBarCapture:
         self.camera.release()
 
 
-class GDICapture:
-    class Header(ctypes.Structure):
-        _fields_ = [('size', ctypes.c_uint32), ('width', ctypes.c_int32),
-                    ('height', ctypes.c_int32), ('planes', ctypes.c_uint16),
-                    ('bpp', ctypes.c_uint16), ('compression', ctypes.c_uint32),
-                    ('image_size', ctypes.c_uint32), ('xppm', ctypes.c_int32),
-                    ('yppm', ctypes.c_int32), ('colors', ctypes.c_uint32), ('important', ctypes.c_uint32)]
-
-    def __init__(self, bounds):
-        self.bounds = bounds
-        self.width, self.height = bounds[2]-bounds[0], bounds[3]-bounds[1]
-        self.screen = self.memory = self.bitmap = self.previous = None
-        self.user, self.gdi = ctypes.windll.user32, ctypes.windll.gdi32
-        self.user.GetDC.argtypes, self.user.GetDC.restype = [ctypes.c_void_p], ctypes.c_void_p
-        self.user.ReleaseDC.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
-        self.gdi.CreateCompatibleDC.argtypes = [ctypes.c_void_p]
-        self.gdi.CreateCompatibleDC.restype = ctypes.c_void_p
-        self.gdi.CreateDIBSection.argtypes = [ctypes.c_void_p, ctypes.POINTER(self.Header), ctypes.c_uint,
-                                             ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p, ctypes.c_uint]
-        self.gdi.CreateDIBSection.restype = ctypes.c_void_p
-        self.gdi.SelectObject.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
-        self.gdi.SelectObject.restype = ctypes.c_void_p
-        self.gdi.BitBlt.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
-                                   ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_uint32]
-        self.gdi.BitBlt.restype = ctypes.c_int
-        self.gdi.DeleteObject.argtypes = self.gdi.DeleteDC.argtypes = [ctypes.c_void_p]
-        try:
-            self.screen = self.user.GetDC(None)
-            self.memory = self.gdi.CreateCompatibleDC(self.screen)
-            bits = ctypes.c_void_p()
-            header = self.Header(ctypes.sizeof(self.Header), self.width, -self.height, 1, 32, 0,
-                                 self.width*self.height*4, 0, 0, 0, 0)
-            self.bitmap = self.gdi.CreateDIBSection(self.screen, ctypes.byref(header), 0,
-                                                   ctypes.byref(bits), None, 0)
-            if not (self.screen and self.memory and self.bitmap and bits.value):
-                raise Pending('局部截图设备初始化失败')
-            self.previous = self.gdi.SelectObject(self.memory, self.bitmap)
-            if not self.previous or self.previous == ctypes.c_void_p(-1).value:
-                self.previous = None
-                raise Pending('局部截图设备绑定失败')
-            self.pixels = (ctypes.c_uint8*(self.width*self.height*4)).from_address(bits.value)
-        except BaseException:
-            self.close()
-            raise
+class GDICapture(GDISurface):
+    error = Pending
 
     def grab(self):
-        began = time.perf_counter()
-        ok = self.gdi.BitBlt(self.memory, 0, 0, self.width, self.height, self.screen,
-                              self.bounds[0], self.bounds[1], 0x00CC0020)
-        copied = time.perf_counter()
-        if not ok:
-            raise Pending('局部截图失败')
-        bgra = np.ctypeslib.as_array(self.pixels).reshape(self.height, self.width, 4)
-        rgb = bgra[:, :, 2::-1].copy()
-        # Midpoint estimates when pixels were sampled; duration includes conversion.
-        return rgb, (began+copied)/2, time.perf_counter()-began
-
-    def close(self):
-        if self.memory and self.previous:
-            self.gdi.SelectObject(self.memory, self.previous)
-            self.previous = None
-        if self.bitmap:
-            self.gdi.DeleteObject(self.bitmap)
-            self.bitmap = None
-        if self.memory:
-            self.gdi.DeleteDC(self.memory)
-            self.memory = None
-        if self.screen:
-            self.user.ReleaseDC(None, self.screen)
-            self.screen = None
+        return self._capture(dtype=np.uint8, include_conversion=True)
 
 
 def selected_tab(frame: Image.Image, vision: Vision) -> int:
-    matches = vision.templates.find_all(frame, ASSETS/'microclient_tab_close_core.bmp',
-                                       (0, 0, 1800, 39), .98)
-    candidates = sorted(set(x-38 for _score, x, _y in matches))
-    if not candidates or any(not 70 <= b-a <= 200 for a, b in zip(candidates, candidates[1:])):
-        raise Pending('浏览器标签布局无法确认')
+    if getattr(frame, '_hyol_native_chrome', None) is not None:
+        from hyol_errors import PendingError
+        from hyol_multi_solo import tab_close_positions, active_tab_centers
+        try:
+            candidates = active_tab_centers(tab_close_positions(frame))
+        except PendingError as exc:
+            raise Pending('浏览器标签布局无法确认') from exc
+    else:
+        matches = vision.templates.find_all(frame, ASSETS/'microclient_tab_close_core.bmp',
+                                           (0, 0, 1800, 39), .98)
+        candidates = sorted(set(x-38 for _score, x, _y in matches))
+        if not candidates or any(not 70 <= b-a <= 200 for a, b in zip(candidates, candidates[1:])):
+            raise Pending('浏览器标签布局无法确认')
     values = []
     for x in candidates:
         p = np.asarray(frame.crop((x-12, 12, x+13, 28)).convert('RGB'))
@@ -204,6 +150,8 @@ class Desktop:
                                 session=token, hwnd=self.hwnd, pid=Win32.pid(self.hwnd), tab_x=tab,
                                 identity=role.astype(int).tolist(), identity_version=2,
                                 geometry=asdict(self.geometry))
+            # Keep a separate copy so an in-place binding change invalidates reuse.
+            self._enrolled_role = [row.copy() for row in self.binding['identity']], role
             threading.Thread(target=self._monitor, daemon=True, name='DarumaF12').start()
             return self
         except BaseException:
@@ -259,8 +207,7 @@ class Desktop:
 
     def guard_window(self):
         self.check_stop()
-        if not self.acquired:
-            raise Pending('尚未取得输入互斥锁')
+        Pending.when(not self.acquired, '尚未取得输入互斥锁')
         if (Win32.foreground() != self.hwnd or Win32.user32.IsIconic(self.hwnd)
                 or Win32.rect(self.hwnd) != self.geometry.window
                 or Win32.game_content_rect(self.hwnd) != self.geometry.content):
@@ -279,22 +226,26 @@ class Desktop:
         self.guard_window()
         self.last_frame = frame
         self.vision.templates.begin_frame(frame)
-        if self.vision.offline(frame):
-            raise Stopped('当前窗口出现掉线提示')
-        p = np.asarray(frame.crop((1, 69, 1919, 1031)).resize((96, 48)).convert('L'))
-        if p.std() < 8:
-            raise Pending('当前游戏画面尚未加载完成')
+        Stopped.when(self.vision.offline(frame), '当前窗口出现掉线提示')
+        Pending.when(not content_loaded(frame), '当前游戏画面尚未加载完成')
         if check_binding and self.binding:
             frame = self._verify_bound_frame(frame)
         self.last_capture_seconds = time.perf_counter()-began
         return frame
 
+    def _role_matches(self, crop):
+        observed = identity_mask(crop)
+        identity = self.binding['identity']
+        enrolled, mask = getattr(self, '_enrolled_role', (None, None))
+        if type(identity) is not list or identity != enrolled:
+            mask = np.asarray(identity, bool)
+        return f1(observed, mask) >= .94
+
     def _verify_bound_frame(self, frame):
         x=self.binding['tab_x']
         for attempt in range(4):
-            if not tab_is_selected(frame.crop((x-12,12,x+13,28))):
-                raise Stopped('选中的游戏账号标签发生变化')
-            if f1(identity_mask(frame.crop(IDENTITY)),np.asarray(self.binding['identity'],bool))>=.94:
+            Stopped.when(not tab_is_selected(frame.crop((x-12,12,x+13,28))), '选中的游戏账号标签发生变化')
+            if self._role_matches(frame.crop(IDENTITY)):
                 return frame
             if attempt<3:
                 # A reward animation briefly covers HUD glyphs. Only observe;
@@ -303,37 +254,35 @@ class Desktop:
                 frame=self.capture(check_binding=False)
         raise Stopped('角色特征发生变化或无法核实')
 
-    def roi(self, roi):
-        self.guard_window()
-        a = self.geometry.point(roi[0], roi[1])
-        b = self.geometry.point(roi[2]-1, roi[3]-1)
-        bounds = (a[0], a[1], b[0]+1, b[1]+1)
+    def _grab_roi(self, roi):
+        bounds = _screen_roi(self.geometry, roi)
         if roi == BAR:
             if not self.fast_bar_attempted:
                 self.fast_bar_attempted=True
                 try:
-                    self.fast_bar_capture=WinRTBarCapture(bounds)
+                    # The default camera addresses only the primary output.
+                    # GDI handles the entire desktop, including negative origins.
+                    l,t,r,b = bounds
+                    if 0 <= l < r <= Win32.user32.GetSystemMetrics(0) and 0 <= t < b <= Win32.user32.GetSystemMetrics(1):
+                        self.fast_bar_capture=WinRTBarCapture(bounds)
                 except Exception:
                     self.fast_bar_capture=None
             if self.fast_bar_capture is not None:
                 try:
                     p,at,elapsed=self.fast_bar_capture.grab(self.check_stop)
+                    return p, at, elapsed
                 except Stopped:
                     raise
                 except Exception:
                     self.fast_bar_capture.close()
                     self.fast_bar_capture=None
-                else:
-                    size=(roi[2]-roi[0],roi[3]-roi[1])
-                    if (p.shape[1],p.shape[0])!=size:
-                        began=time.perf_counter()
-                        p=np.asarray(Image.fromarray(p).resize(size,Image.Resampling.BILINEAR))
-                        elapsed+=time.perf_counter()-began
-                    self.guard_window()
-                    return p,at,elapsed
         if roi not in self.captures:
             self.captures[roi] = GDICapture(bounds)
-        p, at, elapsed = self.captures[roi].grab()
+        return self.captures[roi].grab()
+
+    def roi(self, roi):
+        self.guard_window()
+        p, at, elapsed = self._grab_roi(roi)
         size = (roi[2]-roi[0], roi[3]-roi[1])
         if (p.shape[1], p.shape[0]) != size:
             began = time.perf_counter()
@@ -352,11 +301,9 @@ class Desktop:
         pixels, _, _ = self.roi(bounds)
         role=pixels[IDENTITY[1]-bounds[1]:IDENTITY[3]-bounds[1],
                     IDENTITY[0]-bounds[0]:IDENTITY[2]-bounds[0]]
-        if f1(identity_mask(Image.fromarray(role)), np.asarray(self.binding['identity'], bool)) < .94:
-            raise Stopped('敲击前角色特征不符')
+        Stopped.when(not self._role_matches(Image.fromarray(role)), '敲击前角色特征不符')
         tab=pixels[:16,x-12-bounds[0]:x+13-bounds[0]]
-        if not tab_is_selected(tab):
-            raise Stopped('敲击前当前标签不再选中')
+        Stopped.when(not tab_is_selected(tab), '敲击前当前标签不再选中')
 
     @staticmethod
     def cursor():
@@ -368,8 +315,7 @@ class Desktop:
         return point.x, point.y
 
     def move(self, point):
-        if self.readonly:
-            raise Pending('只读观察禁止输入')
+        Pending.when(self.readonly, '只读观察禁止输入')
         self.guard_fast()
         Win32.move(*self.geometry.point(*point))
 
@@ -399,13 +345,13 @@ class Desktop:
             self.wait_until(at-.015)
         self.guard_window()
         self.check_stop()
-        if self.cursor() != expected:
-            raise Stopped('鼠标被移动，已取消输入')
+        Stopped.when(self.cursor() != expected, '鼠标被移动，已取消输入')
         if at is not None:
             self.wait_until(at)
             self.check_stop()
             if Win32.foreground() != self.hwnd or self.cursor() != expected:
                 raise Stopped('最终输入门前窗口或鼠标位置变化')
+        Win32.verify_pointer(self.hwnd, *expected)
         if at is not None and time.perf_counter()-at > .006:
             self.journal.data['intent']['late_ms'] = round((time.perf_counter()-at)*1000, 3)
             self.journal.cancel_unsent('最终检查错过时窗，等待下一周期')

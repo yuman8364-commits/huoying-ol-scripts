@@ -11,6 +11,11 @@ import uuid
 from .vision import Pending, binding_matches
 
 
+# Keep at most 4 MiB of closed checkpoints. Exact bytes also catch a same-size
+# replacement under a preserved timestamp. A pending record is always parsed.
+_finished: dict[Path, bytes] = {}
+
+
 def stamp():
     return datetime.now().astimezone().isoformat(timespec='milliseconds')
 
@@ -34,7 +39,8 @@ def atomic_json(path: Path, value):
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(path.name + '.' + uuid.uuid4().hex + '.tmp')
     with temporary.open('w', encoding='utf-8', newline='\n') as handle:
-        json.dump(value, handle, ensure_ascii=False, indent=2)
+        style = dict(separators=(',', ':')) if path.name == 'checkpoint.json' else dict(indent=2)
+        handle.write(json.dumps(value, ensure_ascii=False, **style))
         handle.flush()
         os.fsync(handle.fileno())
     # On failure retain the last good checkpoint and the candidate.
@@ -45,14 +51,23 @@ class Journal:
     def __init__(self, root: Path, binding: dict, sink=None):
         self.root, self.sink = Path(root), sink
         self.directory = None
-        for path in sorted((self.root/'runs').glob('*/checkpoint.json'), reverse=True):
+        paths = sorted((self.root/'runs').glob('*/checkpoint.json'), reverse=True)
+        for index, path in enumerate(paths):
             try:
-                value = json.loads(path.read_text(encoding='utf-8'))
+                raw = path.read_bytes()
+                if raw == _finished.get(path):
+                    continue
+                value = json.loads(raw.decode('utf-8'))
             except (OSError, ValueError) as exc:
                 raise Pending(f'独立断点无法读取，原文件保留：{path}') from exc
-            if value.get('binding', {}).get('key') == binding['key'] and value.get('status') != 'done':
-                if not binding_matches(value['binding'], binding):
-                    raise Pending('独立断点与当前角色或游戏进程不一致；原断点保持不变')
+            matches = value.get('binding', {}).get('key') == binding['key']
+            if value.get('status') == 'done':
+                if index < 64 and len(raw) <= 65536:
+                    if len(_finished) >= 64 and path not in _finished:
+                        _finished.popitem()
+                    _finished[path] = raw
+            elif matches:
+                Pending.when(not binding_matches(value['binding'], binding), '独立断点与当前角色或游戏进程不一致；原断点保持不变')
                 self.directory, self.data = path.parent, value
                 break
         if self.directory is None:
@@ -87,8 +102,7 @@ class Journal:
         return str(path)
 
     def begin(self, kind, **fields):
-        if self.data.get('intent'):
-            raise Pending('上一动作仍未核实，禁止重复输入')
+        Pending.when(self.data.get('intent'), '上一动作仍未核实，禁止重复输入')
         intent = dict(id=uuid.uuid4().hex, kind=kind, at=stamp(), sent=False, **fields)
         self.save(intent=intent)
         return intent
@@ -104,8 +118,7 @@ class Journal:
 
     def resolve(self, outcome, *, state=None, **fields):
         intent = self.data.get('intent')
-        if not intent:
-            raise Pending('缺少待核实动作')
+        Pending.when(not intent, '缺少待核实动作')
         action = dict(intent, outcome=outcome, resolved_at=stamp(), **fields)
         self.save(actions=[*self.data['actions'], action], intent=None, **(state or {}))
         self.event('action_verified', **action)
