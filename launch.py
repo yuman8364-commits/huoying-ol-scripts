@@ -1,6 +1,8 @@
+"""Source entry point. Keep report and request paths relative to the caller."""
 from pathlib import Path
-import os, runpy, sys
-base=Path(__file__).resolve().parent/'client'
-sys.path.insert(0,str(base))
-os.chdir(base)
-runpy.run_path(str(base/'hyol_desktop.py'),run_name='__main__')
+import sys
+
+if __name__ == '__main__':
+    sys.path.insert(0, str(Path(__file__).resolve().parent / 'client'))
+    from hyol_desktop import entrypoint
+    raise SystemExit(entrypoint())
