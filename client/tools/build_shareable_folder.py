@@ -2,32 +2,33 @@
 from __future__ import annotations
 
 import argparse
+from io import BytesIO
 import json
 import marshal
 from pathlib import Path
 import re
-import shutil
-import subprocess
 import sys
-import types
 import zipfile
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT))
-from tools.build_shareable_exe import (stage_release,save_json,sha,known_labels,
-    text_issues,code_strings,CONFIGS,PUZZLE_NAME,PUZZLE_SHA256)
+from tools.build_shareable_exe import stage_release, run_pyinstaller, save_json, sha, ReleaseAudit
+from tools.prepare_generic_release import CONFIGS, copy_resource
 from tools.verify_packaged_source import verify_package
-from hyol_runtime import VERSION, RELEASE_DATE
+from hyol_version import VERSION, RELEASE_DATE
+
+
+def resources(bundle):
+    for source in bundle.rglob('*'):
+        relative = source.relative_to(bundle).as_posix()
+        if relative not in ('manifest.json','使用说明.txt') and source.is_file():
+            yield source, relative
 
 
 def copy_folder_resources(bundle, package):
-    """Resources stay beside the executable; application_root never extracts them."""
-    for source in bundle.rglob('*'):
-        relative=source.relative_to(bundle)
-        if not source.is_file() or relative.as_posix() in ('manifest.json','使用说明.txt'):continue
-        target=package/relative
-        target.parent.mkdir(parents=True,exist_ok=True)
-        shutil.copy2(source,target)
+    """Resources stay beside the executable. Keep the folder edition's separate state."""
+    for source, relative in resources(bundle):
+        copy_resource(source, package/relative)
     for filename in CONFIGS:
         path=package/filename
         content=path.read_text('utf-8-sig')
@@ -62,64 +63,36 @@ def copy_folder_resources(bundle, package):
 
 
 def audit_folder(root, package, bundle):
-    from PyInstaller.archive.readers import CArchiveReader
-    executable=package/'火影OL.exe'
-    archive=CArchiveReader(str(executable))
-    pyz=archive.open_embedded_archive('PYZ.pyz')
-    labels=known_labels(root)
-    local_paths=(str(Path.home()),str(Path(root).resolve()))
-    findings=[]
-    def inspect_code(code,label,project=False):
-        if not isinstance(code,types.CodeType):return
-        for value in code_strings(code):
-            if any(prefix.casefold() in value.casefold() for prefix in local_paths):
-                findings.append(dict(path=label,issue='literal_local_path'))
-            if project:
-                findings.extend(dict(path=label,issue=issue) for issue in text_issues(value,labels))
-    for module in pyz.toc:
-        inspect_code(pyz.extract(module),module,module.startswith(('hyol_','daruma_standalone')))
-    for key,row in archive.toc.items():
-        if row[-1]=='s':inspect_code(marshal.loads(archive.extract(key)),key,key.startswith('hyol_'))
-    manifest=[]
+    audit = ReleaseAudit(root, folder=True)
+    source = verify_package(root, package/'火影OL.exe', inspect_code=audit.inspect)
+    manifest = {}
     for path in sorted(package.rglob('*')):
-        if not path.is_file():continue
-        relative=path.relative_to(package).as_posix()
-        content=path.read_bytes()
-        manifest.append(dict(path=relative,bytes=len(content),sha256=sha(content)))
-        if (any(part.lower() in ('logs','state','accounts','fixtures','tests','references','__pycache__')
-                for part in path.relative_to(package).parts)
-                or re.search(r'_(?:state|result|failure)\.json$',path.name)):
-            findings.append(dict(path=relative,issue='runtime_data'))
-        if any(prefix.encode(encoding).lower() in content.lower()
-               for prefix in local_paths for encoding in ('utf-8','utf-16-le')):
-            findings.append(dict(path=relative,issue='literal_local_path'))
-        if path.suffix.lower() in ('.ini','.json','.js','.html','.css','.svg','.txt','.ps1'):
-            findings.extend(dict(path=relative,issue=issue)
-                            for issue in text_issues(content.decode('utf-8-sig'),labels))
-        if path.name=='base_library.zip':
-            with zipfile.ZipFile(path) as library:
+        if not path.is_file():
+            continue
+        relative = path.relative_to(package).as_posix()
+        content = path.read_bytes()
+        digest = sha(content)
+        manifest[relative] = dict(path=relative, bytes=len(content), sha256=digest)
+        audit.scan(relative, content, text=True, digest=digest)
+        if path.name == 'base_library.zip':
+            with zipfile.ZipFile(BytesIO(content)) as library:
                 for name in library.namelist():
-                    if name.endswith('.pyc'):inspect_code(marshal.loads(library.read(name)[16:]),relative+'/'+name)
-    resources=[]
-    for source in bundle.rglob('*'):
-        relative=source.relative_to(bundle)
-        if not source.is_file() or relative.as_posix() in ('manifest.json','使用说明.txt') or relative.name in CONFIGS:continue
-        resources.append(relative.as_posix())
-        if sha(source.read_bytes())!=sha((package/relative).read_bytes()):
-            findings.append(dict(path=relative.as_posix(),issue='resource_changed'))
-    if (package/'_internal/hyol_bundle').exists():findings.append(dict(issue='unnecessary_bundle_extraction'))
-    puzzle=package/'assets/puzzle_backend'/PUZZLE_NAME
-    if sha(puzzle.read_bytes())!=PUZZLE_SHA256:findings.append(dict(issue='puzzle_original_hash'))
-    for label in labels:
-        if label and any(label.encode(encoding) in puzzle.read_bytes() for encoding in ('utf-8','utf-16-le','gb18030')):
-            findings.append(dict(issue='identifier_in_puzzle_binary'))
-    source=verify_package(root,executable)
-    if not source['source_code_matches']:findings.append(dict(issue='embedded_source_mismatch'))
-    return dict(result='PASS' if not findings else 'FAIL',findings=findings,version=VERSION,
+                    if name.endswith('.pyc'):
+                        audit.inspect(relative+'/'+name, marshal.loads(library.read(name)[16:]))
+    checked = 0
+    for path, relative in resources(bundle):
+        if path.name in CONFIGS:
+            continue
+        checked += 1
+        if sha(path.read_bytes()) != manifest.get(relative,{}).get('sha256'):
+            audit.findings.append(dict(path=relative,issue='resource_changed'))
+    if (package/'_internal/hyol_bundle').exists():
+        audit.findings.append(dict(issue='unnecessary_bundle_extraction'))
+    return audit.report(source, version=VERSION,
                 packaging='onedir',startup_resource_extraction=False,personal_state_included=False,
-                file_count=len(manifest),unpacked_bytes=sum(row['bytes'] for row in manifest),
-                resources_checked=len(resources),python_modules_checked=len(pyz.toc),
-                modules_checked=source['modules_checked'],source=source,files=manifest)
+                file_count=len(manifest),unpacked_bytes=sum(row['bytes'] for row in manifest.values()),
+                resources_checked=checked,python_modules_checked=audit.checked,
+                modules_checked=source['modules_checked'],files=list(manifest.values()))
 
 
 def build(output, *, make_zip=True):
@@ -127,29 +100,7 @@ def build(output, *, make_zip=True):
     if output.exists():raise ValueError('Use a new output directory; existing versions are preserved')
     output.mkdir(parents=True)
     stage,bundle,samples,inputs=stage_release(ROOT,output,'火影OL')
-    excludes=['PyQt5','PyQt6','PySide2','PySide6','cefpython3','gi','onnxruntime',
-        'setuptools','sitecustomize','cffi.setuptools_ext','cffi.recompiler','cffi.verifier']
-    spec=output/'build/folder.spec'
-    spec.parent.mkdir()
-    spec.write_text(
-        '# -*- mode: python ; coding: utf-8 -*-\n'
-        f'a=Analysis([{str(stage/"hyol_desktop.py")!r}],pathex=[],binaries=[], '
-        f'datas={[(str(samples),"daruma_standalone/samples")]!r}, '
-        "hiddenimports=['webview.platforms.edgechromium','webview.platforms.winforms'], "
-        f'hookspath=[],hooksconfig={{}},runtime_hooks=[],excludes={excludes!r},noarchive=False,optimize=0)\n'
-        'import sys\n'
-        f'sys.path.insert(0,{str(ROOT)!r})\n'
-        'from tools.build_shareable_exe import sanitize_native_binaries\n'
-        f'a.binaries=sanitize_native_binaries(a.binaries,{str(output/"clean-native")!r})\n'
-        'pyz=PYZ(a.pure)\n'
-        "exe=EXE(pyz,a.scripts,[],exclude_binaries=True,name='火影OL',debug=False,"
-        'bootloader_ignore_signals=False,strip=False,upx=False,console=False,disable_windowed_traceback=False)\n'
-        "coll=COLLECT(exe,a.binaries,a.datas,strip=False,upx=False,name='火影OL最终版')\n",encoding='utf-8')
-    command=[sys.executable,'-B','-m','PyInstaller','--clean','--noconfirm',
-        '--distpath',str(output/'dist'),'--workpath',str(output/'build'),str(spec)]
-    save_json(output/'build-command.json',command)
-    with (output/'build.log').open('w',encoding='utf-8') as stream:
-        subprocess.run(command,cwd=stage,stdout=stream,stderr=subprocess.STDOUT,check=True)
+    run_pyinstaller(stage, output, bundle, samples, '火影OL', folder=True)
     package=output/'dist/火影OL最终版'
     copy_folder_resources(bundle,package)
     save_json(package/'PACKAGE_INFO.json',dict(version=VERSION,edition='OpenCV',packaging='onedir',

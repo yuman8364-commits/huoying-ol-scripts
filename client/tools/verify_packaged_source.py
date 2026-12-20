@@ -23,8 +23,8 @@ def normalized_code(code):
     """Exclude build-directory filenames, while retaining bytecode and all constants."""
     return (code.co_code.hex(), code.co_names, code.co_varnames, code.co_freevars,
             code.co_cellvars, code.co_argcount, code.co_posonlyargcount,
-            code.co_kwonlyargcount, code.co_flags, code.co_name, code.co_qualname,
-            code.co_firstlineno, code.co_linetable.hex(), code.co_exceptiontable.hex(),
+            code.co_kwonlyargcount, code.co_flags, code.co_name, getattr(code, 'co_qualname', code.co_name),
+            code.co_firstlineno, code.co_linetable.hex(), getattr(code, 'co_exceptiontable', b'').hex(),
             tuple(normalized_constant(item) for item in code.co_consts))
 
 
@@ -36,28 +36,44 @@ def compare_source(root, module, embedded):
     if not path.is_file():
         return dict(module=module, source_path=str(path), source_exists=False,
                     code_matches_current_source=False)
-    current = compile(path.read_text(encoding='utf-8-sig'), embedded.co_filename,
-                      'exec', dont_inherit=True, optimize=0)
+    raw = path.read_bytes()
+    current = compile(raw.decode('utf-8-sig'), embedded.co_filename, 'exec', dont_inherit=True, optimize=0)
     return dict(module=module, source_path=str(path), source_exists=True,
-                source_sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
+                source_sha256=hashlib.sha256(raw).hexdigest(),
                 code_matches_current_source=normalized_code(embedded) == normalized_code(current))
 
 
-def verify_package(root, executable, *, archive_factory=None):
+def verify_package(root, executable, *, archive_factory=None, inspect_code=None, inspect_data=None):
+    """Share decoded entries with privacy checks. Standalone checks read project code only."""
     if archive_factory is None:
         from PyInstaller.archive.readers import CArchiveReader
         archive_factory = CArchiveReader
     archive = archive_factory(str(executable))
     pyz = archive.open_embedded_archive('PYZ.pyz')
-    def project_module(module):
-        return (module.startswith('hyol_') or module == 'tools.preflight_live' or module == 'daruma_standalone_gui'
-                or module == 'daruma_standalone' or module.startswith('daruma_standalone.'))
-    checks = [dict(compare_source(root, module, pyz.extract(module)), location='PYZ')
-              for module in sorted(pyz.toc) if project_module(module)]
-    for module, row in sorted(archive.toc.items()):
-        if project_module(module) and row[-1] == 's':
-            checks.append(dict(compare_source(root, module, marshal.loads(archive.extract(module))),
-                               location='entrypoint'))
+    checks = []
+
+    def project(module):
+        return (module.startswith(('hyol_', 'daruma_standalone.')) or
+                module in ('tools.preflight_live', 'daruma_standalone_gui', 'daruma_standalone'))
+
+    def check(module, code, location):
+        own = project(module)
+        if inspect_code:
+            inspect_code(module, code, own, location)
+        if own:
+            checks.append(dict(compare_source(root, module, code), location=location))
+
+    for module in sorted(pyz.toc):
+        if inspect_code or project(module):
+            check(module, pyz.extract(module), 'PYZ')
+    for name, row in sorted(archive.toc.items()):
+        script = row[-1] == 's' and (inspect_code or project(name))
+        if script or inspect_data:
+            raw = archive.extract(name)
+            if inspect_data:
+                inspect_data(name, raw)
+            if script:
+                check(name, marshal.loads(raw), 'entrypoint')
     if not any(row['location'] == 'entrypoint' for row in checks):
         raise ValueError('No project entrypoint found in frozen executable')
     return {'executable': str(executable), 'modules_checked': len(checks),

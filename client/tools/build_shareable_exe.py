@@ -2,27 +2,24 @@
 from __future__ import annotations
 
 import argparse
+from functools import lru_cache, partial
 import hashlib
 import json
-import marshal
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import sys
 import types
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from tools.prepare_generic_release import clean_config, personal_asset
+from tools.prepare_generic_release import CONFIGS, clean_config, personal_asset, runtime_file
 from tools.verify_packaged_source import verify_package
-from hyol_runtime import VERSION, RELEASE_DATE
+from hyol_browser import WEB_FILES
+from hyol_version import VERSION, RELEASE_DATE
 
-CONFIGS = ('HYOL_Daily.ini', 'DAILY_Client.ini', 'TEAM_Client.ini', 'ARENA_Client.ini')
 DIGITS = ('bond_kill_digits_20261030.json', 'bond_score_digits_20261030.json',
           'survival_counter_glyphs.json', 'arena3v3_counter_glyphs.json', 'grocery_number_glyphs.json')
-WEB_FILES = ('index.html', 'styles.css', 'app.js', 'demo-data.js', 'native-adapter.js',
-             'assets/favicon.svg', 'assets/demo-evidence.svg')
 PUZZLE_NAME = '拼图 忍术训练V2.1.exe'
 PUZZLE_SHA256 = 'ffa2ca6cd1eb8c3cc4185bd8cd52b5d85e3d9ad6864d779e1295a548db3425be'
 
@@ -35,12 +32,21 @@ def save_json(path, value):
     Path(path).write_text(json.dumps(value, ensure_ascii=False, indent=2)+'\n', encoding='utf-8')
 
 
+def encoded_prefixes(prefixes):
+    return tuple(p.encode(enc).lower() for p in prefixes for enc in ('utf-8', 'utf-16-le'))
+
+
+def contains_local_path(data, prefixes):
+    folded = data.lower()
+    return any(p in folded for p in prefixes)
+
+
 def shareable_asset(relative):
     relative = Path(relative)
+    name = relative.name.lower()
     if (personal_asset(relative) or any(part.startswith('_') for part in relative.parts)
-            or relative.name.startswith('acceptance_')
-            or relative.name.startswith('friend_') and relative.name != 'friend_invite_team.bmp'
-            or 'friend_name' in relative.name):
+            or name.startswith('acceptance_') or name.startswith('friend_') and name != 'friend_invite_team.bmp'
+            or 'friend_name' in name):
         return False
     if len(relative.parts) == 1:
         return relative.suffix.lower() in ('.bmp', '.png') or relative.name == 'windows_ocr.ps1'
@@ -62,19 +68,17 @@ def known_labels(root):
     return json.loads(path.read_text(encoding='utf-8'))['labels'] if path.is_file() else []
 
 
+_PRIVATE_TEXT = {
+    'literal_user_profile_path': re.compile(r'(?i)[a-z]:[\\/]+Users[\\/]+'),
+    'private_key': re.compile(r'-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----'),
+    'service_token': re.compile(r'(?:gh[pousr]_[A-Za-z0-9]{25,}|github_pat_[A-Za-z0-9_]{30,}|sk-[A-Za-z0-9_-]{25,})'),
+    'credential_literal': re.compile(r'(?i)(?:password|passwd|api_key|access_token|refresh_token|secret)\s*[:=]\s*[\"\x27][^\"\x27\s]{8,}'),
+}
+
+
 def text_issues(content, labels):
-    issues = []
-    if any(label and label in content for label in labels):
-        issues.append('known_personal_identifier')
-    if re.search(r'(?i)[a-z]:[\\/]+Users[\\/]+', content):
-        issues.append('literal_user_profile_path')
-    if re.search(r'-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----', content):
-        issues.append('private_key')
-    if re.search(r'(?:gh[pousr]_[A-Za-z0-9]{25,}|github_pat_[A-Za-z0-9_]{30,}|sk-[A-Za-z0-9_-]{25,})', content):
-        issues.append('service_token')
-    if re.search(r'(?i)(?:password|passwd|api_key|access_token|refresh_token|secret)\s*[:=]\s*[\"\x27][^\"\x27\s]{8,}', content):
-        issues.append('credential_literal')
-    return issues
+    issues = ['known_personal_identifier'] if any(label and label in content for label in labels) else []
+    return issues + [issue for issue, pattern in _PRIVATE_TEXT.items() if pattern.search(content)]
 
 
 def stage_release(root, output, name):
@@ -89,15 +93,17 @@ def stage_release(root, output, name):
         inputs[path.relative_to(root).as_posix()] = sha(content)
         return content
 
+    def copy(path, target):
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(original(path))
+
     sources = sorted(root.glob('hyol_*.py')) + [root/'daruma_standalone_gui.py']
     sources += sorted((root/'daruma_standalone').glob('*.py'))
     sources += [root/'tools/preflight_live.py']
     if (root/'tools/__init__.py').is_file():
         sources.append(root/'tools/__init__.py')
     for path in sources:
-        target = stage/path.relative_to(root)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(original(path))
+        copy(path, stage/path.relative_to(root))
     excluded = []
     for path in sorted((root/'assets').rglob('*')):
         if not path.is_file():
@@ -106,16 +112,11 @@ def stage_release(root, output, name):
         if not shareable_asset(relative):
             excluded.append(relative.as_posix())
             continue
-        target = bundle/'assets'/relative
-        target.parent.mkdir(parents=True, exist_ok=True)
         # The older disconnect capture includes a role name at its bottom edge.
         # Use the already enrolled clean variant; the runtime also uses this
         # same variant and the text-only fallback for disconnect recognition.
         safe_path = root/'assets/offline_login_prompt_current.bmp' if relative.as_posix() == 'offline_login_prompt.bmp' else path
-        target.write_bytes(original(safe_path))
-    puzzle = bundle/'assets/puzzle_backend'/PUZZLE_NAME
-    if sha(puzzle.read_bytes()) != PUZZLE_SHA256:
-        raise ValueError('Original puzzle engine hash mismatch')
+        copy(safe_path, bundle/'assets'/relative)
     # Only machine-independent glyph pixels are needed at runtime.
     for name_part in DIGITS:
         value = json.loads(original(root/'assets'/name_part).decode('utf-8-sig'))
@@ -127,20 +128,15 @@ def stage_release(root, output, name):
         'Form1.JSXZ.ListIndex=1\nForm1.ndxz.ListIndex=1\nForm1.OptionBox1.Value=1\n'
         'Form1.OptionBox2.Value=0\nForm1.zdsb.Value=1\n', encoding='utf-8')
     for filename in CONFIGS:
-        content = clean_config(original(root/filename).decode('utf-8-sig'))
-        content = re.sub(r'^SharedStateDirectory=.*$',
-                         lambda _: r'SharedStateDirectory=%LOCALAPPDATA%\HYOLShareClient\state',
-                         content, flags=re.M)
-        content = re.sub(r'^EnableShadowDetection=.*\n?', '', content, flags=re.M)
-        (bundle/filename).write_text(content+'EnableShadowDetection=0\n', encoding='utf-8')
+        content = clean_config(original(root/filename).decode('utf-8-sig'),
+                               state_folder='HYOLShareClient', disable_shadow=True)
+        (bundle/filename).write_text(content, encoding='utf-8')
     for filename in WEB_FILES:
-        target = bundle/'web'/filename
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(original(root/'web'/filename))
+        copy(root/'web'/filename, bundle/'web'/filename)
     samples = output/'daruma_samples'
     samples.mkdir()
     for path in sorted((root/'daruma_standalone/samples').glob('*.bmp')):
-        (samples/path.name).write_bytes(original(path))
+        copy(path, samples/path.name)
     (bundle/'使用说明.txt').write_text(
         '火影OL 单文件分享版 '+VERSION+'\n\n'
         '只需转发这一个EXE，不需要安装Python。Windows 10/11 64位，需系统WebView2和.NET Framework 4.8。\n'
@@ -155,6 +151,8 @@ def stage_release(root, output, name):
     manifest = dict(format=1, edition='shareable-onefile', build=VERSION,
                     files=[dict(path=p.relative_to(bundle).as_posix(), sha256=sha(p.read_bytes()))
                            for p in sorted(bundle.rglob('*')) if p.is_file()])
+    if dict(path='assets/puzzle_backend/'+PUZZLE_NAME, sha256=PUZZLE_SHA256) not in manifest['files']:
+        raise ValueError('Original puzzle engine hash mismatch')
     save_json(bundle/'manifest.json', manifest)
     save_json(output/'source-baseline.json', inputs)
     labels, issues = known_labels(root), []
@@ -174,16 +172,61 @@ def stage_release(root, output, name):
 
 
 def code_strings(code):
-    yield code.co_filename
-    for value in code.co_consts:
-        if isinstance(value, str):
-            yield value
-        elif isinstance(value, types.CodeType):
-            yield from code_strings(value)
-        elif isinstance(value, (tuple, frozenset)):
-            for item in value:
-                if isinstance(item, str):
-                    yield item
+    if isinstance(code, str):
+        yield code
+    elif isinstance(code, types.CodeType):
+        yield code.co_filename
+        yield from code_strings(code.co_consts)
+    elif isinstance(code, (tuple, frozenset)):
+        for item in code:
+            yield from code_strings(item)
+
+
+class ReleaseAudit:
+    """Record privacy and source checks from the same snapshot of each entry."""
+
+    def __init__(self, root, *, folder=False):
+        self.labels, self.findings, self.checked = known_labels(root), [], 0
+        self.entries, self.puzzle_sha = 0, None
+        self.puzzle_path = ('' if folder else 'hyol_bundle/')+'assets/puzzle_backend/'+PUZZLE_NAME
+        paths = str(Path.home()), str(Path(root).resolve())
+        self.paths, self.prefixes, self.folder = tuple(map(str.casefold, paths)), encoded_prefixes(paths), folder
+        self.issues = lru_cache(maxsize=2048)(partial(text_issues, labels=self.labels))
+
+    def inspect(self, name, code, project=False, location=None):
+        if location == 'PYZ' and (self.folder or isinstance(code, types.CodeType)):
+            self.checked += 1
+        label = {'path' if self.folder else 'module': name}
+        for value in code_strings(code):
+            folded = value.casefold()
+            if any(prefix in folded for prefix in self.paths):
+                self.findings.append(dict(label, issue='literal_local_path'))
+            if project or name.startswith('daruma_standalone'):
+                self.findings.extend(dict(label, issue=issue) for issue in self.issues(value))
+
+    def scan(self, name, content, *, text=False, digest=None):
+        self.entries += 1
+        if runtime_file(name):
+            self.findings.append(dict(path=name, issue='runtime_data' if self.folder else 'forbidden_runtime_data'))
+        if isinstance(content, bytes) and contains_local_path(content, self.prefixes):
+            self.findings.append(dict(path=name, issue='literal_local_path'))
+        if text and Path(name.replace('\\','/')).suffix.lower() in ('.ini','.json','.js','.html','.css','.svg','.txt','.ps1'):
+            self.findings.extend(dict(path=name, issue=issue)
+                                 for issue in text_issues(content.decode('utf-8-sig'), self.labels))
+
+        if name.replace('\\','/') == self.puzzle_path:
+            self.puzzle_sha = digest or sha(content)
+            for label in self.labels:
+                if label and any(label.encode(enc) in content for enc in ('utf-8','utf-16-le','gb18030')):
+                    issue = 'identifier_in_puzzle_binary' if self.folder else 'identifier_in_original_puzzle_binary'
+                    self.findings.append(dict(issue=issue))
+
+    def report(self, source, **fields):
+        if self.puzzle_sha != PUZZLE_SHA256:
+            self.findings.append(dict(issue='puzzle_original_hash'))
+        if not source['source_code_matches']:
+            self.findings.append(dict(issue='embedded_source_mismatch'))
+        return dict(result='FAIL' if self.findings else 'PASS', findings=self.findings, source=source, **fields)
 
 
 def sanitize_native_binaries(binaries, output):
@@ -243,85 +286,54 @@ def sanitize_native_binaries(binaries, output):
 
 
 def audit_executable(root, executable, bundle, samples):
-    from PyInstaller.archive.readers import CArchiveReader
-    archive = CArchiveReader(str(executable))
-    pyz = archive.open_embedded_archive('PYZ.pyz')
-    archive_names = {name.replace('\\', '/'): name for name in archive.toc}
-    labels, findings, checked = known_labels(root), [], 0
-    local_paths = (str(Path.home()), str(Path(root).resolve()))
-    all_modules_checked = 0
-    for module in pyz.toc:
-        code = pyz.extract(module)
-        if isinstance(code, types.CodeType):
-            all_modules_checked += 1
-            if any(any(prefix.casefold() in value.casefold() for prefix in local_paths)
-                   for value in code_strings(code)):
-                findings.append(dict(module=module, issue='literal_local_path'))
-        if module.startswith(('hyol_', 'daruma_standalone')) or module == 'tools.preflight_live':
-            checked += 1
-            for value in code_strings(code):
-                for issue in text_issues(value, labels):
-                    findings.append(dict(module=module, issue=issue))
-    for name, row in archive.toc.items():
-        raw = archive.extract(name)
-        if isinstance(raw, bytes) and any(prefix.encode(encoding).lower() in raw.lower()
-                                         for prefix in local_paths for encoding in ('utf-8', 'utf-16-le')):
-            findings.append(dict(path=name, issue='literal_local_path'))
-        if row[-1] == 's' and name.startswith('hyol_'):
-            checked += 1
-            for value in code_strings(marshal.loads(archive.extract(name))):
-                for issue in text_issues(value, labels):
-                    findings.append(dict(module=name, issue=issue))
-        parts = Path(name.replace('\\', '/')).parts
-        if any(part.lower() in ('logs', 'state', 'accounts', 'fixtures', 'tests', 'references', '__pycache__')
-               for part in parts) or re.search(r'_(?:state|result|failure)\.json$', name):
-            findings.append(dict(path=name, issue='forbidden_runtime_data'))
-    actual_resources = {name.replace('\\', '/') for name in archive.toc
-                        if name.replace('\\', '/').startswith('hyol_bundle/')}
-    expected_resources = {'hyol_bundle/'+p.relative_to(bundle).as_posix()
-                          for p in bundle.rglob('*') if p.is_file()}
-    if actual_resources != expected_resources:
-        findings.append(dict(issue='resource_manifest_mismatch'))
-    resources = [(p, 'hyol_bundle/'+p.relative_to(bundle).as_posix())
-                 for p in bundle.rglob('*') if p.is_file()]
-    resources += [(p, 'daruma_standalone/samples/'+p.name) for p in samples.glob('*.bmp')]
-    for path, name in resources:
-        content = archive.extract(archive_names[name])
-        if sha(content) != sha(path.read_bytes()):
-            findings.append(dict(path=name, issue='embedded_resource_changed'))
-        if path.suffix in ('.json', '.ini', '.js', '.html', '.css', '.svg', '.txt', '.ps1'):
-            for issue in text_issues(content.decode('utf-8-sig'), labels):
-                findings.append(dict(path=name, issue=issue))
-    puzzle = archive.extract(archive_names['hyol_bundle/assets/puzzle_backend/'+PUZZLE_NAME])
-    for label in labels:
-        for encoding in ('utf-8', 'utf-16-le', 'gb18030'):
-            if label and label.encode(encoding) in puzzle:
-                findings.append(dict(issue='identifier_in_original_puzzle_binary'))
-    source = verify_package(root, executable)
-    if not source['source_code_matches']:
-        findings.append(dict(issue='embedded_source_mismatch'))
-    return dict(result='PASS' if not findings else 'FAIL', findings=findings,
-                python_modules_checked=checked, embedded_resources_checked=len(resources),
-                all_python_modules_checked=all_modules_checked, archive_entries_checked=len(archive.toc),
-                source=source, original_puzzle_sha256=sha(puzzle),
+    audit = ReleaseAudit(root)
+    expected = {'hyol_bundle/'+p.relative_to(bundle).as_posix():p for p in bundle.rglob('*') if p.is_file()}
+    expected.update(('daruma_standalone/samples/'+p.name,p) for p in samples.glob('*.bmp'))
+    total = len(expected)
+
+    def inspect(name, raw):
+        relative = name.replace('\\', '/')
+        path = expected.pop(relative, None)
+        audit.scan(name, raw, text=path is not None)
+        if path is not None:
+            if raw != path.read_bytes():
+                audit.findings.append(dict(path=relative, issue='embedded_resource_changed'))
+        elif relative.startswith('hyol_bundle/'):
+            audit.findings.append(dict(issue='resource_manifest_mismatch'))
+
+    source = verify_package(root, executable, inspect_code=audit.inspect, inspect_data=inspect)
+    if expected:
+        audit.findings.append(dict(issue='resource_manifest_mismatch'))
+    return audit.report(source, python_modules_checked=source['modules_checked'],
+                embedded_resources_checked=total-len(expected), all_python_modules_checked=audit.checked,
+                archive_entries_checked=audit.entries, original_puzzle_sha256=audit.puzzle_sha,
                 original_puzzle_audit='Exact hash and encoded identifier scan; encrypted script not recovered',
                 sha256=sha(executable.read_bytes()), bytes=executable.stat().st_size)
 
 
-def build(output, name):
-    output = Path(output).resolve()
-    if output.exists():
-        raise ValueError('Choose a new build directory; preserve existing releases')
-    output.mkdir(parents=True)
-    stage, bundle, samples, inputs = stage_release(ROOT, output, name)
+def run_pyinstaller(stage, output, bundle, samples, name, *, folder=False):
+    """Use one analysis and hook configuration for the two Windows layouts."""
+    target = (
+        "exe=EXE(pyz,a.scripts,[],exclude_binaries=True,name='火影OL',debug=False,"
+        'bootloader_ignore_signals=False,strip=False,upx=False,console=False,disable_windowed_traceback=False)\n'
+        "coll=COLLECT(exe,a.binaries,a.datas,strip=False,upx=False,name='火影OL最终版')\n"
+    ) if folder else (
+        f'exe = EXE(pyz, a.scripts, a.binaries, a.datas, [], name={name!r}, debug=False, '
+        'bootloader_ignore_signals=False, strip=False, upx=False, upx_exclude=[], '
+        'runtime_tmpdir=None, console=False, disable_windowed_traceback=False, '
+        'argv_emulation=False, target_arch=None, codesign_identity=None, entitlements_file=None)\n'
+    )
     excluded_modules = ['PyQt5', 'PyQt6', 'PySide2', 'PySide6', 'cefpython3', 'gi', 'onnxruntime',
                         'setuptools', 'sitecustomize', 'cffi.setuptools_ext', 'cffi.recompiler', 'cffi.verifier']
     (output/'build').mkdir()
-    spec = output/'build'/(name+'.spec')
+    spec = output/'build'/('folder.spec' if folder else name+'.spec')
+    resources = [(str(samples), "daruma_standalone/samples")]
+    if not folder:
+        resources.insert(0, (str(bundle), "hyol_bundle"))
     spec.write_text(
         '# -*- mode: python ; coding: utf-8 -*-\n'
         f'a = Analysis([{str(stage/"hyol_desktop.py")!r}], pathex=[], binaries=[], '
-        f'datas={[(str(bundle), "hyol_bundle"), (str(samples), "daruma_standalone/samples")]!r}, '
+        f'datas={resources!r}, '
         "hiddenimports=['webview.platforms.edgechromium', 'webview.platforms.winforms'], "
         f'hookspath=[], hooksconfig={{}}, runtime_hooks=[], excludes={excluded_modules!r}, '
         'noarchive=False, optimize=0)\n'
@@ -330,16 +342,22 @@ def build(output, name):
         'from tools.build_shareable_exe import sanitize_native_binaries\n'
         f'a.binaries = sanitize_native_binaries(a.binaries, {str(output/"clean-native")!r})\n'
         'pyz = PYZ(a.pure)\n'
-        f'exe = EXE(pyz, a.scripts, a.binaries, a.datas, [], name={name!r}, debug=False, '
-        'bootloader_ignore_signals=False, strip=False, upx=False, upx_exclude=[], '
-        'runtime_tmpdir=None, console=False, disable_windowed_traceback=False, '
-        'argv_emulation=False, target_arch=None, codesign_identity=None, entitlements_file=None)\n',
-        encoding='utf-8')
-    command = [sys.executable, '-B', '-m', 'PyInstaller', '--noconfirm', '--clean',
+        + target, encoding='utf-8')
+    options = ['--clean', '--noconfirm'] if folder else ['--noconfirm', '--clean']
+    command = [sys.executable, '-B', '-m', 'PyInstaller', *options,
                '--distpath', str(output/'dist'), '--workpath', str(output/'build'), str(spec)]
     save_json(output/'build-command.json', command)
     with (output/'build.log').open('w', encoding='utf-8') as stream:
         subprocess.run(command, cwd=stage, stdout=stream, stderr=subprocess.STDOUT, check=True)
+
+
+def build(output, name):
+    output = Path(output).resolve()
+    if output.exists():
+        raise ValueError('Choose a new build directory; preserve existing releases')
+    output.mkdir(parents=True)
+    stage, bundle, samples, inputs = stage_release(ROOT, output, name)
+    run_pyinstaller(stage, output, bundle, samples, name)
     changed = [name for name, digest in inputs.items() if sha((ROOT/name).read_bytes()) != digest]
     if changed:
         save_json(output/'baseline-drift.json', changed)
