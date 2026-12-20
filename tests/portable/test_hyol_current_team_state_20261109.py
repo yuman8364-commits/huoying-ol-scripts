@@ -15,7 +15,8 @@ from hyol_current_team_state import CurrentTeamLedger
 class CurrentTeamStateTests(unittest.TestCase):
     def setUp(self):
         self.folder=tempfile.TemporaryDirectory();self.addCleanup(self.folder.cleanup)
-        self.root=Path(self.folder.name)/'shared'
+        # CurrentTeamLedger persists canonical paths, including on a symlinked TMPDIR.
+        self.root=Path(self.folder.name).resolve()/'shared'
         self.mask=(np.random.default_rng(4).random((32,145))>.7).astype(np.uint8)
         self.material=dict(mask=encode_mask(self.mask),shape=list(self.mask.shape),kind='world')
 
