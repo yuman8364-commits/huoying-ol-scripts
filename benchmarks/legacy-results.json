@@ -1,0 +1,898 @@
+{
+  "before": {
+    "total": 1136,
+    "passed": 882,
+    "excluded": 21,
+    "failures": 35,
+    "errors": 218,
+    "skipped": 17
+  },
+  "after": {
+    "total": 1136,
+    "passed": 889,
+    "excluded": 21,
+    "failures": 34,
+    "errors": 212,
+    "skipped": 17
+  },
+  "introduced": {
+    "errors": [],
+    "failures": [],
+    "skipped": []
+  },
+  "lost_passes": [],
+  "improved": [
+    "test_hyol_accounts.DynamicAccountTests.test_failed_joint_observation_restores_single_account_content_restrictions",
+    "test_hyol_current_identity.CurrentIdentityTests.test_two_qualifying_duplicate_roles_remain_unbound",
+    "test_hyol_fresh_run.BindingTests.test_loading_art_cannot_hide_a_visible_conflicting_identity",
+    "test_hyol_fresh_run.BindingTests.test_own_running_battle_can_be_observed_without_claiming_identity",
+    "test_hyol_group_repeat.GroupRepeatTests.test_nonzero_legacy_done_never_dissolves_or_completes_the_pipeline",
+    "test_hyol_pipeline_resume.PipelineCompletionTests.test_weekend_without_child_completion_proofs_keeps_batch_pending",
+    "test_hyol_pipeline_resume.PipelineCompletionTests.test_zero_exit_and_done_phase_need_every_original_account_and_task"
+  ],
+  "excluded": [
+    "test_codex_quota_continuation",
+    "test_daruma_standalone",
+    "test_hyol_bond.StandaloneBondGuiTests.test_real_new_round_checkbox_is_explicit_and_consumed_once",
+    "test_hyol_client.GuiControlTests.test_each_independent_entry_and_multi_scope_produce_correct_request",
+    "test_hyol_client.GuiControlTests.test_explicit_new_bond_round_is_consumed_by_one_start",
+    "test_hyol_client.GuiControlTests.test_manual_single_team_choice_is_visible_and_reaches_request",
+    "test_hyol_client.GuiControlTests.test_real_controls_have_safe_defaults_and_no_started_worker",
+    "test_hyol_client.GuiControlTests.test_real_managed_checkbox_can_disable_the_actual_request",
+    "test_hyol_client.GuiControlTests.test_team_controls_support_two_three_and_friend_mode_without_role_names",
+    "test_hyol_client.GuiControlTests.test_white_compact_ui_shows_settings_for_the_selected_independent_task",
+    "test_hyol_daily_tasks.DailyManagedGuiTests.test_real_checkbox_default_and_runner_parameter",
+    "test_hyol_fresh_run.PipelineStartTests.test_progress_opens_empty_and_reads_only_the_selected_run",
+    "test_hyol_managed_resume_fixes.UnchangedFormationTests.test_real_multi_gui_default_and_worker_arguments",
+    "test_hyol_managed_resume_fixes.UnchangedFormationTests.test_unified_default_does_not_load_old_team_formation_or_start_teams",
+    "test_hyol_multi_solo_gui",
+    "test_hyol_multiplayer_expansion.ExpansionTests.test_native_gui_exposes_independent_new_selections",
+    "test_hyol_scheduler.SchedulerUnitTests.test_runtime_lease_serializes_foreground_workers",
+    "test_hyol_team_pipeline.InterfaceTests.test_real_ui_requires_leaders_shares_solo_options_and_uses_all_accounts",
+    "test_hyol_team_six.TeamManagedGuiTests.test_real_checkbox_default_and_runner_parameter",
+    "test_market_safety_static",
+    "test_solo_acceptance_tool"
+  ],
+  "skipped": [
+    "test_hyol_daily_tasks.DailyTaskTests.test_team_leader_top_main_preset_real_frame",
+    "test_hyol_daruma.DarumaTests.test_bottom_rim_tracks_sideways_motion_after_weak_hit",
+    "test_hyol_daruma.DarumaTests.test_finished_game_has_six_icons_at_45_pixel_spacing",
+    "test_hyol_daruma.DarumaTests.test_live_flame_and_lower_cylinder_selection",
+    "test_hyol_daruma.DarumaTests.test_live_trace_locates_late_judgment_marker",
+    "test_hyol_navigation.NavigationTests.test_desert_return_core_matches_both_captains_but_not_battle_or_gui",
+    "test_hyol_scheduler.SchedulerUnitTests.test_current_activity_notice_replay_uses_bounded_relaxed_anchor_gate",
+    "test_hyol_scheduler.SchedulerUnitTests.test_current_mail_states_are_strictly_separable",
+    "test_hyol_scheduler.SchedulerUnitTests.test_current_offline_login_skin_is_detected_without_click",
+    "test_hyol_scheduler.SchedulerUnitTests.test_current_welfare_paid_page_uses_exact_inactive_online_tab",
+    "test_hyol_scheduler.SchedulerUnitTests.test_daily_practice_overlay_requires_verified_close_x",
+    "test_hyol_scheduler.SchedulerUnitTests.test_lower_right_activity_notice_has_verified_x_and_cleanup_gate",
+    "test_hyol_scheduler.SchedulerUnitTests.test_missing_sixth_tab_is_occupied_by_account_multi_control",
+    "test_hyol_scheduler.SchedulerUnitTests.test_team_battle_start_replay_enables_auto_for_every_member",
+    "test_hyol_scheduler.SchedulerUnitTests.test_wanted_catalogue_modal_recovery_uses_its_task_card_and_close_x",
+    "test_hyol_scheduler.SchedulerUnitTests.test_welfare_paid_page_has_verified_x_and_no_false_main_match",
+    "test_hyol_scheduler.SchedulerUnitTests.test_welfare_snapshot_has_three_disjoint_claim_card_matches"
+  ],
+  "failures": [
+    "test_hyol_checkpoints.CheckpointTests.test_real_managed_generic_identity_below_strict_threshold_stays_unknown",
+    "test_hyol_client.CompletionTests.test_disabled_multi_and_team_do_not_require_managed_or_fake_it",
+    "test_hyol_client.CompletionTests.test_multi_requires_all_members_and_no_excluded_account",
+    "test_hyol_daruma.DarumaTests.test_calendar_uses_local_saturday_sunday_only",
+    "test_hyol_fresh_run.ControllerStartTests.test_explicit_start_clears_stop_only_after_acquiring_lease",
+    "test_hyol_managed_resume_fixes.SurvivalPendingProofTests.test_same_operation_confirmed_result_can_resume_without_a_new_start",
+    "test_hyol_multi_solo.MultiSoloTests.test_survival_followup_twenty_resumes_after_prior_reset",
+    "test_hyol_multi_solo.MultiSoloTests.test_survival_reset_is_deferred_until_followup_pass",
+    "test_hyol_multi_solo.MultiSoloTests.test_survival_without_reset_stays_one_completed_run",
+    "test_hyol_multi_solo.MultiSoloTests.test_yesterday_return_icon_variants_replay_all_pending_start_frames",
+    "test_hyol_multiplayer_expansion.ExpansionTests.test_stamina_refusal_resolves_only_original_start_without_battle_credit",
+    "test_hyol_navigation.NavigationTests.test_friend_overlay_close_never_repeats_without_confirmation",
+    "test_hyol_observation_lifecycle.ObservationLifecycleTests.test_pending_survival_followup_releases_the_scope_and_keeps_original_record",
+    "test_hyol_panel.PanelTests.test_panel_arena_and_bond_events_are_chinese",
+    "test_hyol_panel.PanelTests.test_panel_team_counter_and_auto_events_are_fully_chinese",
+    "test_hyol_progress_repair.ArenaOpeningTests.test_already_auto_on_is_observed_without_toggle",
+    "test_hyol_progress_repair.ArenaOpeningTests.test_crash_after_write_ahead_does_not_resend_skill",
+    "test_hyol_progress_repair.ArenaOpeningTests.test_missing_skill_hud_or_positive_result_sends_zero_inputs",
+    "test_hyol_progress_repair.ArenaOpeningTests.test_polling_switching_and_restart_send_each_action_at_most_once",
+    "test_hyol_puzzle.PuzzleTests.test_common_weekend_entry_keeps_monday_puzzle_until_five",
+    "test_hyol_scheduler.SchedulerUnitTests.test_arena_completion_is_one_victory_and_two_left_daily_claims",
+    "test_hyol_scheduler.SchedulerUnitTests.test_arena_entry_uses_the_same_image_watchdog_for_every_phase",
+    "test_hyol_scheduler.SchedulerUnitTests.test_live_exchange_store_dialog_replays_first_option_only",
+    "test_hyol_scheduler.SchedulerUnitTests.test_live_exchange_store_notification_is_separately_classified",
+    "test_hyol_scheduler.SchedulerUnitTests.test_live_exchange_store_npc_label_current_variant_is_distinct",
+    "test_hyol_scheduler.SchedulerUnitTests.test_live_market_npc_label_edge_position_is_inside_fallback_roi",
+    "test_hyol_scheduler.SchedulerUnitTests.test_live_market_quote_balance_and_settlement_replay",
+    "test_hyol_scheduler.SchedulerUnitTests.test_run_context_allows_hidden_tab_only_for_running_combat_slots",
+    "test_hyol_scheduler.SchedulerUnitTests.test_survival_reset_requires_modal_confirmation_before_commit",
+    "test_hyol_team_pipeline.DriverTests.test_wanted_requires_five_empty_observations",
+    "test_hyol_team_pipeline.InterfaceTests.test_invalid_leaders_tasks_and_empty_solo_are_rejected",
+    "test_hyol_team_six.TeamSelectionTests.test_manual_roles_are_distinct_and_task_order_is_fixed",
+    "test_hyol_treasure.TimedTreasureTests.test_expired_resume_stops_then_returns_without_another_map",
+    "test_hyol_treasure.TimedTreasureTests.test_verified_treasure_stop_can_return_while_unrelated_old_battle_stays_pending"
+  ],
+  "errors": {
+    "setUpClass (test_hyol_survival_counts.SurvivalSelectionTests)": "FileNotFoundError",
+    "test_hyol_adaptive_fixes.SurvivalVipTests.test_result_already_done_never_sends_second_click": "AttributeError",
+    "test_hyol_adaptive_fixes.SurvivalVipTests.test_stale_score_after_result_preserves_pending_battle": "AttributeError",
+    "test_hyol_checkpoints.CheckpointTests.test_real_managed_overlay_requires_title_and_close_for_dimmed_identity": "FileNotFoundError",
+    "test_hyol_checkpoints.CheckpointTests.test_real_same_server_alternative_below_floor_is_not_a_credible_assignment": "FileNotFoundError",
+    "test_hyol_checkpoints.CheckpointTests.test_real_six_tab_joint_identity_is_unique_and_rejects_duplicate_or_blank": "KeyError",
+    "test_hyol_checkpoints.CheckpointTests.test_world_and_weekend_team_badge_preserve_strict_identity_margin": "ValueError",
+    "test_hyol_connection.ConnectionTests.test_current_tab_client_detects_popup_before_identity_binding": "FileNotFoundError",
+    "test_hyol_connection.ConnectionTests.test_observation_or_unbound_tab_never_assigns_dialog_to_old_account": "FileNotFoundError",
+    "test_hyol_connection.ConnectionTests.test_page_bound_client_uses_verified_selected_tab": "FileNotFoundError",
+    "test_hyol_connection.ConnectionTests.test_real_central_dialog_stops_slot_and_preserves_pending_action": "FileNotFoundError",
+    "test_hyol_connection.ConnectionTests.test_unknown_role_or_normal_world_is_never_called_disconnected": "FileNotFoundError",
+    "test_hyol_continuation.ContinuationTests.test_daily_survival_220_claims_and_closes_without_reset": "TypeError",
+    "test_hyol_continuation.ContinuationTests.test_survival_result_commits_confirmation_and_battle": "TypeError",
+    "test_hyol_daily_tasks.DailyTaskTests.test_closed_group_participate_is_rejected_as_active": "FileNotFoundError",
+    "test_hyol_daily_tasks.DailyTaskTests.test_current_sealed_name_matches_live_scene": "FileNotFoundError",
+    "test_hyol_daily_tasks.DailyTaskTests.test_group_checks_formation_only_once_for_multiple_battles": "TypeError",
+    "test_hyol_daily_tasks.DailyTaskTests.test_group_credit_requires_return_and_decrement": "TypeError",
+    "test_hyol_daily_tasks.DailyTaskTests.test_live_ninja_main_preset_is_inside_guarded_roi": "FileNotFoundError",
+    "test_hyol_daily_tasks.DailyTaskTests.test_live_wanted_detail_is_located_after_row_click": "FileNotFoundError",
+    "test_hyol_daily_tasks.DailyTaskTests.test_live_wanted_selected_row_is_found_at_bottom_of_daily_list": "FileNotFoundError",
+    "test_hyol_daily_tasks.DailyTaskTests.test_live_wanted_selected_row_is_stable_with_rotating_detail_art": "FileNotFoundError",
+    "test_hyol_daily_tasks.DailyTaskTests.test_no_group_credit_without_reward_decrement": "TypeError",
+    "test_hyol_daily_tasks.DailyTaskTests.test_quiz_claim_disabled_color_from_live_frames (name='quiz_claim_disabled.png')": "FileNotFoundError",
+    "test_hyol_daily_tasks.DailyTaskTests.test_quiz_claim_disabled_color_from_live_frames (name='quiz_claim_enabled.png')": "FileNotFoundError",
+    "test_hyol_daily_tasks.DailyTaskTests.test_quiz_real_solo_and_team_layouts": "FileNotFoundError",
+    "test_hyol_daily_tasks.DailyTaskTests.test_recorded_x1_and_return_game_templates_are_located": "FileNotFoundError",
+    "test_hyol_daily_tasks.DailyTaskTests.test_shark_selected_template_matches_reference_only": "FileNotFoundError",
+    "test_hyol_daily_tasks.DailyTaskTests.test_strong_resume_only_runs_remaining_requested_attempt": "TypeError",
+    "test_hyol_daily_tasks.DailyTaskTests.test_strong_selection_uses_existing_runner_with_two": "TypeError",
+    "test_hyol_daily_tasks.DailyTaskTests.test_team_build_publishes_into_usable_script_folder": "FileNotFoundError",
+    "test_hyol_daruma.DarumaTests.test_moving_pointer_requires_one_narrow_change": "FileNotFoundError",
+    "test_hyol_daruma.DarumaTests.test_real_chance_one": "FileNotFoundError",
+    "test_hyol_daruma.DarumaTests.test_real_reward_one_and_three_are_distinct": "FileNotFoundError",
+    "test_hyol_fresh_run.PipelineStartTests.test_automatic_captains_need_only_one_binding_pass": "AttributeError",
+    "test_hyol_group_repeat.PartyHeaderReplayTests.test_actual_group_page_still_requires_current_captain_and_account_identity": "FileNotFoundError",
+    "test_hyol_group_repeat.PartyHeaderReplayTests.test_both_actual_teams_match_their_verified_room_and_group_page (team='a')": "FileNotFoundError",
+    "test_hyol_group_repeat.PartyHeaderReplayTests.test_both_actual_teams_match_their_verified_room_and_group_page (team='b')": "FileNotFoundError",
+    "test_hyol_group_repeat.PartyHeaderReplayTests.test_changed_server_glyphs_cannot_reuse_a_matching_nickname": "FileNotFoundError",
+    "test_hyol_group_repeat.PartyHeaderReplayTests.test_missing_or_corrupt_enrollment_requires_room_fallback": "FileNotFoundError",
+    "test_hyol_group_repeat.PartyHeaderReplayTests.test_other_team_is_rejected_even_with_same_declared_member_names": "FileNotFoundError",
+    "test_hyol_group_repeat.PartyHeaderReplayTests.test_post_first_battle_room_keeps_the_same_actual_members": "FileNotFoundError",
+    "test_hyol_group_repeat.PartyHeaderReplayTests.test_reordered_same_members_can_match_but_duplicate_references_cannot": "FileNotFoundError",
+    "test_hyol_inventory.FragmentLiveReplayTests.test_real_before_after_empty_grid_points_and_disabled_control_agree": "FileNotFoundError",
+    "test_hyol_inventory.FragmentLiveReplayTests.test_real_cultivation_selected_and_inactive_are_distinct": "FileNotFoundError",
+    "test_hyol_inventory.FragmentLiveReplayTests.test_real_scope_requires_all_phrases_and_both_buttons": "FileNotFoundError",
+    "test_hyol_live_solo_fixes.LiveSoloFixTests.test_battle_hud_blocks_idle_historical_isolation_even_if_auto_is_hidden": "FileNotFoundError",
+    "test_hyol_live_solo_fixes.LiveSoloFixTests.test_paired_battle_hud_survives_obscured_auto_without_confirming_result": "FileNotFoundError",
+    "test_hyol_managed.ManagedSafetyTests.test_loading_cannot_prove_managed_stopped_or_close_a_panel": "FileNotFoundError",
+    "test_hyol_managed.ManagedSafetyTests.test_pending_exit_observes_old_request_before_closing": "FileNotFoundError",
+    "test_hyol_managed.ManagedSafetyTests.test_real_settings_and_foreign_page_states": "FileNotFoundError",
+    "test_hyol_managed.ManagedSafetyTests.test_stopped_real_panel_is_closed_without_repeating_exit": "FileNotFoundError",
+    "test_hyol_managed_resume_fixes.DiscoveryOfflineTests.test_first_offline_tab_does_not_abort_later_online_identity_observation": "AttributeError",
+    "test_hyol_managed_resume_fixes.DiscoveryOfflineTests.test_tab_going_offline_during_three_identity_frames_is_skipped": "AttributeError",
+    "test_hyol_managed_resume_fixes.ManagedOffsetTests.test_panel_translation_tracks_both_axes": "FileNotFoundError",
+    "test_hyol_managed_resume_fixes.ManagedOffsetTests.test_positive_stopped_panel_is_closed_before_releasing_lease": "FileNotFoundError",
+    "test_hyol_managed_resume_fixes.ManagedOffsetTests.test_shifted_panel_reads_all_six_options_without_lowering_threshold": "FileNotFoundError",
+    "test_hyol_managed_resume_fixes.ManagedOffsetTests.test_unknown_title_or_label_never_authorizes_a_checkbox": "FileNotFoundError",
+    "test_hyol_multi_solo.MultiSoloTests.test_one_occluded_x_does_not_hide_other_tabs": "FileNotFoundError",
+    "test_hyol_multi_solo.MultiSoloTests.test_preclaimed_survival_reward_reconciles_without_second_click": "TypeError",
+    "test_hyol_multi_solo.MultiSoloTests.test_real_leaf_village_startup_frame_skips_return_click": "FileNotFoundError",
+    "test_hyol_multi_solo.MultiSoloTests.test_real_offline_slot_does_not_remove_a_reordered_visible_candidate": "FileNotFoundError",
+    "test_hyol_multi_solo.MultiSoloTests.test_real_offline_startup_frame_never_skips_to_task_or_clicks": "FileNotFoundError",
+    "test_hyol_multi_solo.MultiSoloTests.test_tab_xs_are_counted_without_using_close_as_click_target": "FileNotFoundError",
+    "test_hyol_multi_solo.MultiSoloTests.test_unsolicited_invite_declines_only_verified_modal": "FileNotFoundError",
+    "test_hyol_multi_solo.MultiSoloTests.test_waiting_battle_overlay_blocks_underlying_arena_close": "FileNotFoundError",
+    "test_hyol_multi_solo.MultiSoloTests.test_x_accounts_can_be_chosen_from_six_verified_tabs": "FileNotFoundError",
+    "test_hyol_multi_solo.MultiSoloTests.test_yesterday_arena_ready_and_loading_screens_replay_distinctly": "FileNotFoundError",
+    "test_hyol_multiplayer_expansion.ExpansionTests.test_nested_same_thread_lease_keeps_parent_mutex_owned": "RuntimeError",
+    "test_hyol_multiplayer_expansion.ExpansionTests.test_one_strong_battle_does_not_finish_or_dissolve_nonzero_team": "TypeError",
+    "test_hyol_multiplayer_expansion.ExpansionTests.test_strong_uses_existing_team_and_continues_on_captain_until_stop": "TypeError",
+    "test_hyol_navigation.NavigationTests.test_actual_static_spring_title_rejects_leaf_frame": "FileNotFoundError",
+    "test_hyol_navigation.NavigationTests.test_f12_during_return_saves_last_frame_without_recapture": "hyol_errors.PendingError",
+    "test_hyol_navigation.NavigationTests.test_friend_overlay_closes_once_and_confirms_leaf": "hyol_errors.PendingError",
+    "test_hyol_navigation.NavigationTests.test_full_x_prompt_then_leaf_and_original_actions_preserved": "hyol_errors.PendingError",
+    "test_hyol_navigation.NavigationTests.test_known_home_exit_preserves_combat_pending_and_verifies_leaf": "hyol_errors.PendingError",
+    "test_hyol_navigation.NavigationTests.test_prior_spring_ready_survives_external_settings_shell": "hyol_errors.PendingError",
+    "test_hyol_pr2_safety.SurvivalReceiptTests.test_ordinary_and_vip_complete_two_rounds_with_single_inputs (initial=0)": "hyol_errors.PendingError",
+    "test_hyol_pr2_safety.SurvivalReceiptTests.test_ordinary_and_vip_complete_two_rounds_with_single_inputs (initial=80)": "hyol_errors.PendingError",
+    "test_hyol_pr2_safety.SurvivalReceiptTests.test_reset_recovers_only_timestamp_matched_before_image_in_active_log": "FileNotFoundError",
+    "test_hyol_pr2_safety.SurvivalReceiptTests.test_reset_requires_same_identity_and_no_pending_result": "FileNotFoundError",
+    "test_hyol_pr3_safety.RankingCooperationTests.test_waiting_timeout_is_elapsed_time_and_keeps_other_account_done": "AttributeError",
+    "test_hyol_progress_repair.RepairBoundaryTests.test_partial_reset_requires_original_full_reward_and_one_to_zero_evidence": "FileNotFoundError",
+    "test_hyol_progress_repair.RepairBoundaryTests.test_partial_score_never_settles_an_unknown_battle_or_missing_reset_witness": "FileNotFoundError",
+    "test_hyol_puzzle.PuzzleTests.test_blank_or_partial_board_is_not_assembled": "FileNotFoundError",
+    "test_hyol_puzzle.PuzzleTests.test_closed_puzzle_does_not_skip_independent_open_daruma": "AttributeError",
+    "test_hyol_puzzle.PuzzleTests.test_cross_day_unresolved_ticket_is_preserved": "FileNotFoundError",
+    "test_hyol_puzzle.PuzzleTests.test_dark_overlay_cannot_masquerade_as_claim_success": "FileNotFoundError",
+    "test_hyol_puzzle.PuzzleTests.test_game_requires_both_sign_and_specific_close": "FileNotFoundError",
+    "test_hyol_puzzle.PuzzleTests.test_gray_initial_claim_cannot_be_counted": "FileNotFoundError",
+    "test_hyol_puzzle.PuzzleTests.test_one_missing_difficulty_rejects_selection_page": "FileNotFoundError",
+    "test_hyol_puzzle.PuzzleTests.test_same_page_wrong_account_never_claims": "FileNotFoundError",
+    "test_hyol_puzzle.PuzzleTests.test_three_actual_difficulty_rows_are_detected": "FileNotFoundError",
+    "test_hyol_puzzle.PuzzleTests.test_unknown_pending_claim_never_repeats_click": "FileNotFoundError",
+    "test_hyol_puzzle.PuzzleTests.test_unresolved_game_is_not_started_or_closed_again": "FileNotFoundError",
+    "test_hyol_ranking.RankingTests.test_live_09_counter_and_partial_load_do_not_guess": "FileNotFoundError",
+    "test_hyol_ranking.RankingTests.test_live_toolbar_fault_frames_match_without_lowering_threshold (source='214556_862152_pending_activity_toolbar_unknown.png')": "FileNotFoundError",
+    "test_hyol_ranking.RankingTests.test_live_toolbar_fault_frames_match_without_lowering_threshold (source='214604_181087_pending_activity_toolbar_unknown.png')": "FileNotFoundError",
+    "test_hyol_ranking.RankingTests.test_live_toolbar_fault_frames_match_without_lowering_threshold (source='214611_428075_pending_activity_toolbar_unknown.png')": "FileNotFoundError",
+    "test_hyol_ranking.RankingTests.test_live_toolbar_fault_frames_match_without_lowering_threshold (source='214618_736317_pending_activity_toolbar_unknown.png')": "FileNotFoundError",
+    "test_hyol_ranking.RankingTests.test_loading_bar_over_village_is_not_settled_main": "FileNotFoundError",
+    "test_hyol_ranking.RankingTests.test_real_counter_templates_do_not_confuse_digits": "FileNotFoundError",
+    "test_hyol_ranking.RankingTests.test_real_defeat_result_has_three_positive_anchors": "FileNotFoundError",
+    "test_hyol_ranking.RankingTests.test_real_ten_to_nine_counter_never_reads_plus_as_eight (count=10)": "FileNotFoundError",
+    "test_hyol_ranking.RankingTests.test_real_ten_to_nine_counter_never_reads_plus_as_eight (count=9)": "FileNotFoundError",
+    "test_hyol_ranking.RankingTests.test_reviewed_six_seven_eight_frames_match_only_their_complete_field": "FileNotFoundError",
+    "test_hyol_ranking.RankingTests.test_sent_result_reopen_requires_same_day_unique_actions_and_unchanged_counter_proof": "FileNotFoundError",
+    "test_hyol_recognition_performance.RecognitionPerformanceTests.test_real_frame_decisions_and_coordinates_match_original_transform": "FileNotFoundError",
+    "test_hyol_scheduler.SchedulerUnitTests.test_additional_arena_request_resumes_then_starts_new_round": "AttributeError",
+    "test_hyol_scheduler.SchedulerUnitTests.test_arena_result_variants_and_auto_control_are_replay_verified": "FileNotFoundError",
+    "test_hyol_scheduler.SchedulerUnitTests.test_filtered_offline_role_remains_a_real_identity_competitor": "FileNotFoundError",
+    "test_hyol_scheduler.SchedulerUnitTests.test_foreground_activation_has_non_clicking_alt_fallback": "IndexError",
+    "test_hyol_scheduler.SchedulerUnitTests.test_identity_scoring_separates_similar_server_labels": "FileNotFoundError",
+    "test_hyol_scheduler.SchedulerUnitTests.test_live_market_balance_variants_replay_for_other_accounts": "FileNotFoundError",
+    "test_hyol_scheduler.SchedulerUnitTests.test_live_reward_counter_templates_match_only_their_enrolled_digits": "FileNotFoundError",
+    "test_hyol_scheduler.SchedulerUnitTests.test_live_top_menu_arena_entry_replay_targets_arena_not_theme_menu": "FileNotFoundError",
+    "test_hyol_scheduler.SchedulerUnitTests.test_managed_edge_signature_survives_map_change": "FileNotFoundError",
+    "test_hyol_scheduler.SchedulerUnitTests.test_market_balance_digit_reader_uses_live_variants_and_lower_edge_cutoff": "IndexError",
+    "test_hyol_scheduler.SchedulerUnitTests.test_october_arena_battle_button_replays_four_live_fault_frames": "FileNotFoundError",
+    "test_hyol_scheduler.SchedulerUnitTests.test_october_arena_battle_button_replays_four_live_fault_frames (source='logs/scheduler_evidence/2026-10-01/account_3ed81e0fcf/232553_034287_pending_arena_mode_unstable.png')": "FileNotFoundError",
+    "test_hyol_scheduler.SchedulerUnitTests.test_october_arena_battle_button_replays_four_live_fault_frames (source='logs/scheduler_evidence/2026-10-01/account_72cd26215f/232700_030495_pending_arena_mode_unstable.png')": "FileNotFoundError",
+    "test_hyol_scheduler.SchedulerUnitTests.test_october_arena_battle_button_replays_four_live_fault_frames (source='logs/scheduler_evidence/2026-10-01/account_a802d1815a/232807_081152_pending_arena_mode_unstable.png')": "FileNotFoundError",
+    "test_hyol_scheduler.SchedulerUnitTests.test_october_arena_battle_button_replays_four_live_fault_frames (source='logs/scheduler_evidence/2026-10-01/account_b76494cf2c/232928_270596_pending_arena_mode_unstable.png')": "FileNotFoundError",
+    "test_hyol_scheduler.SchedulerUnitTests.test_october_offline_prompt_text_anchor_blocks_main_ready": "FileNotFoundError",
+    "test_hyol_scheduler.SchedulerUnitTests.test_offline_login_template_is_distinct_from_live_main": "FileNotFoundError",
+    "test_hyol_scheduler.SchedulerUnitTests.test_real_wanted_chain_prefix_is_visible_and_absent_after_completion": "FileNotFoundError",
+    "test_hyol_scheduler.SchedulerUnitTests.test_single_account_mode_never_clicks_any_tab": "AttributeError",
+    "test_hyol_scheduler.SchedulerUnitTests.test_survival_finish_requires_delayed_220_and_claim_result": "AttributeError",
+    "test_hyol_scheduler.SchedulerUnitTests.test_team2_verified_profile_assets_are_complete": "KeyError",
+    "test_hyol_scheduler.SchedulerUnitTests.test_team_group_type_assets_match_live_create_and_room_replays": "FileNotFoundError",
+    "test_hyol_scheduler.SchedulerUnitTests.test_team_room_identity_assignment_rejects_wrong_three_members": "KeyError",
+    "test_hyol_scheduler.SchedulerUnitTests.test_team_room_identity_assignment_replays_three_member": "KeyError",
+    "test_hyol_scheduler.SchedulerUnitTests.test_ticket_request_has_bounded_attempt_limit_and_does_not_use_win_count_as_stop": "AttributeError",
+    "test_hyol_scheduler.SchedulerUnitTests.test_wanted_empty_gate_accepts_live_panel_over_textured_map": "FileNotFoundError",
+    "test_hyol_scheduler.SchedulerUnitTests.test_wanted_empty_gate_rejects_task_text": "FileNotFoundError",
+    "test_hyol_scheduler.SchedulerUnitTests.test_window_activation_never_moves_or_resizes_client": "IndexError",
+    "test_hyol_scheduler.SchedulerUnitTests.test_window_activation_recovers_foreground_focus_without_geometry_change": "IndexError",
+    "test_hyol_solo_improvements.SoloImprovementsTests.test_archived_token_counts_are_unique_with_strict_threshold (count=0)": "FileNotFoundError",
+    "test_hyol_solo_improvements.SoloImprovementsTests.test_archived_token_counts_are_unique_with_strict_threshold (count=1)": "FileNotFoundError",
+    "test_hyol_solo_improvements.SoloImprovementsTests.test_archived_token_counts_are_unique_with_strict_threshold (count=2)": "FileNotFoundError",
+    "test_hyol_solo_improvements.SoloImprovementsTests.test_archived_token_counts_are_unique_with_strict_threshold (count=3)": "FileNotFoundError",
+    "test_hyol_solo_improvements.SoloImprovementsTests.test_claims_after_first_two_get_new_persistent_action": "AttributeError",
+    "test_hyol_solo_improvements.SoloImprovementsTests.test_content_ready_returns_before_fixed_twelve_seconds": "hyol_errors.SafetyError",
+    "test_hyol_solo_improvements.SoloImprovementsTests.test_inline_first_reward_is_persisted_before_reset_continuation": "AttributeError",
+    "test_hyol_solo_improvements.SoloImprovementsTests.test_inline_second_run_completes_without_extra_followup": "AttributeError",
+    "test_hyol_solo_improvements.SoloImprovementsTests.test_survival_poll_accepts_prechecked_frame_without_recapturing": "AttributeError",
+    "test_hyol_strong_entry.StrongEntryTests.test_close_button_is_located_on_current_strong_page": "FileNotFoundError",
+    "test_hyol_strong_entry.StrongEntryTests.test_current_entry_matches_core_and_clicks_inside_icon": "FileNotFoundError",
+    "test_hyol_strong_entry.StrongEntryTests.test_four_normal_rewards_are_not_confused_with_zero_organization_rewards": "FileNotFoundError",
+    "test_hyol_strong_entry.StrongEntryTests.test_missing_icon_has_zero_clicks": "FileNotFoundError",
+    "test_hyol_strong_speed_20261109.StrongSpeedTests.test_already_x2_is_recorded_without_a_toggle": "FileNotFoundError",
+    "test_hyol_strong_speed_20261109.StrongSpeedTests.test_done_toggle_cannot_silently_flip_a_later_x1_back": "FileNotFoundError",
+    "test_hyol_strong_speed_20261109.StrongSpeedTests.test_no_owned_start_or_disabled_auto_has_zero_input": "FileNotFoundError",
+    "test_hyol_strong_speed_20261109.StrongSpeedTests.test_one_toggle_is_verified_and_not_repeated_in_later_polls": "FileNotFoundError",
+    "test_hyol_strong_speed_20261109.StrongSpeedTests.test_original_pending_toggle_can_be_reconciled_from_visible_x2": "FileNotFoundError",
+    "test_hyol_strong_speed_20261109.StrongSpeedTests.test_real_battle_has_auto_on_and_x1_before_request": "FileNotFoundError",
+    "test_hyol_strong_speed_20261109.StrongSpeedTests.test_unknown_toggle_is_not_retried_and_stays_pending": "FileNotFoundError",
+    "test_hyol_target_card.TargetCardTests.test_missing_card_control_never_authorizes_click": "FileNotFoundError",
+    "test_hyol_target_card.TargetCardTests.test_real_failure_closes_only_matched_target_card": "FileNotFoundError",
+    "test_hyol_target_card.TargetCardTests.test_real_weekend_shell_is_not_a_ready_main_page": "FileNotFoundError",
+    "test_hyol_target_card.TargetCardTests.test_unchanged_overlay_stops_after_one_click": "FileNotFoundError",
+    "test_hyol_team_pipeline.CoordinationTests.test_empty_solo_handoff_does_not_seal_an_unfinished_request_as_done": "AttributeError",
+    "test_hyol_team_pipeline.DriverTests.test_actual_dynamic_daily_header_verifies_zero_without_the_old_full_title_match": "FileNotFoundError",
+    "test_hyol_team_pipeline.InterferenceTests.test_known_interference_closes_only_x_and_records_separate_evidence": "FileNotFoundError",
+    "test_hyol_team_pipeline.InterferenceTests.test_missing_own_close_or_interrupted_observation_has_no_input (interrupted=False)": "FileNotFoundError",
+    "test_hyol_team_pipeline.InterferenceTests.test_missing_own_close_or_interrupted_observation_has_no_input (interrupted=True)": "FileNotFoundError",
+    "test_hyol_team_pipeline.InterferenceTests.test_readonly_scan_never_dismisses_an_interference": "FileNotFoundError",
+    "test_hyol_team_pipeline.PortraitTests.test_actual_failed_captain_name_with_animated_background_is_uniquely_bound": "FileNotFoundError",
+    "test_hyol_team_pipeline.PortraitTests.test_actual_gray_wanted_zero_row_is_detected_without_matching_other_daily_rows": "FileNotFoundError",
+    "test_hyol_team_pipeline.PortraitTests.test_actual_public_room_has_create_proof_at_the_correct_close_position": "FileNotFoundError",
+    "test_hyol_team_pipeline.PortraitTests.test_actual_two_reward_pools_replay_first_battle_without_fake_daily_decrement": "FileNotFoundError",
+    "test_hyol_team_pipeline.PortraitTests.test_actual_wanted_path_and_npc_loading_are_positive_readonly_transitions": "FileNotFoundError",
+    "test_hyol_team_pipeline.PortraitTests.test_current_captain_badge_text_accepts_changed_background_at_original_threshold": "FileNotFoundError",
+    "test_hyol_team_pipeline.PortraitTests.test_current_wanted_nonzero_digit_cannot_match_zero_completion": "FileNotFoundError",
+    "test_hyol_team_pipeline.PortraitTests.test_current_wanted_zero_cores_handle_gray_style_and_must_belong_to_one_row": "FileNotFoundError",
+    "test_hyol_team_pipeline.PortraitTests.test_new_modal_identity_layouts_require_both_strict_title_and_close": "FileNotFoundError",
+    "test_hyol_team_pipeline.PortraitTests.test_user_captain_and_member_headers_have_opposite_results": "FileNotFoundError",
+    "test_hyol_team_six.TeamIdentityTests.test_ambiguous_selected_prefix_uses_two_pass_joint_roles_and_live_centers": "KeyError",
+    "test_hyol_team_six.TeamIdentityTests.test_anonymous_pending_cannot_replace_a_different_canonical_action": "KeyError",
+    "test_hyol_team_six.TeamIdentityTests.test_bound_identity_rechecks_role_when_the_browser_title_stays_the_same": "KeyError",
+    "test_hyol_team_six.TeamIdentityTests.test_duplicate_live_role_never_binds_selected_ambiguous_prefix": "KeyError",
+    "test_hyol_team_six.TeamIdentityTests.test_hidden_role_does_not_gain_identity_authority_from_the_tab_title": "KeyError",
+    "test_hyol_team_six.TeamIdentityTests.test_identity_disappearing_on_second_frame_saves_both_frames_and_scores_without_binding": "KeyError",
+    "test_hyol_team_six.TeamIdentityTests.test_read_only_binding_restores_pending_only_in_memory_and_preserves_every_file": "KeyError",
+    "test_hyol_team_six.TeamIdentityTests.test_unrecognized_captain_does_not_disable_an_independently_verified_captain": "KeyError",
+    "test_hyol_team_six.TeamRoomReplayTests.test_positive_unselected_member_is_never_treated_as_an_empty_slot": "FileNotFoundError",
+    "test_hyol_team_six.TeamRoomReplayTests.test_three_member_room_replays_each_real_member": "FileNotFoundError",
+    "test_hyol_team_six.TeamRoomReplayTests.test_two_member_room_replays_distinct_servers_with_the_same_nickname": "FileNotFoundError",
+    "test_hyol_team_six.TeamRoomReplayTests.test_unknown_or_ambiguous_real_room_rejects_invitation_reconciliation": "FileNotFoundError",
+    "test_hyol_team_six.TeamSelectionTests.test_ambiguous_row_is_pending_before_invitation": "FileNotFoundError",
+    "test_hyol_team_six.TeamSelectionTests.test_current_top_two_friend_rows_map_to_two_other_tabs": "FileNotFoundError",
+    "test_hyol_team_six.TeamSelectionTests.test_friend_name_shape_has_clear_winner_on_real_assets": "FileNotFoundError",
+    "test_hyol_team_six.TeamSelectionTests.test_yellow_top_two_replayed_from_real_friend_panel": "FileNotFoundError",
+    "test_hyol_training_series_20261109.ScanReuseTests.test_unknown_claim_keeps_verified_exit_and_original_two_attempt_limit": "ModuleNotFoundError",
+    "test_hyol_treasure.TimedTreasureTests.test_live_expanded_toolbar_uses_exact_core_and_keeps_strict_threshold": "FileNotFoundError",
+    "test_hyol_treasure.TimedTreasureTests.test_live_village_background_uses_strict_icon_interior_for_treasure_entry": "FileNotFoundError",
+    "test_hyol_treasure.TimedTreasureTests.test_pending_transformation_confirmation_is_never_repeated": "FileNotFoundError",
+    "test_hyol_treasure.TimedTreasureTests.test_positive_auto_path_with_unchanged_position_cannot_prove_stop": "FileNotFoundError",
+    "test_hyol_treasure.TimedTreasureTests.test_real_battle_opening_waits_after_deadline_without_pause_or_result_input": "FileNotFoundError",
+    "test_hyol_treasure.TimedTreasureTests.test_real_black_battle_loading_is_observation_only_after_deadline": "FileNotFoundError",
+    "test_hyol_treasure.TimedTreasureTests.test_real_dimmed_transformation_keeps_name_confidence_and_competitors": "FileNotFoundError",
+    "test_hyol_treasure.TimedTreasureTests.test_real_forest_return_icon_has_strict_core_and_safe_click_center": "FileNotFoundError",
+    "test_hyol_treasure.TimedTreasureTests.test_real_loading_finished_is_observed_without_start_or_pause": "FileNotFoundError",
+    "test_hyol_treasure.TimedTreasureTests.test_real_map_loading_is_observed_with_original_deadline_and_zero_input": "FileNotFoundError",
+    "test_hyol_treasure.TimedTreasureTests.test_real_transformation_is_modal_and_never_ground_after_deadline": "FileNotFoundError",
+    "test_hyol_treasure.TimedTreasureTests.test_second_forest_background_requires_its_own_reviewed_return_glyph": "FileNotFoundError",
+    "test_hyol_treasure.TimedTreasureTests.test_unknown_central_modal_blocks_ground_and_all_content_inputs": "FileNotFoundError",
+    "unittest.loader._FailedTest.test_hyol_infrastructure": "ModuleNotFoundError",
+    "unittest.loader._FailedTest.test_hyol_model_gate": "ModuleNotFoundError",
+    "unittest.loader._FailedTest.test_hyol_publish_resume": "ModuleNotFoundError",
+    "unittest.loader._FailedTest.test_hyol_release": "ModuleNotFoundError",
+    "unittest.loader._FailedTest.test_offline_full_flow": "ModuleNotFoundError"
+  },
+  "error_counts": {
+    "FileNotFoundError": 154,
+    "AttributeError": 16,
+    "KeyError": 12,
+    "ValueError": 1,
+    "TypeError": 10,
+    "RuntimeError": 1,
+    "hyol_errors.PendingError": 7,
+    "IndexError": 4,
+    "hyol_errors.SafetyError": 1,
+    "ModuleNotFoundError": 6
+  },
+  "prior": {
+    "total": 1136,
+    "passed": 886,
+    "excluded": 21,
+    "failures": 34,
+    "errors": 215,
+    "skipped": 17
+  },
+  "lost_passes_vs_prior": [],
+  "improved_vs_prior": [
+    "test_hyol_group_repeat.GroupRepeatTests.test_nonzero_legacy_done_never_dissolves_or_completes_the_pipeline",
+    "test_hyol_pipeline_resume.PipelineCompletionTests.test_weekend_without_child_completion_proofs_keeps_batch_pending",
+    "test_hyol_pipeline_resume.PipelineCompletionTests.test_zero_exit_and_done_phase_need_every_original_account_and_task"
+  ],
+  "missing_file_extensions": {
+    ".png": 144,
+    ".ps1": 1,
+    ".json": 1,
+    ".jpg": 6,
+    ".bmp": 2
+  },
+  "categorized": {
+    "未附身份资料": 14,
+    "测试请求不完整": 2,
+    "活动日规则": 2,
+    "模拟接口缺失": 8,
+    "缺少必要凭据": 6,
+    "未附回放帧": 6,
+    "动作标识变化": 1,
+    "模拟观察缺失": 15,
+    "离线占位值": 2,
+    "选项默认值": 4,
+    "竞技场策略变化": 1,
+    "源码字符串过期": 3,
+    "调用断言过期": 3,
+    "中间状态变化": 1,
+    "合法请求变化": 1,
+    "任务排序规则": 1,
+    "模拟账本缺失": 7,
+    "性能计量初始化": 2,
+    "Windows 依赖": 4,
+    "平台源码迁移": 3
+  },
+  "review": [
+    {
+      "test": "test_hyol_checkpoints.CheckpointTests.test_real_managed_generic_identity_below_strict_threshold_stays_unknown",
+      "kind": "failures",
+      "category": "未附身份资料",
+      "observation": "account_identities.json 为空。1 缺少六人参考，38 空名单导致标签配置被拒。"
+    },
+    {
+      "test": "test_hyol_client.CompletionTests.test_disabled_multi_and_team_do_not_require_managed_or_fake_it",
+      "kind": "failures",
+      "category": "测试请求不完整",
+      "observation": "只构造 1 个账号，RunRequest 默认要求 6 个，进入托管校验前即被拒。"
+    },
+    {
+      "test": "test_hyol_client.CompletionTests.test_multi_requires_all_members_and_no_excluded_account",
+      "kind": "failures",
+      "category": "测试请求不完整",
+      "observation": "只构造 1 个账号，RunRequest 默认要求 6 个，进入托管校验前即被拒。"
+    },
+    {
+      "test": "test_hyol_daruma.DarumaTests.test_calendar_uses_local_saturday_sunday_only",
+      "kind": "failures",
+      "category": "活动日规则",
+      "observation": "旧断言周六 00:01 已开放，当前活动日期 05:00 切换，周一凌晨仍属周日。"
+    },
+    {
+      "test": "test_hyol_fresh_run.ControllerStartTests.test_explicit_start_clears_stop_only_after_acquiring_lease",
+      "kind": "failures",
+      "category": "模拟接口缺失",
+      "observation": "无参 preflight_live 替身不接受 prepare_scope、stop_event 等关键字，中断于 clear 后。"
+    },
+    {
+      "test": "test_hyol_managed_resume_fixes.SurvivalPendingProofTests.test_same_operation_confirmed_result_can_resume_without_a_new_start",
+      "kind": "failures",
+      "category": "缺少必要凭据",
+      "observation": "仅同一操作的确认状态与当前分数，缺该场 score_before，无法证明分数增长。"
+    },
+    {
+      "test": "test_hyol_multi_solo.MultiSoloTests.test_survival_followup_twenty_resumes_after_prior_reset",
+      "kind": "failures",
+      "category": "缺少必要凭据",
+      "observation": "模拟账本 actions 为空，无开始、结果、确认和轮次已领记录，实际完成轮数为 0。"
+    },
+    {
+      "test": "test_hyol_multi_solo.MultiSoloTests.test_survival_reset_is_deferred_until_followup_pass",
+      "kind": "failures",
+      "category": "缺少必要凭据",
+      "observation": "模拟账本 actions 为空，无开始、结果、确认和轮次已领记录，实际完成轮数为 0。"
+    },
+    {
+      "test": "test_hyol_multi_solo.MultiSoloTests.test_survival_without_reset_stays_one_completed_run",
+      "kind": "failures",
+      "category": "缺少必要凭据",
+      "observation": "仅满分和已领，缺免费次数归零证据，不能凭按钮消失关闭。"
+    },
+    {
+      "test": "test_hyol_multi_solo.MultiSoloTests.test_yesterday_return_icon_variants_replay_all_pending_start_frames",
+      "kind": "failures",
+      "category": "未附回放帧",
+      "observation": "未附 2026-09-30 的 15 张 pending_multi_solo_start_before_return 回放帧。"
+    },
+    {
+      "test": "test_hyol_multiplayer_expansion.ExpansionTests.test_stamina_refusal_resolves_only_original_start_without_battle_credit",
+      "kind": "failures",
+      "category": "动作标识变化",
+      "observation": "旧断言使用裸 strong_attempt_2_start，现有发送和拒绝确认均加 pipeline_<id>_ 前缀。"
+    },
+    {
+      "test": "test_hyol_navigation.NavigationTests.test_friend_overlay_close_never_repeats_without_confirmation",
+      "kind": "failures",
+      "category": "模拟观察缺失",
+      "observation": "未设 _arena_waiting_battle_visible 和 _battle_hud_visible，Mock 默认为真，安全回村先被阻断。"
+    },
+    {
+      "test": "test_hyol_observation_lifecycle.ObservationLifecycleTests.test_pending_survival_followup_releases_the_scope_and_keeps_original_record",
+      "kind": "failures",
+      "category": "模拟观察缺失",
+      "observation": "补跑在进入活动前先观察原战斗，模拟器未提供输入帧，报未绑定，未到预设 enter 异常。"
+    },
+    {
+      "test": "test_hyol_panel.PanelTests.test_panel_arena_and_bond_events_are_chinese",
+      "kind": "failures",
+      "category": "离线占位值",
+      "observation": "测试断言整行无 ASCII 字母，离线角色名 offline_role_a/b 自带字母。"
+    },
+    {
+      "test": "test_hyol_panel.PanelTests.test_panel_team_counter_and_auto_events_are_fully_chinese",
+      "kind": "failures",
+      "category": "离线占位值",
+      "observation": "测试断言整行无 ASCII 字母，离线角色名 offline_role_a/b 自带字母。"
+    },
+    {
+      "test": "test_hyol_progress_repair.ArenaOpeningTests.test_already_auto_on_is_observed_without_toggle",
+      "kind": "failures",
+      "category": "选项默认值",
+      "observation": "第二技能改为默认关闭，原用例未启用。默认仍可核验自动状态，缺技能标记不再阻断自动。"
+    },
+    {
+      "test": "test_hyol_progress_repair.ArenaOpeningTests.test_crash_after_write_ahead_does_not_resend_skill",
+      "kind": "failures",
+      "category": "选项默认值",
+      "observation": "第二技能改为默认关闭，原用例未启用。默认仍可核验自动状态，缺技能标记不再阻断自动。"
+    },
+    {
+      "test": "test_hyol_progress_repair.ArenaOpeningTests.test_missing_skill_hud_or_positive_result_sends_zero_inputs",
+      "kind": "failures",
+      "category": "选项默认值",
+      "observation": "第二技能改为默认关闭，原用例未启用。默认仍可核验自动状态，缺技能标记不再阻断自动。"
+    },
+    {
+      "test": "test_hyol_progress_repair.ArenaOpeningTests.test_polling_switching_and_restart_send_each_action_at_most_once",
+      "kind": "failures",
+      "category": "选项默认值",
+      "observation": "第二技能改为默认关闭，原用例未启用。默认仍可核验自动状态，缺技能标记不再阻断自动。"
+    },
+    {
+      "test": "test_hyol_puzzle.PuzzleTests.test_common_weekend_entry_keeps_monday_puzzle_until_five",
+      "kind": "failures",
+      "category": "活动日规则",
+      "observation": "旧断言周六 00:01 已开放，当前活动日期 05:00 切换，周一凌晨仍属周日。"
+    },
+    {
+      "test": "test_hyol_scheduler.SchedulerUnitTests.test_arena_completion_is_one_victory_and_two_left_daily_claims",
+      "kind": "failures",
+      "category": "竞技场策略变化",
+      "observation": "旧断言固定 10 次，日历策略的索引上界为 2**31-1，依据账号战令和目标停止。"
+    },
+    {
+      "test": "test_hyol_scheduler.SchedulerUnitTests.test_arena_entry_uses_the_same_image_watchdog_for_every_phase",
+      "kind": "failures",
+      "category": "源码字符串过期",
+      "observation": "源码检查匹配旧调用，无 sampling_phase 参数。现有调用传 sampling_phase=phase。"
+    },
+    {
+      "test": "test_hyol_scheduler.SchedulerUnitTests.test_live_exchange_store_dialog_replays_first_option_only",
+      "kind": "failures",
+      "category": "未附回放帧",
+      "observation": "首个文件存在性断言失败，未进入识别。缺少 current_dialog_after_probe_20260829.png"
+    },
+    {
+      "test": "test_hyol_scheduler.SchedulerUnitTests.test_live_exchange_store_notification_is_separately_classified",
+      "kind": "failures",
+      "category": "未附回放帧",
+      "observation": "首个文件存在性断言失败，未进入识别。缺少 current_after_stop_20260829.png"
+    },
+    {
+      "test": "test_hyol_scheduler.SchedulerUnitTests.test_live_exchange_store_npc_label_current_variant_is_distinct",
+      "kind": "failures",
+      "category": "未附回放帧",
+      "observation": "首个文件存在性断言失败，未进入识别。缺少 current_after_dialog_close_20260829.png"
+    },
+    {
+      "test": "test_hyol_scheduler.SchedulerUnitTests.test_live_market_npc_label_edge_position_is_inside_fallback_roi",
+      "kind": "failures",
+      "category": "未附回放帧",
+      "observation": "首个文件存在性断言失败，未进入识别。缺少 current_live_20260828_0134.png"
+    },
+    {
+      "test": "test_hyol_scheduler.SchedulerUnitTests.test_live_market_quote_balance_and_settlement_replay",
+      "kind": "failures",
+      "category": "未附回放帧",
+      "observation": "首个文件存在性断言失败，未进入识别。缺少 market_live_modal_before_trial_20260828.png"
+    },
+    {
+      "test": "test_hyol_scheduler.SchedulerUnitTests.test_run_context_allows_hidden_tab_only_for_running_combat_slots",
+      "kind": "failures",
+      "category": "调用断言过期",
+      "observation": "模拟只期待 allow_hidden 与 allow_transition，实际另传 combat_mode=arena。"
+    },
+    {
+      "test": "test_hyol_scheduler.SchedulerUnitTests.test_survival_reset_requires_modal_confirmation_before_commit",
+      "kind": "failures",
+      "category": "源码字符串过期",
+      "observation": "断言特定英文注释消失；现逻辑仍检查确认状态和弹窗消失，未决确认不重复发送。"
+    },
+    {
+      "test": "test_hyol_team_pipeline.DriverTests.test_wanted_requires_five_empty_observations",
+      "kind": "failures",
+      "category": "中间状态变化",
+      "observation": "前四次空列表处于 checking_empty，旧断言为 running，第五次仍需明确空列表才进入 finishing。"
+    },
+    {
+      "test": "test_hyol_team_pipeline.InterfaceTests.test_invalid_leaders_tasks_and_empty_solo_are_rejected",
+      "kind": "failures",
+      "category": "合法请求变化",
+      "observation": "重复、布尔、越界队长和不支持任务均被拒。仅无后续单人任务的已有队伍请求被允许。"
+    },
+    {
+      "test": "test_hyol_team_six.TeamSelectionTests.test_manual_roles_are_distinct_and_task_order_is_fixed",
+      "kind": "failures",
+      "category": "任务排序规则",
+      "observation": "TeamSelection 保留指定顺序，旧用例要求固定顺序，当前支持用户排序。"
+    },
+    {
+      "test": "test_hyol_treasure.TimedTreasureTests.test_expired_resume_stops_then_returns_without_another_map",
+      "kind": "failures",
+      "category": "调用断言过期",
+      "observation": "返回额外传 stopped_treasure_return=True；34 同时保留 allow_pending_navigation=True。"
+    },
+    {
+      "test": "test_hyol_treasure.TimedTreasureTests.test_verified_treasure_stop_can_return_while_unrelated_old_battle_stays_pending",
+      "kind": "failures",
+      "category": "调用断言过期",
+      "observation": "返回额外传 stopped_treasure_return=True；34 同时保留 allow_pending_navigation=True。"
+    },
+    {
+      "test": "test_hyol_adaptive_fixes.SurvivalVipTests.test_result_already_done_never_sends_second_click",
+      "kind": "errors",
+      "category": "模拟账本缺失",
+      "observation": "取原动作时 35/36 的 state 缺 action_record，84 未构造 state。"
+    },
+    {
+      "test": "test_hyol_adaptive_fixes.SurvivalVipTests.test_stale_score_after_result_preserves_pending_battle",
+      "kind": "errors",
+      "category": "模拟账本缺失",
+      "observation": "取原动作时 35/36 的 state 缺 action_record，84 未构造 state。"
+    },
+    {
+      "test": "test_hyol_checkpoints.CheckpointTests.test_real_six_tab_joint_identity_is_unique_and_rejects_duplicate_or_blank",
+      "kind": "errors",
+      "category": "未附身份资料",
+      "observation": "缺 identity_recovery_20261004_075245_372401_61eae2c1.json，读取空字典后索引 accounts 失败。"
+    },
+    {
+      "test": "test_hyol_checkpoints.CheckpointTests.test_world_and_weekend_team_badge_preserve_strict_identity_margin",
+      "kind": "errors",
+      "category": "未附身份资料",
+      "observation": "account_identities.json 为空。1 缺少六人参考，38 空名单导致标签配置被拒。"
+    },
+    {
+      "test": "test_hyol_continuation.ContinuationTests.test_daily_survival_220_claims_and_closes_without_reset",
+      "kind": "errors",
+      "category": "模拟接口缺失",
+      "observation": "未配置的 Mock 的 _combat_navigators 不是可查成员的映射，进入核心结算前中断。"
+    },
+    {
+      "test": "test_hyol_continuation.ContinuationTests.test_survival_result_commits_confirmation_and_battle",
+      "kind": "errors",
+      "category": "模拟账本缺失",
+      "observation": "state.accounts 为不可下标的 Mock，不能存 survival_attempt_observations。"
+    },
+    {
+      "test": "test_hyol_daily_tasks.DailyTaskTests.test_group_checks_formation_only_once_for_multiple_battles",
+      "kind": "errors",
+      "category": "模拟观察缺失",
+      "observation": "副本入口先核对页面锚点，模拟 template 返回 Mock，无法按四元组取可见位。"
+    },
+    {
+      "test": "test_hyol_daily_tasks.DailyTaskTests.test_group_credit_requires_return_and_decrement",
+      "kind": "errors",
+      "category": "模拟观察缺失",
+      "observation": "副本入口先核对页面锚点，模拟 template 返回 Mock，无法按四元组取可见位。"
+    },
+    {
+      "test": "test_hyol_daily_tasks.DailyTaskTests.test_no_group_credit_without_reward_decrement",
+      "kind": "errors",
+      "category": "模拟观察缺失",
+      "observation": "副本入口先核对页面锚点，模拟 template 返回 Mock，无法按四元组取可见位。"
+    },
+    {
+      "test": "test_hyol_daily_tasks.DailyTaskTests.test_strong_resume_only_runs_remaining_requested_attempt",
+      "kind": "errors",
+      "category": "模拟观察缺失",
+      "observation": "强者在阵容检查前确认页面锚点，模拟 template 缺四元组返回值。"
+    },
+    {
+      "test": "test_hyol_daily_tasks.DailyTaskTests.test_strong_selection_uses_existing_runner_with_two",
+      "kind": "errors",
+      "category": "模拟观察缺失",
+      "observation": "强者在阵容检查前确认页面锚点，模拟 template 缺四元组返回值。"
+    },
+    {
+      "test": "test_hyol_fresh_run.PipelineStartTests.test_automatic_captains_need_only_one_binding_pass",
+      "kind": "errors",
+      "category": "性能计量初始化",
+      "observation": "模拟账本缺 save_account，构造 PerformanceMeter 即抛错，未进入目标业务。初查还会残留局部和全局包装。"
+    },
+    {
+      "test": "test_hyol_managed_resume_fixes.DiscoveryOfflineTests.test_first_offline_tab_does_not_abort_later_online_identity_observation",
+      "kind": "errors",
+      "category": "Windows 依赖",
+      "observation": "模拟分支触发平台窗口枚举，当前环境 ctypes 无 WINFUNCTYPE。"
+    },
+    {
+      "test": "test_hyol_managed_resume_fixes.DiscoveryOfflineTests.test_tab_going_offline_during_three_identity_frames_is_skipped",
+      "kind": "errors",
+      "category": "Windows 依赖",
+      "observation": "模拟分支触发平台窗口枚举，当前环境 ctypes 无 WINFUNCTYPE。"
+    },
+    {
+      "test": "test_hyol_multi_solo.MultiSoloTests.test_preclaimed_survival_reward_reconciles_without_second_click",
+      "kind": "errors",
+      "category": "模拟账本缺失",
+      "observation": "已领收益也要保存来源，模拟 state.accounts 不支持 survival_reward_observations。"
+    },
+    {
+      "test": "test_hyol_multiplayer_expansion.ExpansionTests.test_nested_same_thread_lease_keeps_parent_mutex_owned",
+      "kind": "errors",
+      "category": "Windows 依赖",
+      "observation": "离线隔离器禁止 kernel32.CreateMutexW，互斥句柄未创建。"
+    },
+    {
+      "test": "test_hyol_multiplayer_expansion.ExpansionTests.test_one_strong_battle_does_not_finish_or_dissolve_nonzero_team",
+      "kind": "errors",
+      "category": "模拟观察缺失",
+      "observation": "模拟 strong_stamina_warning 返回真值 Mock，误入体力不足分支，_team_attempt_base 也未返回字符串。"
+    },
+    {
+      "test": "test_hyol_multiplayer_expansion.ExpansionTests.test_strong_uses_existing_team_and_continues_on_captain_until_stop",
+      "kind": "errors",
+      "category": "模拟观察缺失",
+      "observation": "模拟 strong_stamina_warning 返回真值 Mock，误入体力不足分支，_team_attempt_base 也未返回字符串。"
+    },
+    {
+      "test": "test_hyol_navigation.NavigationTests.test_f12_during_return_saves_last_frame_without_recapture",
+      "kind": "errors",
+      "category": "模拟观察缺失",
+      "observation": "未设 _arena_waiting_battle_visible 和 _battle_hud_visible，Mock 默认为真，安全回村先被阻断。"
+    },
+    {
+      "test": "test_hyol_navigation.NavigationTests.test_friend_overlay_closes_once_and_confirms_leaf",
+      "kind": "errors",
+      "category": "模拟观察缺失",
+      "observation": "未设 _arena_waiting_battle_visible 和 _battle_hud_visible，Mock 默认为真，安全回村先被阻断。"
+    },
+    {
+      "test": "test_hyol_navigation.NavigationTests.test_full_x_prompt_then_leaf_and_original_actions_preserved",
+      "kind": "errors",
+      "category": "模拟观察缺失",
+      "observation": "未设 _arena_waiting_battle_visible 和 _battle_hud_visible，Mock 默认为真，安全回村先被阻断。"
+    },
+    {
+      "test": "test_hyol_navigation.NavigationTests.test_known_home_exit_preserves_combat_pending_and_verifies_leaf",
+      "kind": "errors",
+      "category": "模拟观察缺失",
+      "observation": "未设 _arena_waiting_battle_visible 和 _battle_hud_visible，Mock 默认为真，安全回村先被阻断。"
+    },
+    {
+      "test": "test_hyol_navigation.NavigationTests.test_prior_spring_ready_survives_external_settings_shell",
+      "kind": "errors",
+      "category": "模拟观察缺失",
+      "observation": "未设 _arena_waiting_battle_visible 和 _battle_hud_visible，Mock 默认为真，安全回村先被阻断。"
+    },
+    {
+      "test": "test_hyol_pr2_safety.SurvivalReceiptTests.test_ordinary_and_vip_complete_two_rounds_with_single_inputs (initial=0)",
+      "kind": "errors",
+      "category": "缺少必要凭据",
+      "observation": "初始分数 0 和 80 两分支都未给出两帧一致且互斥的免费重置次数。"
+    },
+    {
+      "test": "test_hyol_pr2_safety.SurvivalReceiptTests.test_ordinary_and_vip_complete_two_rounds_with_single_inputs (initial=80)",
+      "kind": "errors",
+      "category": "缺少必要凭据",
+      "observation": "初始分数 0 和 80 两分支都未给出两帧一致且互斥的免费重置次数。"
+    },
+    {
+      "test": "test_hyol_pr3_safety.RankingCooperationTests.test_waiting_timeout_is_elapsed_time_and_keeps_other_account_done",
+      "kind": "errors",
+      "category": "模拟接口缺失",
+      "observation": "超时守卫保存停滞证据，模拟调度器缺 save_raw_evidence。"
+    },
+    {
+      "test": "test_hyol_puzzle.PuzzleTests.test_closed_puzzle_does_not_skip_independent_open_daruma",
+      "kind": "errors",
+      "category": "模拟接口缺失",
+      "observation": "独立达摩入口更新为 hyol_daruma_task.run，原替身仅覆盖旧入口，缺 state.day。"
+    },
+    {
+      "test": "test_hyol_scheduler.SchedulerUnitTests.test_additional_arena_request_resumes_then_starts_new_round",
+      "kind": "errors",
+      "category": "模拟接口缺失",
+      "observation": "模拟调度器缺 ensure_arena_run_cap，未进入原目标次数断言。"
+    },
+    {
+      "test": "test_hyol_scheduler.SchedulerUnitTests.test_foreground_activation_has_non_clicking_alt_fallback",
+      "kind": "errors",
+      "category": "平台源码迁移",
+      "observation": "用字符串拆分 hyol_scheduler.py 的 def activate，实际函数已迁入 hyol_platform。"
+    },
+    {
+      "test": "test_hyol_scheduler.SchedulerUnitTests.test_market_balance_digit_reader_uses_live_variants_and_lower_edge_cutoff",
+      "kind": "errors",
+      "category": "源码字符串过期",
+      "observation": "旧源码在调度器中查找 read_template_digits，该实现已迁入 hyol_vision。"
+    },
+    {
+      "test": "test_hyol_scheduler.SchedulerUnitTests.test_single_account_mode_never_clicks_any_tab",
+      "kind": "errors",
+      "category": "Windows 依赖",
+      "observation": "模拟分支触发平台窗口枚举，当前环境 ctypes 无 WINFUNCTYPE。"
+    },
+    {
+      "test": "test_hyol_scheduler.SchedulerUnitTests.test_survival_finish_requires_delayed_220_and_claim_result",
+      "kind": "errors",
+      "category": "模拟接口缺失",
+      "observation": "手工 __new__ 调度器缺 stop，等待第二帧确认免费次数时无法检查停止。"
+    },
+    {
+      "test": "test_hyol_scheduler.SchedulerUnitTests.test_team2_verified_profile_assets_are_complete",
+      "kind": "errors",
+      "category": "未附身份资料",
+      "observation": "离线最小配置无 Team2FriendRowTemplates 或 Team1/2VerifiedLeader，新包不附个人名单。"
+    },
+    {
+      "test": "test_hyol_scheduler.SchedulerUnitTests.test_team_room_identity_assignment_rejects_wrong_three_members",
+      "kind": "errors",
+      "category": "未附身份资料",
+      "observation": "离线最小配置无 Team2FriendRowTemplates 或 Team1/2VerifiedLeader，新包不附个人名单。"
+    },
+    {
+      "test": "test_hyol_scheduler.SchedulerUnitTests.test_team_room_identity_assignment_replays_three_member",
+      "kind": "errors",
+      "category": "未附身份资料",
+      "observation": "离线最小配置无 Team2FriendRowTemplates 或 Team1/2VerifiedLeader，新包不附个人名单。"
+    },
+    {
+      "test": "test_hyol_scheduler.SchedulerUnitTests.test_ticket_request_has_bounded_attempt_limit_and_does_not_use_win_count_as_stop",
+      "kind": "errors",
+      "category": "模拟接口缺失",
+      "observation": "模拟调度器缺 ensure_arena_run_cap，未进入原目标次数断言。"
+    },
+    {
+      "test": "test_hyol_scheduler.SchedulerUnitTests.test_window_activation_never_moves_or_resizes_client",
+      "kind": "errors",
+      "category": "平台源码迁移",
+      "observation": "用字符串拆分 hyol_scheduler.py 的 def activate，实际函数已迁入 hyol_platform。"
+    },
+    {
+      "test": "test_hyol_scheduler.SchedulerUnitTests.test_window_activation_recovers_foreground_focus_without_geometry_change",
+      "kind": "errors",
+      "category": "平台源码迁移",
+      "observation": "用字符串拆分 hyol_scheduler.py 的 def activate，实际函数已迁入 hyol_platform。"
+    },
+    {
+      "test": "test_hyol_solo_improvements.SoloImprovementsTests.test_claims_after_first_two_get_new_persistent_action",
+      "kind": "errors",
+      "category": "模拟接口缺失",
+      "observation": "手工调度器缺 no_content_clicks，覆盖层处理先检查只读模式。"
+    },
+    {
+      "test": "test_hyol_solo_improvements.SoloImprovementsTests.test_content_ready_returns_before_fixed_twelve_seconds",
+      "kind": "errors",
+      "category": "模拟观察缺失",
+      "observation": "模拟帧的 _hyol_chrome_only 默认值为真 Mock，被禁止作为内容证据。"
+    },
+    {
+      "test": "test_hyol_solo_improvements.SoloImprovementsTests.test_inline_first_reward_is_persisted_before_reset_continuation",
+      "kind": "errors",
+      "category": "模拟账本缺失",
+      "observation": "替身替换核心结算后仍期待旧包装器预写 task_completed，先有 KeyError，再由 finally 读取缺失 accounts 触发 AttributeError。"
+    },
+    {
+      "test": "test_hyol_solo_improvements.SoloImprovementsTests.test_inline_second_run_completes_without_extra_followup",
+      "kind": "errors",
+      "category": "模拟账本缺失",
+      "observation": "替身只置 slot.complete，未提供 state.accounts，无法汇总两轮的核验战斗和领奖。"
+    },
+    {
+      "test": "test_hyol_solo_improvements.SoloImprovementsTests.test_survival_poll_accepts_prechecked_frame_without_recapturing",
+      "kind": "errors",
+      "category": "模拟账本缺失",
+      "observation": "取原动作时 35/36 的 state 缺 action_record，84 未构造 state。"
+    },
+    {
+      "test": "test_hyol_team_pipeline.CoordinationTests.test_empty_solo_handoff_does_not_seal_an_unfinished_request_as_done",
+      "kind": "errors",
+      "category": "性能计量初始化",
+      "observation": "模拟账本缺 save_account，构造 PerformanceMeter 即抛错，未进入目标业务。初查还会残留局部和全局包装。"
+    },
+    {
+      "test": "test_hyol_team_six.TeamIdentityTests.test_ambiguous_selected_prefix_uses_two_pass_joint_roles_and_live_centers",
+      "kind": "errors",
+      "category": "未附身份资料",
+      "observation": "缺 identity_recovery_20261004_075245_372401_61eae2c1.json，读取空字典后索引 accounts 失败。"
+    },
+    {
+      "test": "test_hyol_team_six.TeamIdentityTests.test_anonymous_pending_cannot_replace_a_different_canonical_action",
+      "kind": "errors",
+      "category": "未附身份资料",
+      "observation": "缺 identity_recovery_20261004_075245_372401_61eae2c1.json，读取空字典后索引 accounts 失败。"
+    },
+    {
+      "test": "test_hyol_team_six.TeamIdentityTests.test_bound_identity_rechecks_role_when_the_browser_title_stays_the_same",
+      "kind": "errors",
+      "category": "未附身份资料",
+      "observation": "缺 identity_recovery_20261004_075245_372401_61eae2c1.json，读取空字典后索引 accounts 失败。"
+    },
+    {
+      "test": "test_hyol_team_six.TeamIdentityTests.test_duplicate_live_role_never_binds_selected_ambiguous_prefix",
+      "kind": "errors",
+      "category": "未附身份资料",
+      "observation": "缺 identity_recovery_20261004_075245_372401_61eae2c1.json，读取空字典后索引 accounts 失败。"
+    },
+    {
+      "test": "test_hyol_team_six.TeamIdentityTests.test_hidden_role_does_not_gain_identity_authority_from_the_tab_title",
+      "kind": "errors",
+      "category": "未附身份资料",
+      "observation": "缺 identity_recovery_20261004_075245_372401_61eae2c1.json，读取空字典后索引 accounts 失败。"
+    },
+    {
+      "test": "test_hyol_team_six.TeamIdentityTests.test_identity_disappearing_on_second_frame_saves_both_frames_and_scores_without_binding",
+      "kind": "errors",
+      "category": "未附身份资料",
+      "observation": "缺 identity_recovery_20261004_075245_372401_61eae2c1.json，读取空字典后索引 accounts 失败。"
+    },
+    {
+      "test": "test_hyol_team_six.TeamIdentityTests.test_read_only_binding_restores_pending_only_in_memory_and_preserves_every_file",
+      "kind": "errors",
+      "category": "未附身份资料",
+      "observation": "缺 identity_recovery_20261004_075245_372401_61eae2c1.json，读取空字典后索引 accounts 失败。"
+    },
+    {
+      "test": "test_hyol_team_six.TeamIdentityTests.test_unrecognized_captain_does_not_disable_an_independently_verified_captain",
+      "kind": "errors",
+      "category": "未附身份资料",
+      "observation": "缺 identity_recovery_20261004_075245_372401_61eae2c1.json，读取空字典后索引 accounts 失败。"
+    }
+  ]
+}

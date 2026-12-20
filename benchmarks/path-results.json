@@ -1,0 +1,36 @@
+{
+  "market": {
+    "cases": 150,
+    "trace_sha256": "8e7c28b4f0fde7815959f920324d520e08deaea7369df988456b46deef77ec72"
+  },
+  "stages": {
+    "cases": 198,
+    "trace_sha256": "77d8da3431487a929018eec5eb20ad74db45f28498981918d2c3ec6c660be1f6"
+  },
+  "commands": {
+    "cases": 126,
+    "trace_sha256": "df146e3f052b16b2f242b57b447ed65f6302a1a5bbc22fdee778002f86566506"
+  },
+  "welfare": {
+    "cases": 2250,
+    "trace_sha256": "97a04a905551f321e486fa73ff005e2a9c36a8cd0568fd176d2e34bf6a3cd82e"
+  },
+  "prepare": {
+    "cases": 65,
+    "trace_sha256": "0b67729e395a576a34c01c5c529689d0f5e34a61f6108a1261d21c13003332b8"
+  },
+  "bindings": {
+    "cases": 440,
+    "trace_sha256": "6b9ed0f5ccafbdc31709cff9d2e1564861cf5364cf8215dbe6db5afa02808471",
+    "measured_gap": 52,
+    "ambiguity_blocked": 8
+  },
+  "teams": {
+    "cases": 288,
+    "trace_sha256": "e879c12b4fb6400146f3c42b14009fbead4d62ca05170eef9dd41d975dd6fa7a"
+  },
+  "rooms": {
+    "cases": 42,
+    "trace_sha256": "68b20b7bb147dc97fbbf17bc091433af32828a5f1423c1834d830bc4a6c1f0a5"
+  }
+}

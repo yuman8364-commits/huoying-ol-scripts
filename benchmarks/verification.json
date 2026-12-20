@@ -1,0 +1,2965 @@
+{
+  "duplicate_lines": {
+    "baseline": 351,
+    "prior": 253,
+    "current": 29
+  },
+  "reference": "15cea47fb3c8037258737a293582273efa1aad13",
+  "version": "2026.11.09.24-opencv",
+  "date": "2026-12-19",
+  "scope": "Offline macOS. No game, live desktop, real OCR, network requests or Windows runtime. Full command resumed from simulated settled market, team and battle receipts. Fresh runs use the multi-account runner for mail and three welfare claims per account.",
+  "goals": {
+    "speedup": 1000,
+    "production_lines_max": 5017,
+    "global_speedup_verified": false,
+    "all_features_verified": false
+  },
+  "public_tests": {
+    "baseline": {
+      "run": 72,
+      "passed": 72,
+      "skipped": 0
+    },
+    "portable": {
+      "run": 567,
+      "passed": 567,
+      "skipped": 0
+    },
+    "portable_passed_ids": [
+      "test_activity_shared.ActivityChecks.test_anniversary_needs_a_single_ring_and_an_independent_day_label",
+      "test_activity_shared.ActivityChecks.test_anniversary_rechecks_both_frames_without_probing_the_same_frame_twice",
+      "test_activity_shared.ActivityChecks.test_daruma_releases_interrupted_input_and_keeps_pending_intent",
+      "test_activity_shared.ActivityChecks.test_fragment_points_require_strict_brightness_and_saturation",
+      "test_activity_shared.ActivityChecks.test_new_and_restored_bond_stop_before_tab_binding",
+      "test_activity_shared.ActivityChecks.test_quiz_enabled_disabled_and_solo_overlay_are_distinct",
+      "test_activity_shared.ActivityChecks.test_sealed_must_check_later_slots_even_if_the_first_slot_is_unused",
+      "test_activity_shared.ActivityChecks.test_three_sealed_frames_and_stop_before_any_completion",
+      "test_battle_coordinator.ArenaReceipts.test_neutral_acknowledgement_cannot_stand_in_for_a_win",
+      "test_battle_coordinator.ArenaReceipts.test_old_arena_completion_never_skips_unsettled_battles_or_dialogs",
+      "test_battle_coordinator.ArenaReceipts.test_only_an_integer_zero_confirms_a_present_ticket_counter",
+      "test_battle_coordinator.ArenaReceipts.test_overturned_round_does_not_recover_or_fall_back_to_aggregate",
+      "test_battle_coordinator.ArenaReceipts.test_sparse_rounds_drain_pending_before_goals_and_never_scan_the_ceiling",
+      "test_battle_coordinator.ArenaReceipts.test_stale_result_cannot_authorize_reward_only_audit_or_a_finished_slot",
+      "test_battle_coordinator.ArenaReceipts.test_switching_targets_cannot_leave_a_pending_result_or_claim_behind",
+      "test_battle_coordinator.BattleTests.test_activity_write_keeps_the_exact_pre_save_receipt_even_for_equal_numeric_values",
+      "test_battle_coordinator.BattleTests.test_cached_source_cannot_hide_a_same_size_pending_rewrite",
+      "test_battle_coordinator.BattleTests.test_checkpoint_digest_and_data_use_one_strict_utf8_read",
+      "test_battle_coordinator.BattleTests.test_external_reward_change_never_overwritten_even_when_size_and_time_match",
+      "test_battle_coordinator.BattleTests.test_fresh_role_observations_reuse_only_exact_masks_and_reference_values",
+      "test_battle_coordinator.BattleTests.test_invalid_pending_chest_stops_before_the_first_reward_probe",
+      "test_battle_coordinator.BattleTests.test_legitimate_pending_chest_can_resume_at_a_new_tab_position",
+      "test_battle_coordinator.BattleTests.test_managed_receipt_does_not_finish_during_a_followup",
+      "test_battle_coordinator.BattleTests.test_offset_reward_read_does_not_duplicate_the_canvas",
+      "test_battle_coordinator.BattleTests.test_old_reward_json_is_read_then_normalized_exactly_once",
+      "test_battle_coordinator.BattleTests.test_points_overlay_blocks_preserved_binding_before_any_tab_or_ledger_mutation",
+      "test_battle_coordinator.BattleTests.test_post_auto_lobby_is_classified_once_per_fresh_frame_even_with_nonfirst_captain",
+      "test_battle_coordinator.BattleTests.test_preserved_bond_checks_every_sample_without_switching_accounts",
+      "test_battle_coordinator.BattleTests.test_redirected_journal_never_replaces_the_destination",
+      "test_battle_coordinator.BattleTests.test_restart_indexes_original_dispatches_without_merging_distinct_receipts",
+      "test_battle_coordinator.BattleTests.test_reward_journal_deduplicates_only_matching_bytes_and_keeps_every_owner_save",
+      "test_battle_coordinator.BattleTests.test_reward_scope_includes_all_six_tasks_and_three_chests",
+      "test_bundle_resources.InstalledResources.test_bad_names_are_rejected_before_install",
+      "test_bundle_resources.InstalledResources.test_changed_source_never_repairs_a_target_or_installs_any_initial_config",
+      "test_bundle_resources.InstalledResources.test_failed_repair_keeps_current_file_and_drops_only_its_temporary",
+      "test_bundle_resources.InstalledResources.test_recheck_equal_size_and_timestamp_keep_user_settings_and_journals",
+      "test_bundle_resources.InstalledResources.test_redirect_within_install_must_not_replace_user_settings",
+      "test_bundle_resources.InstalledResources.test_redirected_folder_and_file_cannot_redirect_updates",
+      "test_checkpoint_scaling.CheckpointScalingTests.test_context_removal_requires_exact_content_and_same_day",
+      "test_checkpoint_scaling.CheckpointScalingTests.test_many_unrelated_days_do_not_resolve_paths_pairwise",
+      "test_checkpoint_scaling.CheckpointScalingTests.test_restore_resolves_one_path_once_and_keeps_conflicts_and_overlap_order",
+      "test_checkpoint_scaling.CheckpointScalingTests.test_shared_action_family_is_scanned_once_without_losing_intents",
+      "test_checkpoint_scaling.CheckpointScalingTests.test_unrecognized_context_is_retained_as_evidence",
+      "test_clock_updates.ClockUpdates.test_a_bad_pipeline_row_does_not_partially_replace_verified_records",
+      "test_clock_updates.ClockUpdates.test_identical_pipeline_refresh_skips_render_but_observes_replaced_ledger_and_live_events",
+      "test_clock_updates.ClockUpdates.test_invalidation_and_stale_clients",
+      "test_clock_updates.ClockUpdates.test_log_updates_survive_repeats_evictions_and_run_change",
+      "test_clock_updates.ClockUpdates.test_published_progress_and_read_error_invalidate_the_clock",
+      "test_clock_updates.ClockUpdates.test_reader_drops_late_publications_without_delaying_next_run",
+      "test_clock_updates.ClockUpdates.test_stale_run_start_cannot_rebind_current_run",
+      "test_clock_updates.ClockUpdates.test_trio_uses_only_selected_slots_even_while_the_progress_file_is_late",
+      "test_clock_updates.ClockUpdates.test_unchanged_polls_only_advance_time_and_keep_reading",
+      "test_combat_decisions.BattleDecisions.test_cap_types_and_origin_survive_repeated_requests",
+      "test_combat_decisions.BattleDecisions.test_full_score_cannot_use_the_two_hundred_variant",
+      "test_combat_decisions.BattleDecisions.test_ranked_click_guard_requires_the_same_positive_balance",
+      "test_combat_decisions.BattleDecisions.test_zero_budget_requires_three_fresh_frames_of_one_control",
+      "test_daily_shared.DailyLifecycleTests.test_equal_tab_pixels_share_only_the_marker_search",
+      "test_daily_shared.DailyLifecycleTests.test_latest_summary_reads_older_file_only_if_newer_is_invalid",
+      "test_daily_shared.DailyLifecycleTests.test_success_skips_old_summary_but_failed_return_preserves_it",
+      "test_daily_shared.DailyRoutingTests.test_arena_exception_restores_original_account_scope_and_limits",
+      "test_daily_shared.DailyRoutingTests.test_pending_actions_follow_task_priority_in_one_pass",
+      "test_daily_shared.ScanReuseTests.test_focused_scan_keeps_page_history_without_cloning_discarded_ocr",
+      "test_daily_shared.ScanReuseTests.test_row_positions_are_reused_only_within_each_frame",
+      "test_daily_shared.ScanReuseTests.test_same_proof_files_are_decoded_once_across_both_complete_snapshots",
+      "test_diagnostic_cost.RunEvents.test_exception_arriving_after_snapshot_is_deferred_with_its_event",
+      "test_diagnostic_cost.RunEvents.test_nested_keys_paths_and_tuples_keep_original_json_rules",
+      "test_diagnostic_cost.RunEvents.test_scalar_event_is_an_independent_snapshot_without_json_decoding",
+      "test_diagnostic_cost.RunEvents.test_small_flat_png_keeps_outer_compression",
+      "test_diagnostic_cost.RunEvents.test_tail_and_png_are_byte_exact_and_only_selected_events_export",
+      "test_diagnostic_cost.ScopedTimings.test_raising_switch_retains_child_counts_and_restores_original_scope",
+      "test_escort_clock.EscortClock.test_committed_start_uses_original_completion_evidence_after_interrupt",
+      "test_escort_clock.EscortClock.test_departure_click_failure_preserves_pending_and_never_retries",
+      "test_escort_clock.EscortClock.test_invalid_clock_does_not_authorize_an_extra_trip",
+      "test_escort_clock.EscortClock.test_invalid_zero_never_persists_done_even_briefly",
+      "test_escort_clock.EscortClock.test_missing_step_label_never_reissues_a_sent_operation",
+      "test_escort_clock.EscortClock.test_no_completion_when_the_journey_home_is_unconfirmed",
+      "test_escort_clock.EscortClock.test_running_poll_keeps_each_timestamp_but_writes_first_sighting_only_once",
+      "test_glyph_fast.GlyphTests.test_amount_masks_and_template_ambiguity",
+      "test_glyph_fast.GlyphTests.test_blank_score_cannot_be_accepted_from_cache",
+      "test_glyph_fast.GlyphTests.test_delivery_tries_delivery_templates_first_and_requires_two_ocr_reads",
+      "test_glyph_fast.GlyphTests.test_escort_checks_current_template_bytes_before_each_read",
+      "test_glyph_fast.GlyphTests.test_exact_score_and_kills_skip_all_ocr_preparation",
+      "test_glyph_fast.GlyphTests.test_legacy_names_keep_unshifted_coordinates_and_fail_closed",
+      "test_glyph_fast.GlyphTests.test_ocr_fallback_preserves_full_crop_and_rejects_truncation",
+      "test_glyph_fast.GlyphTests.test_only_live_snapshot_reuses_highlight_scan",
+      "test_glyph_fast.GlyphTests.test_panel_does_not_parse_unused_ocr_amounts",
+      "test_glyph_fast.GlyphTests.test_party_material_preserves_binary_rows_and_ambiguity_check",
+      "test_glyph_fast.GlyphTests.test_translated_live_roster_avoids_copying_the_entire_canvas",
+      "test_guarded_actions.GuardedActions.test_blocked_transition_stays_pending_without_touching_the_worker",
+      "test_guarded_actions.GuardedActions.test_required_click_forwards_every_check_exactly_once",
+      "test_guarded_actions.GuardedActions.test_required_click_keeps_pending_and_does_not_absorb_guard_errors",
+      "test_guarded_actions.GuardedActions.test_required_observation_keeps_the_failure_and_tests_truth_once",
+      "test_guarded_actions.GuardedActions.test_team_activities_retain_their_distinct_gates_and_entry_assets",
+      "test_guarded_actions.RecoveryTests.test_blocking_confirmation_prevents_background_close",
+      "test_guarded_actions.RecoveryTests.test_catalogue_and_arena_keep_their_own_bounds_thresholds_and_delays",
+      "test_guarded_actions.RecoveryTests.test_failed_map_toggle_does_not_release_to_main_or_try_another_panel",
+      "test_guarded_actions.RecoveryTests.test_mail_warehouse_requires_a_second_independent_page",
+      "test_guarded_actions.ToolbarFallbacks.test_opaque_cores_keep_the_original_size_and_require_full_containment",
+      "test_hyol_activity_formations_20261109.FormationPriorityTests.test_each_activity_checks_once_and_group_can_choose_after_strong",
+      "test_hyol_activity_formations_20261109.FormationPriorityTests.test_exact_activity_priorities_and_missing_presets_keep",
+      "test_hyol_activity_formations_20261109.FormationPriorityTests.test_missing_safe_toolbar_keeps_without_opening_any_panel",
+      "test_hyol_activity_formations_20261109.FormationPriorityTests.test_named_selected_fast_is_kept_but_shark_is_not_fast",
+      "test_hyol_activity_formations_20261109.FormationPriorityTests.test_unverified_selection_blocks_battle_instead_of_claiming_kept",
+      "test_hyol_activity_formations_20261109.GroupEntryTests.test_fresh_group_prepares_formation_then_enters_once",
+      "test_hyol_current_team_state_20261109.CurrentTeamStateTests.test_activity_day_changes_bucket_without_changing_source_state_day",
+      "test_hyol_current_team_state_20261109.CurrentTeamStateTests.test_another_role_old_pending_does_not_block_current_role",
+      "test_hyol_current_team_state_20261109.CurrentTeamStateTests.test_attached_activity_identity_can_resume_without_world_strip",
+      "test_hyol_current_team_state_20261109.CurrentTeamStateTests.test_commit_before_shared_save_does_not_resurrect_same_proven_pending",
+      "test_hyol_current_team_state_20261109.CurrentTeamStateTests.test_cross_day_pending_is_not_cleared_by_new_date",
+      "test_hyol_current_team_state_20261109.CurrentTeamStateTests.test_current_other_activity_pending_blocks_cross_activity_start",
+      "test_hyol_current_team_state_20261109.CurrentTeamStateTests.test_different_before_receipt_remains_distinct_and_cannot_be_committed_once",
+      "test_hyol_current_team_state_20261109.CurrentTeamStateTests.test_dispatch_after_last_shared_save_is_recovered_from_source_journal",
+      "test_hyol_current_team_state_20261109.CurrentTeamStateTests.test_duplicate_stable_material_is_ambiguous",
+      "test_hyol_current_team_state_20261109.CurrentTeamStateTests.test_finished_other_activity_does_not_make_untouched_arena_started",
+      "test_hyol_current_team_state_20261109.CurrentTeamStateTests.test_first_running_shell_is_not_misclassified_as_an_old_activity",
+      "test_hyol_current_team_state_20261109.CurrentTeamStateTests.test_near_old_unfinished_identity_cannot_be_registered_as_a_new_role",
+      "test_hyol_current_team_state_20261109.CurrentTeamStateTests.test_old_unmanaged_same_role_pending_blocks_new_cursor",
+      "test_hyol_current_team_state_20261109.CurrentTeamStateTests.test_pending_action_cannot_be_saved_as_a_completed_activity",
+      "test_hyol_current_team_state_20261109.CurrentTeamStateTests.test_request_change_never_replaces_original_goal",
+      "test_hyol_current_team_state_20261109.CurrentTeamStateTests.test_resolution_for_a_foreign_token_does_not_hide_original_pending",
+      "test_hyol_current_team_state_20261109.CurrentTeamStateTests.test_resolution_is_written_only_to_new_run_and_allows_next_resume",
+      "test_hyol_current_team_state_20261109.CurrentTeamStateTests.test_same_role_new_run_restores_same_object_and_pending_origin_without_old_writes",
+      "test_hyol_current_team_state_20261109.CurrentTeamStateTests.test_same_run_recovers_preexisting_raw_and_origin_duplicate_without_claiming_paid",
+      "test_hyol_current_team_state_20261109.CurrentTeamStateTests.test_same_run_restart_keeps_one_dispatch_after_origin_is_added_to_snapshot",
+      "test_hyol_current_team_state_20261109.CurrentTeamStateTests.test_simultaneous_writer_cannot_overwrite_changed_cursor",
+      "test_hyol_current_team_state_20261109.CurrentTeamStateTests.test_source_path_outside_shared_root_is_rejected",
+      "test_hyol_current_team_state_20261109.CurrentTeamStateTests.test_unstarted_waiting_open_can_cross_boundary_with_old_files_unchanged",
+      "test_hyol_current_team_state_20261109.CurrentTeamStateTests.test_waiting_open_with_dispatched_source_action_still_blocks_boundary",
+      "test_hyol_current_team_state_20261109.CurrentTeamStateTests.test_waiting_open_with_reward_intent_still_blocks_boundary",
+      "test_hyol_current_team_state_20261109.CurrentTeamStateTests.test_waiting_open_without_original_source_is_unknown",
+      "test_hyol_grocery_paused_20261109.PurchasePausedTests.test_public_entry_stops_before_any_runner_or_game_access",
+      "test_hyol_independent_bond_20261031.BondDailyNavigationTests.test_top_of_limited_list_scans_down_to_find_named_bond_row",
+      "test_hyol_independent_bond_20261031.IndependentScopeTests.test_every_independent_mode_normalizes_stale_multi_account_settings",
+      "test_hyol_independent_bond_20261031.IndependentScopeTests.test_identity_ambiguity_never_observes_other_windows",
+      "test_hyol_independent_bond_20261031.IndependentScopeTests.test_puzzle_and_training_dispatch_to_current_window_runner",
+      "test_hyol_independent_bond_20261031.PointsContinuationTests.test_points_popup_counts_only_owned_match_and_then_stable_ready",
+      "test_hyol_independent_bond_20261031.PointsContinuationTests.test_reward_popup_is_preserved_without_any_claim_click",
+      "test_hyol_independent_bond_20261031.ReadyCompletionTests.test_runtime_completes_at_ready_without_return_or_managed",
+      "test_hyol_independent_bond_20261031.RepeatedReadyScopeTests.test_changed_captain_or_layout_never_rewrites_original_request",
+      "test_hyol_independent_bond_20261031.RepeatedReadyScopeTests.test_completed_round_is_idempotent_and_explicit_next_round_resets_only_new_count",
+      "test_hyol_independent_bond_20261031.RepeatedReadyScopeTests.test_first_manual_ready_page_binds_only_three_fresh_current_captain_samples",
+      "test_hyol_independent_bond_20261031.RepeatedReadyScopeTests.test_new_round_option_cannot_replace_inflight_match_or_original_target",
+      "test_hyol_independent_bond_20261031.StopModeTests.test_battle_mode_counts_defeats_and_mode_is_validated_at_bridge",
+      "test_hyol_independent_bond_20261031.StopModeTests.test_endless_has_no_ninety_nine_battle_cap_and_resume_keeps_original_mode",
+      "test_hyol_independent_bond_20261031.StopModeTests.test_five_wins_can_need_more_than_five_battles",
+      "test_hyol_independent_bond_20261031.StopModeTests.test_stopped_endless_can_explicitly_start_another_goal_only_at_ready",
+      "test_hyol_managed_finish_20261109.ManagedFinishTests.test_daily_runs_later_welfare_and_managed_after_verified_quota_stop",
+      "test_hyol_managed_finish_20261109.ManagedFinishTests.test_daily_unknown_quota_is_reported_as_managed_blocker",
+      "test_hyol_managed_finish_20261109.ManagedFinishTests.test_failed_managed_start_does_not_change_arena_outcome",
+      "test_hyol_managed_finish_20261109.ManagedFinishTests.test_multi_finalizes_quota_account_independently_of_unknown_account",
+      "test_hyol_managed_finish_20261109.ManagedFinishTests.test_pending_reward_record_is_preserved_when_starting_managed_directly",
+      "test_hyol_managed_finish_20261109.ManagedFinishTests.test_quota_claim_alone_never_authorizes_managed",
+      "test_hyol_managed_finish_20261109.ManagedFinishTests.test_unopened_escort_still_blocks_managed",
+      "test_hyol_managed_finish_20261109.ManagedFinishTests.test_user_disabled_managed_remains_disabled_after_quota_stop",
+      "test_hyol_opencv.OpenCVCorrelationTests.test_constant_images_and_templates_are_never_positive",
+      "test_hyol_opencv.OpenCVCorrelationTests.test_exact_location_score_and_threshold_boundary",
+      "test_hyol_opencv.OpenCVCorrelationTests.test_integral_buffers_are_included_in_the_frame_memory_budget",
+      "test_hyol_opencv.OpenCVCorrelationTests.test_invalid_values_cannot_produce_positive_evidence",
+      "test_hyol_opencv.OpenCVCorrelationTests.test_low_contrast_template_keeps_float64_result",
+      "test_hyol_opencv.OpenCVCorrelationTests.test_new_frame_and_changed_asset_invalidate_opencv_results",
+      "test_hyol_opencv.OpenCVCorrelationTests.test_positive_repeated_peaks_use_original_tie_resolution",
+      "test_hyol_opencv.OpenCVCorrelationTests.test_same_size_same_timestamp_replacement_invalidates_same_frame_cache",
+      "test_hyol_opencv.OpenCVCorrelationTests.test_too_large_template_and_missing_dependency_fail_closed",
+      "test_hyol_skip_continue_20261105.SkipContinuationTests.test_action_resume_reacquires_account_despite_throttled_background_probe",
+      "test_hyol_skip_continue_20261105.SkipContinuationTests.test_failed_reacquisition_does_not_authorize_task_execution",
+      "test_hyol_skip_continue_20261105.SkipContinuationTests.test_missing_tab_two_entry_keeps_record_and_allows_later_task_and_account",
+      "test_hyol_skip_continue_20261105.SkipContinuationTests.test_real_pending_battle_stays_deferred_and_never_released_as_idle",
+      "test_identity_fast.EnrolledMaskTests.test_in_place_replacement_with_identical_metadata_cannot_bind_old_role",
+      "test_identity_fast.EnrolledMaskTests.test_packed_overlap_is_exact_for_both_role_weighting_rules",
+      "test_identity_fast.HiddenRoleTests.test_loading_cannot_overrule_a_visible_team_role",
+      "test_identity_fast.HiddenRoleTests.test_observation_known_hidden_role_checked_once_for_all_modes",
+      "test_identity_fast.HiddenRoleTests.test_unbound_or_generic_scheduler_still_needs_a_hidden_strip_and_matching_title",
+      "test_identity_fast.IdentityTests.test_ambiguous_passing_names_block_and_weak_alternatives_are_excluded",
+      "test_identity_fast.IdentityTests.test_clear_winner_at_start_of_each_row_does_not_expand_all_weaker_aliases",
+      "test_identity_fast.IdentityTests.test_corrupt_and_unhashable_glyph_cannot_bypass_checkpoint_validation",
+      "test_identity_fast.IdentityTests.test_empty_or_short_observation_never_manufactures_an_identity",
+      "test_identity_fast.IdentityTests.test_missing_runtime_config_never_allows_cross_tab_observation",
+      "test_identity_fast.IdentityTests.test_mutable_encoded_bitmap_is_read_again_when_changed",
+      "test_identity_fast.IdentityTests.test_partial_recovery_reuses_references_but_never_picks_a_duplicate",
+      "test_identity_fast.IdentityTests.test_qualified_lookalike_can_enroll_only_for_the_unoccupied_tab",
+      "test_identity_fast.IdentityTests.test_scores_keep_separate_server_and_role_weights_and_refresh_on_mutation",
+      "test_identity_fast.IdentityTests.test_smaller_column_can_still_win_when_its_score_is_higher",
+      "test_identity_fast.IdentityTests.test_three_frames_and_unresolved_lookalikes_still_block_new_enrollment",
+      "test_identity_fast.IdentityTests.test_tied_columns_keep_two_best_assignments_without_exhaustive_search",
+      "test_identity_fast.IdentityTests.test_top_two_order_includes_equal_scores_and_respects_the_optional_floor",
+      "test_identity_layout.LayoutTests.test_crop_requires_only_badge_geometry",
+      "test_identity_layout.LayoutTests.test_dim_compensation_bounds_do_not_brighten_unverified_dialogs",
+      "test_identity_layout.LayoutTests.test_dim_panel_with_both_local_anchors_skips_full_view_search",
+      "test_identity_layout.LayoutTests.test_missing_close_avoids_large_panels_and_titles_alone_never_qualify",
+      "test_identity_layout.LayoutTests.test_modal_requires_two_controls_and_keeps_original_precedence",
+      "test_identity_layout.ViewProofTests.test_boolean_rejection_does_not_change_location_scores_or_leak_to_later_frames",
+      "test_identity_layout.ViewProofTests.test_registration_change_and_unregistered_mutation_never_use_the_old_grid",
+      "test_identity_layout.ViewProofTests.test_resizing_and_alternate_assets_require_the_normal_search",
+      "test_ledger_shared.DurableRows.test_damaged_resolution_index_never_commits_a_cross_day_result",
+      "test_ledger_shared.DurableRows.test_failed_account_write_cannot_resolve_yesterdays_action",
+      "test_ledger_shared.DurableRows.test_failed_write_preserves_previous_status_timestamp_and_pending_audit",
+      "test_ledger_shared.DurableRows.test_unresolved_conflict_cannot_be_lost_before_settlement",
+      "test_ledger_shared.DurableRows.test_unusable_origin_cannot_retire_a_claim",
+      "test_ledger_shared.LedgerTests.test_pending_scan_validates_even_after_a_match_and_keeps_evidence_independent",
+      "test_ledger_shared.LedgerTests.test_single_local_action_never_serializes_its_evidence",
+      "test_ledger_shared.LedgerTests.test_whole_role_ignores_surplus_bits_but_rejects_missing_pixels",
+      "test_mail_recovery.MailAudit.test_active_conflict_stops_before_conversion",
+      "test_mail_recovery.MailAudit.test_bad_budget_stops_before_mutation",
+      "test_mail_recovery.MailAudit.test_bad_origin_is_rejected_before_partial_credit",
+      "test_mail_recovery.MailAudit.test_bad_ticket_and_corrupt_history_never_become_new_credit",
+      "test_mail_recovery.MailAudit.test_completed_matching_action_can_finish_without_doubled_commit",
+      "test_mail_recovery.MailAudit.test_empty_after_click_preserves_both_intents",
+      "test_mail_recovery.MailAudit.test_empty_during_recovery_cannot_discharge_old_pending",
+      "test_mail_recovery.MailAudit.test_failed_positive_observation_does_not_retry_after_restart",
+      "test_mail_recovery.MailAudit.test_injected_unrelated_original_cannot_be_confirmed",
+      "test_mail_recovery.MailAudit.test_invalid_recovery_cannot_turn_into_an_ordinary_claim",
+      "test_mail_recovery.MailAudit.test_late_positive_after_matching_done_never_double_commits",
+      "test_mail_recovery.MailAudit.test_legacy_migration_requires_an_unambiguous_day_and_readable_ticket",
+      "test_mail_recovery.MailAudit.test_normal_empty_recovery_without_originals",
+      "test_mail_recovery.MailAudit.test_only_matching_receipts_can_resume",
+      "test_mail_recovery.MailAudit.test_orphan_capacity_action_stops_before_new_chain",
+      "test_mail_recovery.MailAudit.test_preexisting_positive_stamp_does_not_invent_a_send",
+      "test_mail_recovery.MailAudit.test_restart_positive_claim_stamp_reconciles_pending_without_replay",
+      "test_mail_recovery.MailAudit.test_ticket_text_must_match_exactly",
+      "test_mail_recovery.MailAudit.test_unrelated_actions_and_old_success_are_untouched",
+      "test_mail_recovery.MailAudit.test_wrong_activation_cannot_credit_another_ticket",
+      "test_market_index.MarketIndex.test_base_width_intensity_and_edges_use_one_snapshot_per_digit",
+      "test_market_index.MarketIndex.test_corrupt_template_does_not_poison_the_next_region",
+      "test_market_index.MarketIndex.test_edge_reuse_compares_current_pixels_and_every_asset_again",
+      "test_market_index.MarketIndex.test_missing_base_raises_even_if_a_variant_is_present",
+      "test_market_index.MarketIndex.test_new_region_does_not_rescan_previous_transforms",
+      "test_market_index.MarketIndex.test_overlapping_hit_with_unexplained_strokes_keeps_both_candidates",
+      "test_market_index.MarketIndex.test_partial_exact_row_cannot_discard_another_digit_or_bypass_bounds",
+      "test_market_index.MarketIndex.test_real_search_does_not_keep_deleted_variants",
+      "test_market_index.MarketIndex.test_single_listing_keeps_numeric_order_and_sorts_per_digit",
+      "test_market_index.MarketIndex.test_whole_glyphs_resolve_conflicting_balance_edges_at_the_original_cutoff",
+      "test_market_index.QuoteRecovery.test_configured_price_cap_blocks_both_new_and_recovered_quotes",
+      "test_market_index.QuoteRecovery.test_invalid_quote_cannot_authorize_a_second_attempt",
+      "test_market_index.QuoteRecovery.test_valid_legacy_digit_strings_and_exact_quote_still_reconcile",
+      "test_meter.MeterTests.test_a_wrapped_custom_matcher_never_becomes_a_native_probe",
+      "test_meter.MeterTests.test_coordinate_lookup_stays_measured_without_a_second_search",
+      "test_meter.MeterTests.test_custom_replacement_survives_teardown",
+      "test_meter.MeterTests.test_native_boolean_and_score_paths_stay_measured",
+      "test_meter.MeterTests.test_nested_same_scheduler_attributes_calls_only_to_latest_worker",
+      "test_meter.MeterTests.test_out_of_order_close_keeps_one_dispatcher_and_restores_globals",
+      "test_meter.MeterTests.test_overlapping_use_of_same_worker_releases_instance_only_once",
+      "test_meter.MeterTests.test_partial_setup_failure_restores_bound_and_global_methods",
+      "test_meter.MeterTests.test_shared_worker_can_start_its_own_meter_after_a_borrowed_call",
+      "test_modal_shared.ModalRecovery.test_board_start_overlay_and_invalid_grids",
+      "test_modal_shared.ModalRecovery.test_concurrent_receipt_does_not_get_overwritten_or_retried",
+      "test_modal_shared.ModalRecovery.test_counter_decoder_uses_the_exact_bytes_validated_by_the_receipt",
+      "test_modal_shared.ModalRecovery.test_identical_redraws_share_ref_decoding_and_ambiguous_owners_stay_pending",
+      "test_modal_shared.ModalRecovery.test_partial_points_and_update_notice_cannot_close_another_panel",
+      "test_modal_shared.ModalRecovery.test_reference_samples_reused_but_each_new_board_is_checked",
+      "test_modal_shared.ModalRecovery.test_three_independent_frames_per_member_and_one_layout_check_per_frame",
+      "test_navigation_shared.NavigationChecks.test_loading_requires_word_and_one_enrolled_path",
+      "test_navigation_shared.NavigationChecks.test_recovery_skips_full_titles_only_if_their_required_close_is_absent",
+      "test_network_budget.RetryBudget.test_card_requires_canonical_receipt_and_real_evidence_path",
+      "test_network_budget.RetryBudget.test_cross_day_budget_never_downgrades_or_silently_replaces_malformed_counts",
+      "test_network_budget.RetryBudget.test_legacy_aggregate_pending_still_costs_one_attempt_with_a_stale_zero",
+      "test_network_budget.RetryBudget.test_malformed_attempt_blocks_even_positive_visual_before_any_write",
+      "test_network_budget.RetryBudget.test_only_same_literal_target_counts_and_reconciliation_is_ordered",
+      "test_offline_boundary.CaptureContract.test_inconsistent_frame_never_becomes_registered",
+      "test_offline_boundary.CaptureContract.test_rgb_frame_needs_no_extra_color_copy_but_output_is_independent",
+      "test_offline_boundary.CaptureContract.test_unbound_window_cannot_read_pixels",
+      "test_offline_boundary.OfflineBoundaryTests.test_unavailable_library_fails_closed_without_a_window",
+      "test_opencv_fast.BlockScreenTests.test_all_phase_offsets_and_last_legal_position_retain_exact_and_noisy_hits",
+      "test_opencv_fast.BlockScreenTests.test_fine_patterns_and_weak_evidence_fall_back_to_full_search",
+      "test_opencv_fast.PeakMemoryTests.test_peak_search_does_not_expand_the_native_map",
+      "test_opencv_fast.PeakMemoryTests.test_solid_frame_peak_has_coordinates_without_allocating_every_score",
+      "test_opencv_fast.PreparationTests.test_binary_window_mask_on_borders_rows_columns_and_changed_sizes",
+      "test_opencv_fast.PreparationTests.test_canonical_roi_preparation_fits_frame_budget",
+      "test_opencv_fast.PreparationTests.test_edited_array_cannot_reuse_constant_windows",
+      "test_opencv_fast.PreparationTests.test_nonfinite_and_float32_overflow_stay_conservative",
+      "test_opencv_fast.PreparationTests.test_patch_evaluation_never_modifies_input_or_drops_precision",
+      "test_opencv_fast.PreparationTests.test_peak_only_avoids_mask_for_positive_hits_but_respects_invalid_zero_peaks",
+      "test_opencv_fast.PreparationTests.test_same_roi_mixed_precision_does_not_quantize_fractional_template",
+      "test_opencv_fast.PreparationTests.test_solid_screen_needs_no_search",
+      "test_pipeline_calendar.CalendarAudit.test_bad_weekday_type_does_not_count_as_calendar_skip",
+      "test_pipeline_calendar.CalendarAudit.test_monday_cutoff_cannot_erase_original_unresolved_request",
+      "test_pipeline_calendar.CalendarAudit.test_new_run_still_saves_original_calendar",
+      "test_pipeline_calendar.CalendarAudit.test_no_calendar_change_keeps_requests_and_skip_exact",
+      "test_pipeline_calendar.CalendarAudit.test_resume_refuses_calendar_change_before_any_event_or_save",
+      "test_pipeline_calendar.CalendarAudit.test_saturday_cutoff_cannot_silently_add_new_solo_work",
+      "test_pipeline_display.ReceiptAudit.test_done_needs_full_receipt",
+      "test_pipeline_display.ReceiptAudit.test_valid_receipts_remain_done",
+      "test_pipeline_receipts.Options.test_absent_calendar_is_not_a_verified_skip",
+      "test_pipeline_receipts.Options.test_calendar_only_handoff_reuses_the_team_release_check",
+      "test_pipeline_receipts.Options.test_desktop_checkpoint_freezes_the_same_policy_as_the_runner",
+      "test_pipeline_receipts.Options.test_invalid_activity_receipts_are_not_presented_as_success_or_replayed",
+      "test_pipeline_receipts.Options.test_invalid_numbers_are_rejected_before_normalization",
+      "test_pipeline_receipts.Options.test_nested_scheduler_inherits_runtime_options_and_restrictions",
+      "test_pipeline_receipts.Receipts.test_deferred_mail_preserves_earlier_intent_without_promoting_an_old_receipt",
+      "test_pipeline_receipts.Receipts.test_malformed_records_never_complete",
+      "test_pipeline_receipts.Receipts.test_observed_closure_satisfies_request_without_claiming_it",
+      "test_pipeline_receipts.Receipts.test_task_specific_evidence_applies_to_every_account_and_summary",
+      "test_pipeline_receipts.Receipts.test_weekend_bundle_needs_both_children_and_same_activity_day",
+      "test_pipeline_receipts.Resume.test_automatic_resume_restores_original_captains_without_replaying_a_click",
+      "test_pipeline_receipts.Resume.test_nested_types_and_calendar_are_exact_for_original_requests",
+      "test_pipeline_receipts.Resume.test_old_order_preserves_user_choices_in_both_saved_files",
+      "test_pipeline_receipts.Resume.test_pipeline_allows_only_removing_later_solo_work",
+      "test_pipeline_receipts.Resume.test_recorded_release_still_requires_the_original_team_and_matching_action",
+      "test_pipeline_receipts.Resume.test_resume_rejects_changed_execution_day_or_original_tasks_before_saving",
+      "test_pipeline_receipts.TeamRelease.test_bond_requires_exact_rounds_and_the_captains_own_pair",
+      "test_pipeline_receipts.TeamRelease.test_incomplete_wanted_receipt_blocks_dissolve_and_resumed_handoff",
+      "test_pipeline_receipts.TeamRelease.test_partial_group_evidence_never_authorizes_a_requested_handoff",
+      "test_pipeline_receipts.TeamRelease.test_pending_dissolve_can_be_confirmed_without_crediting_a_missing_task",
+      "test_pipeline_receipts.TeamRelease.test_restart_after_dissolve_keeps_original_room_and_reconciles_only",
+      "test_pipeline_receipts.TeamRelease.test_restored_team_never_replaces_original_room_with_another_party",
+      "test_pipeline_receipts.TeamRelease.test_team_arena_requires_three_distinct_members_with_full_claims",
+      "test_pipeline_receipts.TeamRelease.test_unobserved_user_pair_resumes_only_on_the_original_tags",
+      "test_progress_fast.ProgressRefreshTests.test_action_index_expires_with_ledger_and_snapshots_do_not_share_lists",
+      "test_progress_fast.ProgressRefreshTests.test_actions_are_grouped_once_without_crossing_accounts_or_views",
+      "test_progress_fast.ProgressRefreshTests.test_archive_and_current_round_have_separate_evidence_and_dates",
+      "test_progress_fast.ProgressRefreshTests.test_bad_line_warning_survives_fast_refresh_until_source_is_fixed",
+      "test_progress_fast.ProgressRefreshTests.test_content_fallback_handles_filesystems_without_change_time",
+      "test_progress_fast.ProgressRefreshTests.test_content_verification_budget_preserves_last_valid_actions_on_bad_write",
+      "test_progress_fast.ProgressRefreshTests.test_day_view_skips_action_history_and_run_view_keeps_battle_counts",
+      "test_progress_fast.ProgressRefreshTests.test_done_arena_request_must_agree_with_its_own_receipts",
+      "test_progress_fast.ProgressRefreshTests.test_duplicate_can_move_past_a_tied_event_without_being_counted_twice",
+      "test_progress_fast.ProgressRefreshTests.test_extending_an_unterminated_record_rechecks_the_whole_line",
+      "test_progress_fast.ProgressRefreshTests.test_failed_file_sync_cannot_publish_the_first_half_of_an_append",
+      "test_progress_fast.ProgressRefreshTests.test_invalid_account_count_in_ledger_cannot_expand_view",
+      "test_progress_fast.ProgressRefreshTests.test_invalid_action_shape_never_drops_pending_actions",
+      "test_progress_fast.ProgressRefreshTests.test_invalid_binding_fields_cannot_replace_latest_snapshot",
+      "test_progress_fast.ProgressRefreshTests.test_later_source_wins_then_rebuild_decodes_each_remaining_event_once",
+      "test_progress_fast.ProgressRefreshTests.test_longer_replacement_with_identical_first_and_last_bytes_is_not_an_append",
+      "test_progress_fast.ProgressRefreshTests.test_malformed_nested_record_keeps_pending_actions_until_repaired",
+      "test_progress_fast.ProgressRefreshTests.test_old_mail_receipt_does_not_override_recovery_or_conflict",
+      "test_progress_fast.ProgressRefreshTests.test_overturned_arena_result_only_revokes_the_matching_round",
+      "test_progress_fast.ProgressRefreshTests.test_restored_mtime_does_not_hide_in_place_ledger_edit",
+      "test_progress_fast.ProgressRefreshTests.test_restored_mtime_does_not_hide_middle_of_log_edit",
+      "test_progress_fast.ProgressRefreshTests.test_run_counters_refresh_on_append_and_truncation",
+      "test_progress_fast.ProgressRefreshTests.test_simultaneous_events_use_file_order_even_after_late_append",
+      "test_progress_fast.ProgressRefreshTests.test_unavailable_index_and_failed_writes_never_publish_partial_results",
+      "test_progress_fast.ProgressRefreshTests.test_unchanged_log_avoids_writes_but_still_detects_rewrites_and_partial_tail",
+      "test_progress_fast.ProgressRefreshTests.test_unchanged_run_ages_after_thirty_seconds_and_refreshes_detail_lists",
+      "test_progress_index_storage.WinnerTests.test_failed_append_rolls_back_memory_too",
+      "test_progress_index_storage.WinnerTests.test_failed_promotion_keeps_previous_winner_and_cursors",
+      "test_progress_index_storage.WinnerTests.test_only_inter_file_duplicates_have_backup_rows",
+      "test_progress_index_storage.WinnerTests.test_projection_accepts_original_and_source_ordering",
+      "test_progress_index_storage.WinnerTests.test_restore_latest_record_of_each_preceding_source",
+      "test_progress_receipts.ProgressAudit.test_complete_history_and_current_request_share_no_authority",
+      "test_progress_receipts.ProgressAudit.test_current_day_rollover_and_pending_record_never_reuse_old_stamp",
+      "test_progress_receipts.ProgressAudit.test_current_pending_ledger_suppresses_only_the_old_completion_flag",
+      "test_progress_receipts.ProgressAudit.test_generic_log_does_not_certify_special_action_receipts",
+      "test_progress_receipts.ProgressAudit.test_generic_skip_without_a_receipt_cannot_confirm_the_claim_detail",
+      "test_progress_receipts.ProgressAudit.test_historical_puzzle_view_respects_its_own_activity_day",
+      "test_progress_receipts.ProgressAudit.test_incomplete_special_receipts_never_show_detail_as_done",
+      "test_progress_receipts.ProgressAudit.test_noncanonical_evidence_day_does_not_reopen_or_promote_old_work",
+      "test_progress_receipts.ProgressAudit.test_pending_history_requires_new_confirmation_even_when_older_logs_are_done",
+      "test_progress_receipts.ProgressAudit.test_return_still_pending_must_preserve_earned_result",
+      "test_progress_receipts.ProgressAudit.test_valid_generic_log_only_mail_stays_confirmed",
+      "test_purchase_receipts.BondReceipts.test_legacy_done_and_pending_claims_are_kept_distinct",
+      "test_purchase_receipts.BondReceipts.test_malformed_chest_blocks_matching_and_never_counts_as_complete",
+      "test_purchase_receipts.EscortReceipts.test_delivery_needs_an_existing_unmodified_original_journal",
+      "test_purchase_receipts.EscortReceipts.test_interrupted_second_checkpoint_requires_matching_done_ledger",
+      "test_purchase_receipts.EscortReceipts.test_missing_start_cannot_erase_a_departure_or_delivery",
+      "test_purchase_receipts.EscortReceipts.test_no_fallback_when_live_free_refresh_meter_changes",
+      "test_purchase_receipts.EscortReceipts.test_one_dispatch_button_cannot_represent_two_currencies",
+      "test_purchase_receipts.EscortReceipts.test_only_integer_counts_and_real_sample_lists_can_prove_completion",
+      "test_purchase_receipts.EscortReceipts.test_original_alias_journal_is_idempotent_after_atomic_write_interruption",
+      "test_purchase_receipts.EscortReceipts.test_refresh_archive_in_untrusted_or_wrong_day_directory_never_commits",
+      "test_purchase_receipts.EscortReceipts.test_refresh_only_receipt_survives_restart_before_the_first_dispatch",
+      "test_purchase_receipts.EscortReceipts.test_remaining_only_and_fixed_legs_reject_boolean_or_float_evidence",
+      "test_purchase_receipts.ShopReceipts.test_moved_shelf_cannot_authorize_original_quantity_control",
+      "test_purchase_receipts.ShopReceipts.test_receipt_requires_same_goods_and_strict_integer_money",
+      "test_puzzle_shared.PuzzleAnchors.test_missing_primary_template_cannot_be_replaced_by_a_variant",
+      "test_puzzle_shared.PuzzleAnchors.test_replacing_detector_after_a_negative_probe_keeps_model_decision",
+      "test_puzzle_shared.PuzzleAnchors.test_two_templates_at_same_origin_and_repeated_peak_keep_full_match_order",
+      "test_puzzle_shared.PuzzleControls.test_duplicate_and_foreign_controls_fail_closed",
+      "test_puzzle_shared.PuzzleProgress.test_all_three_claims_keep_the_full_completion_event",
+      "test_puzzle_shared.PuzzleProgress.test_already_claimed_counts_for_day_but_not_for_training",
+      "test_puzzle_shared.PuzzleProgress.test_failure_does_not_publish_a_summary_or_drop_the_first_proof",
+      "test_puzzle_shared.PuzzleProgress.test_missing_exit_after_one_claim_does_not_report_three",
+      "test_puzzle_shared.PuzzleProgress.test_one_requested_claim_is_not_three_and_resume_does_not_repeat",
+      "test_puzzle_shared.PuzzleProgress.test_pending_claim_needs_prior_proof_and_three_consecutive_frames",
+      "test_recognition_fast_paths.CaptureScopeTests.test_hash_health_and_watchdog_reuse_only_their_own_frame",
+      "test_recognition_fast_paths.CaptureScopeTests.test_health_fast_accept_uses_only_rows_from_the_exact_thumbnail",
+      "test_recognition_fast_paths.CaptureScopeTests.test_mutable_unregistered_replay_and_chrome_only_frames",
+      "test_recognition_fast_paths.CaptureScopeTests.test_phase_change_does_not_reuse_battlefield_thumbnail",
+      "test_recognition_fast_paths.LocalColorTests.test_arena_requires_dark_map_and_independent_title",
+      "test_recognition_fast_paths.LocalColorTests.test_daruma_exact_threshold_and_gap",
+      "test_recognition_fast_paths.LocalColorTests.test_friend_rows_keep_absolute_coordinates",
+      "test_recognition_fast_paths.LocalColorTests.test_grey_reward_is_rejected_and_clipped_button_stays_invalid",
+      "test_recognition_fast_paths.LocalColorTests.test_identity_mask_threshold_saturation_and_suppressed_rows",
+      "test_recognition_fast_paths.LocalColorTests.test_managed_score_uses_one_search_region_and_keeps_edge_alignment",
+      "test_recognition_fast_paths.LocalColorTests.test_survival_blank_and_every_enrolled_digit",
+      "test_recognition_fast_paths.LocalColorTests.test_training_requires_header_and_returns_screen_coordinates",
+      "test_recognition_fast_paths.LocalColorTests.test_wanted_green_threshold_and_outside_border",
+      "test_recognition_fast_paths.LocalColorTests.test_wanted_text_uses_exact_ratios_on_bright_backgrounds",
+      "test_recognition_fast_paths.LocalColorTests.test_white_glyphs_support_other_pil_modes_and_inclusive_boundaries",
+      "test_recognition_fast_paths.TemplateReuseTests.test_changing_cutoff_or_edge_strength_does_not_reuse_a_decision",
+      "test_recognition_fast_paths.TemplateReuseTests.test_decode_and_fingerprint_read_one_snapshot_per_file",
+      "test_recognition_fast_paths.TemplateReuseTests.test_new_capture_replay_mutation_and_identical_file_metadata",
+      "test_recognition_fast_paths.TemplateReuseTests.test_previous_frame_cache_counts_towards_budget_and_clears",
+      "test_recognition_fast_paths.TemplateReuseTests.test_scaled_search_must_recheck_beyond_unchanged_roi",
+      "test_recognition_fast_paths.TemplateReuseTests.test_shared_crops_and_result_ownership_on_a_registered_capture",
+      "test_recognition_fast_paths.TemplateReuseTests.test_unchanged_region_is_read_again_before_reusing_its_correlation",
+      "test_recognition_fast_paths.TemplateReuseTests.test_variant_shape_and_replacement_are_not_stale",
+      "test_recognition_fast_paths.TemplateReuseTests.test_zero_byte_cache_does_not_retain_arrays",
+      "test_release_shared.ReleaseTests.test_archive_missing_resource_or_original_binary_cannot_pass",
+      "test_release_shared.ReleaseTests.test_folder_uses_the_manifest_snapshot_and_detects_resource_drift",
+      "test_release_shared.ReleaseTests.test_generic_source_guide_and_private_preferences",
+      "test_release_shared.ReleaseTests.test_metadata_and_source_check_share_one_read_per_archive_entry",
+      "test_release_shared.ReleaseTests.test_privacy_scan_preserves_the_wider_daruma_prefix",
+      "test_release_shared.ReleaseTests.test_privacy_scan_recurses_into_nested_constants_and_checked_tools",
+      "test_room_fast_paths.RoomIdentity.test_ambiguous_first_row_skips_later_rows_at_all_25_offsets",
+      "test_room_fast_paths.RoomIdentity.test_distinct_winners_and_row_threshold_still_required",
+      "test_room_fast_paths.RoomIdentity.test_first_member_wins_a_tied_leader_selection",
+      "test_room_fast_paths.RoomIdentity.test_friend_lookup_avoids_slot_permutations",
+      "test_room_fast_paths.RoomIdentity.test_friends_require_one_assignment_even_on_exact_tie",
+      "test_room_fast_paths.RoomIdentity.test_offset_and_independent_last_row_can_change_assignment",
+      "test_room_fast_paths.RoomIdentity.test_two_members_choose_closest_origin_on_tied_total",
+      "test_room_fast_paths.SnapshotReuse.test_mutable_numpy_replay_invalidates_fft_between_calls",
+      "test_room_fast_paths.SnapshotReuse.test_reference_size_normalization_needs_no_resize_and_does_not_mutate_input",
+      "test_runtime_guards.Completed.test_missing_accounts_and_pending_states_never_count",
+      "test_runtime_guards.Completed.test_ranking_needs_a_proven_zero_in_all_three_views",
+      "test_runtime_guards.Completed.test_valid_selection_survives_multi_account_finish",
+      "test_runtime_guards.Completed.test_verify_existing_request_without_revalidating_or_changing_it",
+      "test_runtime_guards.DirectCommands.test_direct_requests_validate_counts_coordinates_and_flags_before_dispatch",
+      "test_runtime_guards.DurableJson.test_failure_leaves_last_good_checkpoint",
+      "test_runtime_guards.DurableJson.test_old_and_new_checkpoint_bytes_share_exact_data",
+      "test_runtime_guards.DurableJson.test_same_descriptor_synced_before_rename_without_replaying_write",
+      "test_runtime_guards.IntentCommit.test_nested_pending_origin_is_not_overwritten_by_a_new_attempt",
+      "test_runtime_guards.IntentCommit.test_the_first_persisted_intent_has_its_full_before_image",
+      "test_runtime_guards.IntentCommit.test_unwritable_receipt_never_dispatches_or_publishes_partial_state",
+      "test_runtime_guards.InterruptedRuns.test_even_bad_pipeline_summary_or_cursor_publishes_pending_and_drops_resources",
+      "test_runtime_guards.InterruptedRuns.test_failed_or_busy_wait_releases_our_handle_but_not_the_mutex",
+      "test_runtime_shared.BondHandoff.test_previously_finished_round_cannot_redirect_new_ready_result_to_managed",
+      "test_runtime_shared.Preferences.test_nested_edits_do_not_change_inputs_or_reuse_authorizations",
+      "test_scheduler_deep.GuardTests.test_every_built_in_scheduler_keeps_its_own_skin_rules",
+      "test_scheduler_deep.GuardTests.test_every_offline_skin_and_quick_login_conjunction",
+      "test_scheduler_deep.GuardTests.test_fresh_boolean_probe_observes_the_alternate_on_its_own_frame",
+      "test_scheduler_deep.GuardTests.test_main_checks_large_vetoes_without_requesting_negative_scores",
+      "test_scheduler_deep.GuardTests.test_no_fast_rejection_with_adapter_model_or_browser_only_capture",
+      "test_scheduler_deep.GuardTests.test_panel_still_requires_title_and_close",
+      "test_scheduler_deep.GuardTests.test_pipeline_footer_alone_cannot_prove_the_page",
+      "test_scheduler_deep.MailObservations.test_empty_mailbox_does_not_settle_a_previous_transfer",
+      "test_scheduler_deep.MailObservations.test_no_proof_after_stop_or_color_change",
+      "test_scheduler_deep.MailObservations.test_old_completed_mail_task_cannot_hide_unsolved_intent",
+      "test_scheduler_deep.MailObservations.test_same_three_sampling_times_then_immediate_receipt",
+      "test_scheduler_deep.ManagedBadge.test_repeat_needs_same_reference_and_same_current_region",
+      "test_scheduler_deep.RebindTests.test_each_visible_frame_is_scored_once_on_arrival_and_once_at_assignment",
+      "test_scheduler_deep.RebindTests.test_failed_map_save_cannot_replace_the_original_binding",
+      "test_scheduler_deep.RebindTests.test_one_remaining_tab_cannot_resolve_a_tie",
+      "test_scheduler_deep.RebindTests.test_scoped_rebind_rejects_truncated_coordinates_before_any_probe",
+      "test_scheduler_deep.RebindTests.test_unambiguous_medium_candidate_keeps_its_actual_position",
+      "test_snapshot_projection.SnapshotProjectionTests.test_refresh_publishes_complete_snapshots_and_discards_stale_runs",
+      "test_snapshot_projection.SnapshotProjectionTests.test_state_is_detached_and_does_not_change_rows",
+      "test_snapshot_projection.SnapshotProjectionTests.test_unselected_tasks_and_discarded_events_are_not_copied",
+      "test_standalone_deep.StandaloneTests.test_all_six_rewards_must_be_clear_and_contiguous",
+      "test_standalone_deep.StandaloneTests.test_center_contrast_can_confirm_loading_without_full_resample",
+      "test_standalone_deep.StandaloneTests.test_completed_history_never_hides_replacement_or_corruption",
+      "test_standalone_deep.StandaloneTests.test_custom_matcher_keeps_its_threshold_and_full_menu_region",
+      "test_standalone_deep.StandaloneTests.test_loaded_requires_the_original_global_contrast",
+      "test_standalone_deep.StandaloneTests.test_role_reuse_detects_both_input_changes",
+      "test_standalone_deep.StandaloneTests.test_trace_observes_each_bar_once_and_keeps_evidence_pending",
+      "test_survival_transition.DeferredFullScore.test_conflicting_counts_or_changed_frame_cannot_authorize_reset",
+      "test_survival_transition.DeferredFullScore.test_current_and_classic_zero_counters_must_be_stable",
+      "test_survival_transition.DeferredFullScore.test_hidden_pending_result_still_owns_its_battle",
+      "test_survival_transition.DeferredFullScore.test_one_remaining_needs_a_reward_receipt_before_reset",
+      "test_survival_transition.DeferredFullScore.test_original_pending_battle_blocks_claim_and_reset",
+      "test_survival_transition.DeferredFullScore.test_second_run_does_not_create_a_third_budget",
+      "test_survival_transition.DeferredFullScore.test_twenty_resumes_proven_second_round_without_granting_another",
+      "test_survival_transition.RewardScreens.test_both_skins_save_the_observed_frame_without_sending_a_claim",
+      "test_survival_transition.RewardScreens.test_done_without_a_receipt_cannot_use_a_different_screen_or_repeat_a_click",
+      "test_survival_transition.RewardScreens.test_failed_receipt_write_does_not_publish_an_unsaved_result",
+      "test_survival_transition.RewardScreens.test_modal_masks_claimed_state_and_final_receipt_survives_redraw",
+      "test_survival_transition.SurvivalTransition.test_a_pending_conflict_with_the_same_origin_still_blocks_a_reset",
+      "test_survival_transition.SurvivalTransition.test_deferred_preserves_its_separate_module_commit_and_reason",
+      "test_survival_transition.SurvivalTransition.test_inline_writes_archive_then_one_whole_transition",
+      "test_survival_transition.SurvivalTransition.test_late_foreign_origin_keeps_the_whole_old_round",
+      "test_survival_transition.SurvivalTransition.test_no_transition_with_an_unresolved_result",
+      "test_survival_transition.SurvivalTransition.test_replace_failure_leaves_same_state_on_disk_and_in_memory",
+      "test_team_limits.TeamLimitTests.test_delayed_battle_keeps_the_original_count_for_each_activity",
+      "test_team_limits.TeamLimitTests.test_pending_start_with_visible_page_never_repeats",
+      "test_team_limits.TeamLimitTests.test_return_to_instance_catalogue_never_replays_an_old_card",
+      "test_team_limits.TeamLimitTests.test_wanted_home_checks_refresh_after_switch_but_never_repeat_on_the_same_frame",
+      "test_team_settlement.TeamSettlementTests.test_catalogue_alone_cannot_complete_poll_before_confirmations",
+      "test_team_settlement.TeamSettlementTests.test_completed_strong_attempt_still_requires_remaining_count",
+      "test_team_settlement.TeamSettlementTests.test_group_uses_battle_start_and_its_own_return_page",
+      "test_team_settlement.TeamSettlementTests.test_lobby_start_is_single_and_needs_disappearance_before_commit",
+      "test_team_settlement.TeamSettlementTests.test_missing_member_auto_receipt_cannot_credit_completed_attempt",
+      "test_team_settlement.TeamSettlementTests.test_pending_result_or_reward_is_never_clicked_again",
+      "test_team_settlement.TeamSettlementTests.test_resume_does_not_credit_missing_result_or_failed_disappearance",
+      "test_team_settlement.TeamSettlementTests.test_resume_reads_each_result_once_and_tracks_two_independent_receipts",
+      "test_team_settlement.TeamSettlementTests.test_same_lobby_has_different_start_receipts",
+      "test_team_shared.TeamPipelineTests.test_bond_score_goal_keeps_its_full_range_in_live_and_saved_observations",
+      "test_team_shared.TeamPipelineTests.test_dissolve_verifies_room_at_recognition_and_again_before_input",
+      "test_team_shared.TeamPipelineTests.test_finishing_must_keep_names_slots_and_friend_shortcut_size_consistent",
+      "test_team_shared.TeamPipelineTests.test_friend_shortcut_checks_previous_day_after_resolving_friends",
+      "test_team_shared.TeamPipelineTests.test_group_poll_reuses_frame_detections",
+      "test_team_shared.TeamPipelineTests.test_new_team_cannot_take_over_an_unfinished_member_or_leader",
+      "test_team_shared.TeamPipelineTests.test_overlap_handles_replays_and_scales_without_pairwise_scans",
+      "test_team_shared.TeamPipelineTests.test_pending_card_must_be_reconciled_by_managed_gate",
+      "test_team_shared.TeamPipelineTests.test_room_recheck_requires_three_stable_frames_with_original_members",
+      "test_team_shared.TeamPipelineTests.test_same_room_reuses_scores_but_verifies_every_frame",
+      "test_team_shared.TeamPipelineTests.test_team_selection_uses_exact_tab_and_shortcut_types",
+      "test_template_spectra.RecognitionPerformanceTests.test_mutable_templates_never_use_stale_spectra",
+      "test_template_spectra.RecognitionPerformanceTests.test_template_spectra_obey_memory_and_entry_bounds",
+      "test_template_spectra.RecognitionPerformanceTests.test_template_spectrum_reused_across_frames_with_exact_scores",
+      "test_training_fast.GradePositions.test_changed_page_reuses_only_immutable_badge_transforms",
+      "test_training_fast.GradePositions.test_rewritten_badge_and_zero_frame_budget_force_new_search",
+      "test_training_fast.GradePositions.test_stationary_page_skips_only_locations_and_never_reuses_counter",
+      "test_training_fast.PriorProofTests.test_empty_proof_cannot_become_a_fresh_identity",
+      "test_training_fast.PriorProofTests.test_glyph_replacement_is_seen_even_with_a_reused_timestamp",
+      "test_training_fast.PriorProofTests.test_prior_keeps_conflicting_verified_counts_and_ignores_partial_scans",
+      "test_training_fast.RowMatchingTests.test_all_shifts_exact_ink_floor_and_discarded_edges",
+      "test_training_fast.RowMatchingTests.test_arena_label_recovery_is_lazy_and_does_not_imply_progress",
+      "test_training_fast.RowMatchingTests.test_common_label_and_middle_line_do_not_force_full_pairwise_verification",
+      "test_training_fast.RowMatchingTests.test_logically_equal_boolean_views_and_changed_final_digit",
+      "test_training_fast.RowMatchingTests.test_moved_rows_still_require_an_independent_counter_confirmation",
+      "test_training_fast.RowMatchingTests.test_visual_history_checks_only_plausible_rows_and_rejects_ambiguity",
+      "test_training_fast.SidebarAndCounterTests.test_click_rechecks_each_new_frame_once_and_rejects_a_moved_label",
+      "test_training_fast.SidebarAndCounterTests.test_resized_template_uses_the_expanded_search_region",
+      "test_training_fast.SidebarAndCounterTests.test_shifted_survival_digit_is_scored_without_per_pixel_python_loops",
+      "test_training_transitions.TrainingTransitions.test_history_is_reused_only_while_the_actual_file_bytes_match",
+      "test_training_transitions.TrainingTransitions.test_index_checks_all_translations_and_the_actual_overlap_edges",
+      "test_training_transitions.TrainingTransitions.test_prior_run_identity_never_caches_the_action_or_a_changed_owner",
+      "test_training_transitions.TrainingTransitions.test_task_context_restores_budget_and_runner_even_on_interrupt",
+      "test_training_transitions.TrainingTransitions.test_two_attempts_require_close_reentry_and_remaining_cooldown",
+      "test_ui_shared.UiTests.test_active_trio_disables_detection_and_locks_slots_during_a_run",
+      "test_ui_shared.UiTests.test_batched_event_logs_preserve_order_and_polling",
+      "test_ui_shared.UiTests.test_bond_worker_uses_only_settings_at_start",
+      "test_ui_shared.UiTests.test_custom_market_time_is_not_due_early",
+      "test_ui_shared.UiTests.test_flame_runs_touching_either_edge_keep_inclusive_bounds",
+      "test_ui_shared.UiTests.test_original_log_keywords_survive_shared_buffer",
+      "test_ui_shared.UiTests.test_panel_flushes_events_in_order_and_keeps_diagnostics",
+      "test_ui_shared.UiTests.test_panel_refresh_keeps_unchanged_rows_and_rereads_evidence",
+      "test_ui_shared.UiTests.test_panel_thread_start_failure_releases_lock_and_partial_success_cannot_hide_error",
+      "test_ui_shared.UiTests.test_partial_task_receipt_is_visible_without_claiming_daily_completion",
+      "test_ui_shared.UiTests.test_pipeline_has_distinct_three_player_and_bond_labels",
+      "test_ui_shared.UiTests.test_rejected_check_preserves_running_task_and_skips_stale_start",
+      "test_ui_shared.UiTests.test_runner_window_closes_only_after_stop",
+      "test_ui_shared.UiTests.test_synthetic_bgra_copy_keeps_both_latency_contracts",
+      "test_ui_shared.UiTests.test_trio_needs_explicit_tabs_and_normalizes_only_the_pipeline",
+      "test_ui_shared.UiTests.test_unchanged_account_rows_skip_tk_and_reorder_without_recreating",
+      "test_ui_shared.UiTests.test_unchanged_settings_keep_controls_and_follow_target_mode",
+      "test_ui_shared.UiTests.test_unified_log_keeps_per_event_multiline_trim_thresholds",
+      "test_ui_shared.UiTests.test_unrelated_checkboxes_do_not_rebuild_task_settings",
+      "test_ui_shared.UiTests.test_window_checks_accept_early_results_and_ignore_late_workers",
+      "test_vision_deep.GradeSearchTests.test_grade_changes_scan_only_the_affected_windows_and_keep_distant_badges",
+      "test_vision_deep.GradeSearchTests.test_nonoverlapping_badges_keep_all_positions_without_full_fft",
+      "test_vision_deep.GradeSearchTests.test_overlapping_peaks_keep_original_fft_tie_order",
+      "test_vision_deep.PresenceTests.test_class_or_instance_match_override_keeps_control_of_the_decision",
+      "test_vision_deep.PresenceTests.test_coordinate_search_keeps_order_for_duplicates_and_never_invents_a_score",
+      "test_vision_deep.PresenceTests.test_exact_location_does_not_override_near_one_or_low_contrast_peaks",
+      "test_vision_deep.PresenceTests.test_identical_files_share_work_only_until_one_is_replaced",
+      "test_vision_deep.PresenceTests.test_in_frame_negative_certificate_requires_containment_and_sufficient_threshold",
+      "test_vision_deep.PresenceTests.test_large_prompt_and_fine_title_reject_background_but_retain_all_offsets",
+      "test_vision_deep.PresenceTests.test_last_hit_only_saves_work_on_exact_current_pixels_and_inside_roi",
+      "test_vision_deep.PresenceTests.test_only_prior_full_rejection_can_restrict_the_next_boolean_search",
+      "test_vision_deep.PresenceTests.test_only_reject_shortlists_after_ruling_out_all_viable_peaks",
+      "test_vision_deep.PresenceTests.test_reused_projection_buffers_never_hide_changed_pixels",
+      "test_vision_deep.PresenceTests.test_share_real_scores_across_decisions_but_never_invent_a_peak",
+      "test_vision_deep.PresenceTests.test_six_account_template_plans_survive_the_next_pass",
+      "test_vision_deep.PresenceTests.test_wait_uses_each_fresh_frame_and_honors_alternate_capture_order",
+      "test_vision_deep.PresenceTests.test_wide_banner_rejection_on_a_smooth_background",
+      "test_vision_deep.PresenceTests.test_wide_tiles_keep_every_permitted_origin_including_touching_edges",
+      "test_vision_deep.SnapshotReuseTests.test_cache_changes_during_read_do_not_double_charge_or_revive_missing_keys",
+      "test_vision_deep.SnapshotReuseTests.test_large_asset_bytes_are_bounded_and_same_timestamp_rewrites_are_seen",
+      "test_vision_deep.SnapshotReuseTests.test_offline_checks_share_one_gray_crop_only_on_registered_snapshots",
+      "test_vision_deep.SnapshotReuseTests.test_plain_digit_geometry_and_matches_use_one_file_version",
+      "test_vision_deep.SnapshotReuseTests.test_plain_replays_edges_and_tiny_budgets_skip_shared_gray_crops",
+      "test_vision_deep.SnapshotReuseTests.test_repeated_subregions_keep_one_recent_parent_without_sharing_writable_memory",
+      "test_vision_deep.SnapshotReuseTests.test_snapshot_working_set_obeys_both_byte_and_count_limits",
+      "test_vision_deep.SnapshotReuseTests.test_variant_selection_uses_each_current_file_at_the_original_threshold",
+      "test_vision_deep.SparsePeaks.test_duplicates_or_low_contrast_cannot_shortcut_the_reference_map",
+      "test_vision_deep.SparsePeaks.test_redraw_only_projects_overlapping_origins_and_rechecks_removed_or_second_icons",
+      "test_vision_deep.SparsePeaks.test_single_exact_icon_empty_roi_and_full_score_use_projected_positions",
+      "test_vision_deep.SparsePeaks.test_solid_rejection_precedes_position_search"
+    ],
+    "windows_shim": {
+      "run": 567,
+      "passed": 566,
+      "skipped": 1
+    },
+    "original_suite_on_current": {
+      "run": 72,
+      "passed": 72,
+      "skipped": 0
+    }
+  },
+  "benchmark": {
+    "cases": 44,
+    "rounds": 9,
+    "output_mismatches": 0
+  },
+  "workflows": {
+    "resume": {
+      "scenarios": 3,
+      "frames_per_pass": 846,
+      "actions_per_pass": 90,
+      "work": {
+        "sum_of_medians_s": {
+          "baseline": 61.828496,
+          "prior": 40.62722,
+          "current": 2.318824
+        },
+        "speedup_vs_reference": 26.66372954566625,
+        "speedup_vs_prior": 17.520613897389364
+      },
+      "with_virtual_wait": {
+        "sum_of_medians_s": {
+          "baseline": 211.828496,
+          "prior": 190.62722,
+          "current": 146.918824
+        },
+        "speedup_vs_reference": 1.4418063678484112,
+        "speedup_vs_prior": 1.2975003121451611
+      },
+      "virtual_wait_s_current": 144.6,
+      "speedup_limit_with_unchanged_waits": 1.4649273582295987
+    },
+    "independent": {
+      "scenarios": 12,
+      "frames_per_pass": 1872,
+      "actions_per_pass": 288,
+      "work": {
+        "sum_of_medians_s": {
+          "baseline": 144.401157,
+          "prior": 99.251849,
+          "current": 5.620227
+        },
+        "speedup_vs_reference": 25.693118267287073,
+        "speedup_vs_prior": 17.659758048918665
+      },
+      "with_virtual_wait": {
+        "sum_of_medians_s": {
+          "baseline": 252.401157,
+          "prior": 207.251849,
+          "current": 92.020227
+        },
+        "speedup_vs_reference": 2.7428877892248624,
+        "speedup_vs_prior": 2.2522423140729697
+      },
+      "virtual_wait_s_current": 86.4,
+      "speedup_limit_with_unchanged_waits": 2.9213096875
+    },
+    "fresh": {
+      "scenarios": 3,
+      "frames_per_pass": 1188,
+      "actions_per_pass": 180,
+      "work": {
+        "sum_of_medians_s": {
+          "baseline": 92.762643,
+          "prior": 61.783285,
+          "current": 4.102373
+        },
+        "speedup_vs_reference": 22.611947524030604,
+        "speedup_vs_prior": 15.060377249947773
+      },
+      "with_virtual_wait": {
+        "sum_of_medians_s": {
+          "baseline": 193.562643,
+          "prior": 162.583285,
+          "current": 104.902373
+        },
+        "speedup_vs_reference": 1.8451693461691283,
+        "speedup_vs_prior": 1.5498532621373589
+      },
+      "virtual_wait_s_current": 100.8,
+      "speedup_limit_with_unchanged_waits": 1.9202643154761903
+    },
+    "all_measured": {
+      "scenarios": 18,
+      "frames_per_pass": 3906,
+      "actions_per_pass": 558,
+      "work": {
+        "sum_of_medians_s": {
+          "baseline": 298.992296,
+          "prior": 201.662354,
+          "current": 12.041424
+        },
+        "speedup_vs_reference": 24.830310435044893,
+        "speedup_vs_prior": 16.747384196420622
+      },
+      "with_virtual_wait": {
+        "sum_of_medians_s": {
+          "baseline": 657.792296,
+          "prior": 560.462354,
+          "current": 343.841424
+        },
+        "speedup_vs_reference": 1.9130687871976704,
+        "speedup_vs_prior": 1.6300024222794052
+      },
+      "virtual_wait_s_current": 331.8,
+      "speedup_limit_with_unchanged_waits": 1.9824963713080168
+    }
+  },
+  "replay": {
+    "snapshots": 4800,
+    "differences_vs_original_full_rebuild": {
+      "before": {
+        "display": 359,
+        "warnings": 729,
+        "records": 506
+      },
+      "after": {
+        "display": 0,
+        "warnings": 0,
+        "records": 0
+      }
+    },
+    "digits": {
+      "per_kind": 240,
+      "before": {
+        "balance": 170,
+        "price": 240
+      },
+      "after": {
+        "balance": 240,
+        "price": 240
+      }
+    }
+  },
+  "branch_paths": {
+    "market": {
+      "cases": 150,
+      "trace_sha256": "8e7c28b4f0fde7815959f920324d520e08deaea7369df988456b46deef77ec72"
+    },
+    "stages": {
+      "cases": 198,
+      "trace_sha256": "77d8da3431487a929018eec5eb20ad74db45f28498981918d2c3ec6c660be1f6"
+    },
+    "commands": {
+      "cases": 126,
+      "trace_sha256": "df146e3f052b16b2f242b57b447ed65f6302a1a5bbc22fdee778002f86566506"
+    },
+    "welfare": {
+      "cases": 2250,
+      "trace_sha256": "97a04a905551f321e486fa73ff005e2a9c36a8cd0568fd176d2e34bf6a3cd82e"
+    },
+    "prepare": {
+      "cases": 65,
+      "trace_sha256": "0b67729e395a576a34c01c5c529689d0f5e34a61f6108a1261d21c13003332b8"
+    },
+    "bindings": {
+      "cases": 440,
+      "trace_sha256": "6b9ed0f5ccafbdc31709cff9d2e1564861cf5364cf8215dbe6db5afa02808471",
+      "measured_gap": 52,
+      "ambiguity_blocked": 8
+    },
+    "teams": {
+      "cases": 288,
+      "trace_sha256": "e879c12b4fb6400146f3c42b14009fbead4d62ca05170eef9dd41d975dd6fa7a"
+    },
+    "rooms": {
+      "cases": 42,
+      "trace_sha256": "68b20b7bb147dc97fbbf17bc091433af32828a5f1423c1834d830bc4a6c1f0a5"
+    }
+  },
+  "statistics": {
+    "production": {
+      "baseline": {
+        "lines": 50172,
+        "bytes": 2885767,
+        "files": 110,
+        "python_statements": 35672,
+        "python_lines": 47516,
+        "python_files": 104
+      },
+      "prior": {
+        "lines": 49790,
+        "bytes": 2868988,
+        "files": 110,
+        "python_statements": 35642,
+        "python_lines": 47134,
+        "python_files": 104
+      },
+      "current": {
+        "lines": 48567,
+        "bytes": 2754628,
+        "files": 113,
+        "python_statements": 34662,
+        "python_lines": 45944,
+        "python_files": 107
+      }
+    },
+    "all_source": {
+      "baseline": {
+        "lines": 70933,
+        "bytes": 4035187,
+        "files": 176,
+        "python_statements": 53375,
+        "python_lines": 68277,
+        "python_files": 170
+      },
+      "prior": {
+        "lines": 73538,
+        "bytes": 4171289,
+        "files": 192,
+        "python_statements": 55775,
+        "python_lines": 70882,
+        "python_files": 186
+      },
+      "current": {
+        "lines": 79742,
+        "bytes": 4458572,
+        "files": 229,
+        "python_statements": 61161,
+        "python_lines": 77119,
+        "python_files": 223
+      }
+    },
+    "scheduler": {
+      "baseline": {
+        "lines": 10754,
+        "bytes": 618884,
+        "files": 1,
+        "python_statements": 6926,
+        "python_lines": 10754,
+        "python_files": 1
+      },
+      "prior": {
+        "lines": 10056,
+        "bytes": 594373,
+        "files": 1,
+        "python_statements": 6686,
+        "python_lines": 10056,
+        "python_files": 1
+      },
+      "current": {
+        "lines": 9050,
+        "bytes": 540493,
+        "files": 1,
+        "python_statements": 6426,
+        "python_lines": 9050,
+        "python_files": 1
+      }
+    },
+    "portable": {
+      "baseline": {
+        "lines": 1078,
+        "bytes": 62063,
+        "files": 8,
+        "python_statements": 1060,
+        "python_lines": 1078,
+        "python_files": 8
+      },
+      "prior": {
+        "lines": 3413,
+        "bytes": 183780,
+        "files": 22,
+        "python_statements": 3021,
+        "python_lines": 3413,
+        "python_files": 22
+      },
+      "current": {
+        "lines": 10030,
+        "bytes": 544906,
+        "files": 54,
+        "python_statements": 8709,
+        "python_lines": 10030,
+        "python_files": 54
+      }
+    },
+    "benchmarks": {
+      "baseline": {
+        "lines": 0,
+        "bytes": 0,
+        "files": 0,
+        "python_statements": 0
+      },
+      "prior": {
+        "lines": 652,
+        "bytes": 31164,
+        "files": 2,
+        "python_statements": 469,
+        "python_lines": 652,
+        "python_files": 2
+      },
+      "current": {
+        "lines": 1462,
+        "bytes": 71681,
+        "files": 4,
+        "python_statements": 1147,
+        "python_lines": 1462,
+        "python_files": 4
+      }
+    },
+    "catalog": [
+      941,
+      961,
+      1003
+    ]
+  },
+  "source": {
+    "baseline": {
+      "changed": 87,
+      "added": 53,
+      "removed": 0,
+      "production_changed": 86,
+      "production_added": 3,
+      "sha256": {
+        "benchmarks/offline.py": "e4772d45d5b03b7d936c450ded2b8ad9395faf67d59438ffb56421252ca6af06",
+        "benchmarks/paths.py": "ffac3f5ce1ada8ca274dbc029595796eae6a9d3f719706d97f0b01319ce37a0b",
+        "benchmarks/replay.py": "8d6ec51d749472238bf92e96c786de908b383a3b813143493988675e9c64c4db",
+        "benchmarks/workflows.py": "c4a56987c0faec3ce7d48073ea7a4c4156e0b5624a1296598e51f3b5dab1151b",
+        "client/daruma_standalone/engine.py": "a8ca3b62f0012313a5b66cdf387e38e3afc68d49841587f0ee4d0c93fb6c0bdf",
+        "client/daruma_standalone/gui.py": "1c12c720183d1a44a9e9c5d8162ad74d89a12bf78221de10a69f0b0d9fd4bc3c",
+        "client/daruma_standalone/journal.py": "8f2b843e5fd69a7aa5858e7ddc8e62deae3c0a842fef73947f2be3a974f92b95",
+        "client/daruma_standalone/runtime.py": "d9c02c9da102123881d97adfa8fc6224ec3c7feed68e50d4fc9568e57d2784bc",
+        "client/daruma_standalone/vision.py": "1745f14f103a718cf3233f57cda4fdc1faa0500395594e1416b8a2ab100ac40f",
+        "client/hyol_accounts.py": "467e6d563ef216d29cdae9a3e677083befa771dbae09133525b026433d2a1ef5",
+        "client/hyol_anniversary.py": "df8006490e5015da7afc579b949d182d6702a1d99c2bcf40fce639c1f6a42032",
+        "client/hyol_app_paths.py": "d63f2cfada40667521706a9d1a84024f62e1442be8962bb837392283e164c316",
+        "client/hyol_arena.py": "7cf5b19a35a3869014a50099863ae16d0e6e30476934e36c96c25b7dff812487",
+        "client/hyol_arena_3v3.py": "0b6b6ca990e5117949880112b1e60fec84a87df233659f1012f8df08d04ae7ce",
+        "client/hyol_arena_outcome.py": "c970448ea5b4c7082af6ee578fd015d08d2e2e52d1cc56f0d80dc4314ad81493",
+        "client/hyol_bond.py": "58aebf9147544f07aa8eec6bbe710b9b8cedfb961342b6e561eab67924f91231",
+        "client/hyol_bond_goals.py": "e4aef84ec16ad9721171d634dca66792d5ed23edbdea3456fbf57bde1834c115",
+        "client/hyol_checkpoints.py": "6acd0bc2e75b1a4596f7d8b0e84f28deaceaa6bf94ca48ea265f4c1bfdd9f2ca",
+        "client/hyol_client.py": "55622193280c57f067d6b2b8f1325d1e33e7919f8893b2ed05f48304944fb987",
+        "client/hyol_client_tools.py": "294cdf228591a18081f1220a59010725cb6d7fe6b0c5eff91983b8b68d669729",
+        "client/hyol_combat_watchdog.py": "a2bde82cb7dc0f0697f444b046dd40b26529782143568febd57a069cd7eef39d",
+        "client/hyol_current_team.py": "47e3ba29cd452a0616a0e05c3455620339bfe557ae2e7b4cc8754453a3f8123d",
+        "client/hyol_current_team_battles.py": "240387b7f7dc3ce310aa868636391a9b936fa921af7c9ab8d229fbb358a957df",
+        "client/hyol_current_team_state.py": "312ba3b82a7a8d94be7a0880c0969a656a82665edd13420c7ed9e90caa24b568",
+        "client/hyol_daily_common.py": "6e029a8c612c2cece7082685e70acf640431c826b22b0833569182d28434d7bb",
+        "client/hyol_daily_observation.py": "d645fd2e2459fd2b6927954ac39f1b6a13c6b69888bf4f8fe3741cbb532343d5",
+        "client/hyol_daily_tasks.py": "ae42ad535acba07416195ea36f754eea66e52c3972181ed9db6995ec8ed77605",
+        "client/hyol_daruma.py": "1703d305f67cae570e45263a734cc7ec3184558ba78968405df6fe30137ed7e4",
+        "client/hyol_daruma_task.py": "032f23e79274e11337884d9516804e58ac01f9ab00c1d614eb871bfeccf19dba",
+        "client/hyol_desktop.py": "b20188e283a331cf46b57f6ecfdcbc8f279a9ab8f72d96d303dab79b13e2d952",
+        "client/hyol_desktop_bridge.py": "acd69eaaad941805a7b66928263182723c3db091059ca8a9a40e0fda8bd2a600",
+        "client/hyol_desktop_journal.py": "02db01e9c78e492cc2f78fc9ee6b35ac9ff911678893ff43ebed6e4c4f819d74",
+        "client/hyol_desktop_settings.py": "bedf17083676b89cf4c930418a5291213ecce3193c59be2125022782ff1566ca",
+        "client/hyol_diagnostics.py": "7ba489873d003a7f5e4a3ebd4fab3579e5342159052b8df34cde678c463c36eb",
+        "client/hyol_errors.py": "3c48868feb413f915747d1f01463f20a7a0df6c9169f0a14093f09a124fc8113",
+        "client/hyol_escort.py": "b590fa27db32f1f804b530e69c0da9190ff842a8fd96df822d5fe6b75f0f9ee7",
+        "client/hyol_gdi.py": "91d17fc1cdf95ebf91a22516e2d634192f8f5bce4e582485a74eccefe8db3423",
+        "client/hyol_geometry.py": "e9fe56ec895bd99ca2a97980caed3129fc8d102cde5c1fb0bc8f65d5b4b1a4c9",
+        "client/hyol_grocery.py": "d3cca7fc92f5b818d2db79ede7e2ae0d0e47eee57187ae413cb5718d07345ef7",
+        "client/hyol_history.py": "48891f80985b714210e0efdb2781c957db50a3c2f1ee62b28627dd90419b5fff",
+        "client/hyol_identity_overlays.py": "97f8a625523e263fb5a48b5666b3d1b7474569d0ebb8c0d70edf477f952ea4b3",
+        "client/hyol_inventory.py": "3b2902d6eea4a3b55388963116e83f4be64e631d1e84785f0e2cd125c1dddca0",
+        "client/hyol_log_messages.py": "c0814d19be3d18d37c29be5c486300cbb1676c9331204342a6dbfd32c075ad68",
+        "client/hyol_managed.py": "2d44eadf94b674864cc44ecc11914d0e1d0890c4ab409d735ffe012f5500b162",
+        "client/hyol_manual_continuation.py": "28d8b11a230f9fa79dcc3e5e64bdf4d2748abd134ac85070f526542d2b83705c",
+        "client/hyol_multi_solo.py": "e1421a55b3e24b1f28535a19adc18e0145a456d52ac71bc8c77706b5f1c860da",
+        "client/hyol_multi_solo_gui.py": "118a32d88d18c4a3406b16d0aae38d9ff6755efae534d73e2d7e19de0195f403",
+        "client/hyol_navigation.py": "81342827bfda0aa6b4ed9e5418ff6774557d25261408224120951ab3d5f89f58",
+        "client/hyol_network_retry.py": "5304106e3b7192a0c58bfdaaff5e754bc6bd6e75964da8781105ee5b36446c86",
+        "client/hyol_ocr.py": "ee67c4c3c4663ca94418f0788ca128c7be42df7b8359dac316d83bfc67be1cba",
+        "client/hyol_onboarding.py": "716acf9017b047b759b03860ef013d19077fe7550caaab79f7e3adb5c7f20328",
+        "client/hyol_opencv.py": "4f5219eafce755f8092c5a71fe51f944c656ba6a1106c2e2f016315c5ca71471",
+        "client/hyol_panel.py": "73ed0dc961166e22c9adb03aa0fd745d0b423ca29e394f3f56d09d7228578868",
+        "client/hyol_performance.py": "04d3791b0372e4e4a6e5ed027c294e093ca58ee276045394ce4279212d6bd077",
+        "client/hyol_platform.py": "4964755329b9e9c6d5cc395f01f055bb1ce784476ad4f98938ac9a2d1de17b69",
+        "client/hyol_player_display.py": "8bbeb4213c0a89d487169c6a9cd64a1dae3f4ce924bf1aed49323f0f1db59e01",
+        "client/hyol_preparation.py": "f6aeaa5dd5a09c224eecc4c45c6bb92b358c57c5d0bac1703e58ad26fc1c511f",
+        "client/hyol_progress_index.py": "4496c943fa22c748b5f9f7b175490737a944b9c5917819b27d343cb4826002cf",
+        "client/hyol_progress_view.py": "d6144cdb80bfbdf2ac113b06535a736042e7a33f3c88df3800358315449b8e4a",
+        "client/hyol_puzzle.py": "87e1cbab2e31cdbe6a6355fb5cb58a38882d97fdc47b9c2981798a4fcd180c56",
+        "client/hyol_puzzle_backend.py": "4a36ea726c29c98fa78fcf68401b0f73c63fe2dddcb1fc6be553ee59c9dfc22f",
+        "client/hyol_quiz.py": "46789fc044ec93dfc1789f47e3f1032a367c1320fef25c3e67b1d32a83985acb",
+        "client/hyol_ranking.py": "c434c25e3816a71e30094201b3265aab0b0752e31449e08b2a0168e66314deb4",
+        "client/hyol_run_context.py": "8b15eee9e230ef81b7c56f0435d6275d332d5629ee54fd1144b0943fbb1a3133",
+        "client/hyol_runtime.py": "0068f92a8301f568d85f2ef7dbe804ac46e6cefdd0977ccd2fde830df19888c7",
+        "client/hyol_scheduler.py": "ab146d7773f1db90073355848d964b859ccfcf6f9cdce1b75a516b3e3e8f5d42",
+        "client/hyol_sealed.py": "4fa5dd09b28daa2b32ccf05ab30ebb8be50b34620c45ec40ba17462b80652fe5",
+        "client/hyol_storage.py": "d18b696810d5b947b5e3a85c022bfa7c06f3fda3d4505bf237ea715f3afa5867",
+        "client/hyol_survival_counts.py": "b77b669d0ed1eba1d3b3e5aa71f64d0ca9d5e627fd2d03b1d6bb9f3be15891ea",
+        "client/hyol_task_order.py": "47e3f203f8451dca4ee414379cf9a1e8190b827828c62a3b905b562068b37055",
+        "client/hyol_task_progress.py": "826fca2da5cb09b21052d544870274488581d5942ff0a2f38761381c6e5f9ca0",
+        "client/hyol_team_bond.py": "d50fe8205df89fdac2fc31d7b49623463a9fd42072d53c327a41db4762b931e5",
+        "client/hyol_team_controls.py": "ff731a579340dbf9ce22a21b26013a9cf18a42d92b060d73f5486fabffa72e2e",
+        "client/hyol_team_invitation.py": "c1d1886ab9e55a365ba3a86eed04ead1e7c0d5a664b28a199e3c8ae35866e1e8",
+        "client/hyol_team_pipeline.py": "eab9cf335d0f709d3bbba8a7d2f552ffa037ea746adf7a67f2fe15302222e58f",
+        "client/hyol_team_resume.py": "2f8c1a15fece63dc13404c2a603a341f1ddcdba71e7dcf9d56da1e9cb455a1ad",
+        "client/hyol_team_six.py": "cf8d93c565bf35fe17f849bf0396ada868bdb313f9d361f81c6d8eca39f48733",
+        "client/hyol_training_coordinator.py": "cb95cb9b8d5dfee2155ae084dbeaf5617baca40dce693f91a16fc29363bec26c",
+        "client/hyol_training_policy.py": "5faef93e70f3ce06d2b051b94d176f0193cac08d0018a673943927d54825ba8c",
+        "client/hyol_training_record.py": "b64aa292f40f25d890c6ba09b9c005aa716b8e5c52079e96c1237ec66d662fb5",
+        "client/hyol_training_resume.py": "1c3b99dfa4b1056289e57fbc951851873f884eaeba9b42283ad93e1d396ba0d4",
+        "client/hyol_treasure.py": "9e81bf57bb8f8c0af2a4e8d68e03fc8cfd2bea11692c0a499b1efde85f1475fd",
+        "client/hyol_ui_common.py": "1d0c8a6f02315c748450c21c556a52020aee2b855fdc82774c3cdffd54731104",
+        "client/hyol_vision.py": "8c8309e43cdbe01203ffb322e70c52c3b1d7236fccbf94ae7cfeea6c116496e2",
+        "client/hyol_weekend.py": "bdfea2e33d4e41a0f5ec166d9f6a0ae0c8eeb133d0fa1b771d77af76bdb8a9a8",
+        "client/hyol_weekend_gui.py": "4cb7e5d6fd31b7a403754cd8ac4c85802a8d63aa5dafa0c4cd55d3cc42894382",
+        "client/tools/build_shareable_exe.py": "c79a04d52a2bb3c4f565bb3903243b40c7f837d664d3dc44839800cc1a30d6e8",
+        "client/tools/build_shareable_folder.py": "14ac3f670630224f0100b17fdd40c4107b826d44002cbf5c7118630710b2d9de",
+        "client/tools/prepare_generic_release.py": "3380b9af21d6721ca489926ba2368a42aebfac76a1b5c0848f3b2376ba5ddc30",
+        "client/tools/verify_packaged_source.py": "80fc2927dc0a7306b450422747bd753e998ac5022cdfd8990383ab6abba7bbf6",
+        "client/web/app.js": "95bb8df710970a4718fbb08f4e825285e73a32bd969d051bec6c810378305b58",
+        "client/web/native-adapter.js": "57a2bd49e5fa5ca0c4defa4a9b1876716fb534d3b36cf6173098683b9a3c3658",
+        "client/web/styles.css": "0eb9bdbc63bdb18e4283b0dde50c662dbfbcf960f3bf54a7f7beac749243ec88",
+        "tests/portable/test_activity_shared.py": "13fe8e7217a4e3aabc22598eaeaa65a5f83e438afa17e865c5c42e6d1e71f1ad",
+        "tests/portable/test_battle_coordinator.py": "b488e3f9e110ded16c12fb48ba79c75f1ba47fdb8cf785b0218f27ae8fda2ec8",
+        "tests/portable/test_bundle_resources.py": "81f02364253bcef59d1a187c49eb72b7ea6629082f097a4521f3ea17b317fe9b",
+        "tests/portable/test_checkpoint_scaling.py": "632f07d54f53c07e5cb7bcc9e2fc33216cb244a1f3c8432c5d214b63595f9eb8",
+        "tests/portable/test_clock_updates.py": "babe06324787cdca8bbe510df2238be8b894d8f7dd66263529e5517dd2823280",
+        "tests/portable/test_combat_decisions.py": "7e7bf1775ec8052e8c9b3e6c92074a3e8794d27a541a264f2fc4bce18c5a81a4",
+        "tests/portable/test_daily_shared.py": "96c478514a6605946246f0d4bf88833f230a1b52d428575d77af75b01d43bad3",
+        "tests/portable/test_diagnostic_cost.py": "0d0107fd2f1dfaf43577e6b98f72d443cf226a63e5937a33d885e7340e8ab508",
+        "tests/portable/test_escort_clock.py": "ee053cee269c9e1e61224aa665723cff95979293e1a63d6b97e3de6a4de13613",
+        "tests/portable/test_glyph_fast.py": "9616e5e7013fee49a087d61c26c1b5110f46be61200bf34cf15a7eea41b3ddd9",
+        "tests/portable/test_guarded_actions.py": "cc2e396cac184c0081795e1478c38858806103a4c28b1262e019a6666e5ba026",
+        "tests/portable/test_hyol_current_team_state_20261109.py": "fb2c568a740073edccb4b5d695a2d99944cfb637e171acb66d4733c5757d0623",
+        "tests/portable/test_identity_fast.py": "e123fdd3afe2df9b02a0ea6a35d5eadf12238fc505c73dbfe442edc827319f7d",
+        "tests/portable/test_identity_layout.py": "47d9f0c8480b8badf67bbce4edc125214438da4ca122156732dd107ecf473d15",
+        "tests/portable/test_ledger_shared.py": "466a712472307f35516c960c67e02c9ba9ab21228b28085ddd38c61460e1afdb",
+        "tests/portable/test_mail_recovery.py": "357312ad2115800dbdd2a0cd8833365bc86475a1090c36e0f11639902794f698",
+        "tests/portable/test_market_index.py": "16deae37e3099d5b1d6fc7989c2fee439b2c6b4807f962997c5939f701d5969f",
+        "tests/portable/test_meter.py": "1b1b83407bd560bca662e8152a5212b0ccbcffcca1ef2fb0cde997f5f71d54c3",
+        "tests/portable/test_modal_shared.py": "92955a20792dca7d840befc42dac9266ae5081b45a9ef430202a9d8498aa9f4f",
+        "tests/portable/test_navigation_shared.py": "35170a1385299de2723b1a95b72bc2e41f45f888702828fa89953820335922f6",
+        "tests/portable/test_network_budget.py": "853c5dd2f7b796d0e10c23e9d6a41f45875416c2528fa749b2ef364d4f239486",
+        "tests/portable/test_offline_boundary.py": "341ee4463dd3e4ab889d1c679f4052116681d1954d10107370d68dc220f91870",
+        "tests/portable/test_opencv_fast.py": "0c4769f7e07831aa3155cee2f2d78a79468eee413e2925485c4796c3e7e8c01b",
+        "tests/portable/test_pipeline_calendar.py": "4b0a7b8b82f11071ea4e741d98ef8dd747b8c0b6fa6ee6398128349252b435e9",
+        "tests/portable/test_pipeline_display.py": "4d795ddab6cddf1d07ce54affb7fd98ca1b8d8f3f67957ee2b0b5bdd67ac3314",
+        "tests/portable/test_pipeline_receipts.py": "d2909325d41a13df328c2a05961a1eb77aacc5e3a4b5ccefef87e1ed0e72eccc",
+        "tests/portable/test_progress_fast.py": "05310980bba6271b8be8ab4e20fa19fbd668b42b962c07842d9053a9ad8949de",
+        "tests/portable/test_progress_index_storage.py": "1cc5642014b1a89893507704cc29a303eedeff14e2a70e4590732069999bf56a",
+        "tests/portable/test_progress_receipts.py": "445edd934dc184077130a3efdbe7a045a69e184e0d393a3f74ce8f5853883c50",
+        "tests/portable/test_purchase_receipts.py": "f6ceaf74b699e1350062b58671b6d30c41bd033b75ed406d11bed22b6191c490",
+        "tests/portable/test_puzzle_shared.py": "8840a05043326407424393383ead2a121920a57e2f0cbd4d08fe6f55f8f09e39",
+        "tests/portable/test_recognition_fast_paths.py": "4805c06cc888dfa5173bf745b3aee55af433c8388889a4482580f31b9730e119",
+        "tests/portable/test_release_shared.py": "3d70be8b3b693523f1e55e0be7e27b52e597cfde1a6eace18023bc8424b558c8",
+        "tests/portable/test_room_fast_paths.py": "ce3ba5efc6b0d08c33df669b328e1a10f8e8af9e6e2655a5f4fed4f6f0a94098",
+        "tests/portable/test_runtime_guards.py": "244606f32a43c304c4742e36620439ac742e6a4c2e9fea78bdb6c8fbcd1d37da",
+        "tests/portable/test_runtime_shared.py": "855d1f68ca96c4eb8ad3e520a3180cc1b7279828bc888473a25370e1dd22fb95",
+        "tests/portable/test_scheduler_deep.py": "24d77844385d65ae514f9fe803d3d55337473b478337e604f89d901685dfefbc",
+        "tests/portable/test_snapshot_projection.py": "dd3cbd8b613b2f3fc01ecaf9c4b4aee12a8e406faa93992ae4315f757a638248",
+        "tests/portable/test_standalone_deep.py": "7a4cfd9f5887b615d760ecf2570bfe6f18da7bac6e654bc613739cb309fed99b",
+        "tests/portable/test_survival_transition.py": "584f018b7094207ab96f0151011016ad6906493c4d04505fd6b59f4454b4f669",
+        "tests/portable/test_team_limits.py": "9b012bd684a0201475b77c55e38a661d19cf1d8f84459d05e8afe1a069e53350",
+        "tests/portable/test_team_settlement.py": "df59df16d2177f749f75b4e2698ccd9551037b59461534c25fc3fb3402473f70",
+        "tests/portable/test_team_shared.py": "145d89111cd4d582054696e2d37990a62daa7e5c33661b307296975955ba8b0e",
+        "tests/portable/test_training_fast.py": "218f12d58d612067d2ee722c6bd80e31e303b3861ba46897de9c3c6391095b5e",
+        "tests/portable/test_training_transitions.py": "a07bbb27a951fd3d279a4c39eb3a62939a04d95bf0a8708ae4eb400ce0c89015",
+        "tests/portable/test_ui_shared.py": "de1fa0d09e31418ef2cfa5fd7b88d44d3ecb83fe7d034c8230a1ba83e0497e5f",
+        "tests/portable/test_vision_deep.py": "07b135f71d420d4ef8bdb0aff2af12d4b2d43ec2dd1f4eaefa3fc03170623d80"
+      }
+    },
+    "prior": {
+      "changed": 92,
+      "added": 37,
+      "removed": 0,
+      "production_changed": 85,
+      "production_added": 3,
+      "sha256": {
+        "benchmarks/offline.py": "e4772d45d5b03b7d936c450ded2b8ad9395faf67d59438ffb56421252ca6af06",
+        "benchmarks/paths.py": "ffac3f5ce1ada8ca274dbc029595796eae6a9d3f719706d97f0b01319ce37a0b",
+        "benchmarks/workflows.py": "c4a56987c0faec3ce7d48073ea7a4c4156e0b5624a1296598e51f3b5dab1151b",
+        "client/daruma_standalone/engine.py": "a8ca3b62f0012313a5b66cdf387e38e3afc68d49841587f0ee4d0c93fb6c0bdf",
+        "client/daruma_standalone/gui.py": "1c12c720183d1a44a9e9c5d8162ad74d89a12bf78221de10a69f0b0d9fd4bc3c",
+        "client/daruma_standalone/journal.py": "8f2b843e5fd69a7aa5858e7ddc8e62deae3c0a842fef73947f2be3a974f92b95",
+        "client/daruma_standalone/runtime.py": "d9c02c9da102123881d97adfa8fc6224ec3c7feed68e50d4fc9568e57d2784bc",
+        "client/daruma_standalone/vision.py": "1745f14f103a718cf3233f57cda4fdc1faa0500395594e1416b8a2ab100ac40f",
+        "client/hyol_accounts.py": "467e6d563ef216d29cdae9a3e677083befa771dbae09133525b026433d2a1ef5",
+        "client/hyol_anniversary.py": "df8006490e5015da7afc579b949d182d6702a1d99c2bcf40fce639c1f6a42032",
+        "client/hyol_app_paths.py": "d63f2cfada40667521706a9d1a84024f62e1442be8962bb837392283e164c316",
+        "client/hyol_arena.py": "7cf5b19a35a3869014a50099863ae16d0e6e30476934e36c96c25b7dff812487",
+        "client/hyol_arena_3v3.py": "0b6b6ca990e5117949880112b1e60fec84a87df233659f1012f8df08d04ae7ce",
+        "client/hyol_arena_outcome.py": "c970448ea5b4c7082af6ee578fd015d08d2e2e52d1cc56f0d80dc4314ad81493",
+        "client/hyol_bond.py": "58aebf9147544f07aa8eec6bbe710b9b8cedfb961342b6e561eab67924f91231",
+        "client/hyol_bond_goals.py": "e4aef84ec16ad9721171d634dca66792d5ed23edbdea3456fbf57bde1834c115",
+        "client/hyol_checkpoints.py": "6acd0bc2e75b1a4596f7d8b0e84f28deaceaa6bf94ca48ea265f4c1bfdd9f2ca",
+        "client/hyol_client.py": "55622193280c57f067d6b2b8f1325d1e33e7919f8893b2ed05f48304944fb987",
+        "client/hyol_client_tools.py": "294cdf228591a18081f1220a59010725cb6d7fe6b0c5eff91983b8b68d669729",
+        "client/hyol_combat_watchdog.py": "a2bde82cb7dc0f0697f444b046dd40b26529782143568febd57a069cd7eef39d",
+        "client/hyol_current_team.py": "47e3ba29cd452a0616a0e05c3455620339bfe557ae2e7b4cc8754453a3f8123d",
+        "client/hyol_current_team_battles.py": "240387b7f7dc3ce310aa868636391a9b936fa921af7c9ab8d229fbb358a957df",
+        "client/hyol_current_team_state.py": "312ba3b82a7a8d94be7a0880c0969a656a82665edd13420c7ed9e90caa24b568",
+        "client/hyol_daily_common.py": "6e029a8c612c2cece7082685e70acf640431c826b22b0833569182d28434d7bb",
+        "client/hyol_daily_observation.py": "d645fd2e2459fd2b6927954ac39f1b6a13c6b69888bf4f8fe3741cbb532343d5",
+        "client/hyol_daily_tasks.py": "ae42ad535acba07416195ea36f754eea66e52c3972181ed9db6995ec8ed77605",
+        "client/hyol_daruma.py": "1703d305f67cae570e45263a734cc7ec3184558ba78968405df6fe30137ed7e4",
+        "client/hyol_daruma_task.py": "032f23e79274e11337884d9516804e58ac01f9ab00c1d614eb871bfeccf19dba",
+        "client/hyol_desktop.py": "b20188e283a331cf46b57f6ecfdcbc8f279a9ab8f72d96d303dab79b13e2d952",
+        "client/hyol_desktop_bridge.py": "acd69eaaad941805a7b66928263182723c3db091059ca8a9a40e0fda8bd2a600",
+        "client/hyol_desktop_journal.py": "02db01e9c78e492cc2f78fc9ee6b35ac9ff911678893ff43ebed6e4c4f819d74",
+        "client/hyol_desktop_settings.py": "bedf17083676b89cf4c930418a5291213ecce3193c59be2125022782ff1566ca",
+        "client/hyol_diagnostics.py": "7ba489873d003a7f5e4a3ebd4fab3579e5342159052b8df34cde678c463c36eb",
+        "client/hyol_errors.py": "3c48868feb413f915747d1f01463f20a7a0df6c9169f0a14093f09a124fc8113",
+        "client/hyol_escort.py": "b590fa27db32f1f804b530e69c0da9190ff842a8fd96df822d5fe6b75f0f9ee7",
+        "client/hyol_gdi.py": "91d17fc1cdf95ebf91a22516e2d634192f8f5bce4e582485a74eccefe8db3423",
+        "client/hyol_grocery.py": "d3cca7fc92f5b818d2db79ede7e2ae0d0e47eee57187ae413cb5718d07345ef7",
+        "client/hyol_history.py": "48891f80985b714210e0efdb2781c957db50a3c2f1ee62b28627dd90419b5fff",
+        "client/hyol_identity_overlays.py": "97f8a625523e263fb5a48b5666b3d1b7474569d0ebb8c0d70edf477f952ea4b3",
+        "client/hyol_inventory.py": "3b2902d6eea4a3b55388963116e83f4be64e631d1e84785f0e2cd125c1dddca0",
+        "client/hyol_log_messages.py": "c0814d19be3d18d37c29be5c486300cbb1676c9331204342a6dbfd32c075ad68",
+        "client/hyol_managed.py": "2d44eadf94b674864cc44ecc11914d0e1d0890c4ab409d735ffe012f5500b162",
+        "client/hyol_manual_continuation.py": "28d8b11a230f9fa79dcc3e5e64bdf4d2748abd134ac85070f526542d2b83705c",
+        "client/hyol_multi_solo.py": "e1421a55b3e24b1f28535a19adc18e0145a456d52ac71bc8c77706b5f1c860da",
+        "client/hyol_multi_solo_gui.py": "118a32d88d18c4a3406b16d0aae38d9ff6755efae534d73e2d7e19de0195f403",
+        "client/hyol_navigation.py": "81342827bfda0aa6b4ed9e5418ff6774557d25261408224120951ab3d5f89f58",
+        "client/hyol_network_retry.py": "5304106e3b7192a0c58bfdaaff5e754bc6bd6e75964da8781105ee5b36446c86",
+        "client/hyol_ocr.py": "ee67c4c3c4663ca94418f0788ca128c7be42df7b8359dac316d83bfc67be1cba",
+        "client/hyol_onboarding.py": "716acf9017b047b759b03860ef013d19077fe7550caaab79f7e3adb5c7f20328",
+        "client/hyol_opencv.py": "4f5219eafce755f8092c5a71fe51f944c656ba6a1106c2e2f016315c5ca71471",
+        "client/hyol_panel.py": "73ed0dc961166e22c9adb03aa0fd745d0b423ca29e394f3f56d09d7228578868",
+        "client/hyol_performance.py": "04d3791b0372e4e4a6e5ed027c294e093ca58ee276045394ce4279212d6bd077",
+        "client/hyol_platform.py": "4964755329b9e9c6d5cc395f01f055bb1ce784476ad4f98938ac9a2d1de17b69",
+        "client/hyol_player_display.py": "8bbeb4213c0a89d487169c6a9cd64a1dae3f4ce924bf1aed49323f0f1db59e01",
+        "client/hyol_preparation.py": "f6aeaa5dd5a09c224eecc4c45c6bb92b358c57c5d0bac1703e58ad26fc1c511f",
+        "client/hyol_progress_index.py": "4496c943fa22c748b5f9f7b175490737a944b9c5917819b27d343cb4826002cf",
+        "client/hyol_progress_view.py": "d6144cdb80bfbdf2ac113b06535a736042e7a33f3c88df3800358315449b8e4a",
+        "client/hyol_puzzle.py": "87e1cbab2e31cdbe6a6355fb5cb58a38882d97fdc47b9c2981798a4fcd180c56",
+        "client/hyol_puzzle_backend.py": "4a36ea726c29c98fa78fcf68401b0f73c63fe2dddcb1fc6be553ee59c9dfc22f",
+        "client/hyol_quiz.py": "46789fc044ec93dfc1789f47e3f1032a367c1320fef25c3e67b1d32a83985acb",
+        "client/hyol_ranking.py": "c434c25e3816a71e30094201b3265aab0b0752e31449e08b2a0168e66314deb4",
+        "client/hyol_run_context.py": "8b15eee9e230ef81b7c56f0435d6275d332d5629ee54fd1144b0943fbb1a3133",
+        "client/hyol_runtime.py": "0068f92a8301f568d85f2ef7dbe804ac46e6cefdd0977ccd2fde830df19888c7",
+        "client/hyol_scheduler.py": "ab146d7773f1db90073355848d964b859ccfcf6f9cdce1b75a516b3e3e8f5d42",
+        "client/hyol_sealed.py": "4fa5dd09b28daa2b32ccf05ab30ebb8be50b34620c45ec40ba17462b80652fe5",
+        "client/hyol_storage.py": "d18b696810d5b947b5e3a85c022bfa7c06f3fda3d4505bf237ea715f3afa5867",
+        "client/hyol_survival_counts.py": "b77b669d0ed1eba1d3b3e5aa71f64d0ca9d5e627fd2d03b1d6bb9f3be15891ea",
+        "client/hyol_task_order.py": "47e3f203f8451dca4ee414379cf9a1e8190b827828c62a3b905b562068b37055",
+        "client/hyol_task_progress.py": "826fca2da5cb09b21052d544870274488581d5942ff0a2f38761381c6e5f9ca0",
+        "client/hyol_team_bond.py": "d50fe8205df89fdac2fc31d7b49623463a9fd42072d53c327a41db4762b931e5",
+        "client/hyol_team_controls.py": "ff731a579340dbf9ce22a21b26013a9cf18a42d92b060d73f5486fabffa72e2e",
+        "client/hyol_team_invitation.py": "c1d1886ab9e55a365ba3a86eed04ead1e7c0d5a664b28a199e3c8ae35866e1e8",
+        "client/hyol_team_pipeline.py": "eab9cf335d0f709d3bbba8a7d2f552ffa037ea746adf7a67f2fe15302222e58f",
+        "client/hyol_team_resume.py": "2f8c1a15fece63dc13404c2a603a341f1ddcdba71e7dcf9d56da1e9cb455a1ad",
+        "client/hyol_team_six.py": "cf8d93c565bf35fe17f849bf0396ada868bdb313f9d361f81c6d8eca39f48733",
+        "client/hyol_training_coordinator.py": "cb95cb9b8d5dfee2155ae084dbeaf5617baca40dce693f91a16fc29363bec26c",
+        "client/hyol_training_policy.py": "5faef93e70f3ce06d2b051b94d176f0193cac08d0018a673943927d54825ba8c",
+        "client/hyol_training_record.py": "b64aa292f40f25d890c6ba09b9c005aa716b8e5c52079e96c1237ec66d662fb5",
+        "client/hyol_training_resume.py": "1c3b99dfa4b1056289e57fbc951851873f884eaeba9b42283ad93e1d396ba0d4",
+        "client/hyol_treasure.py": "9e81bf57bb8f8c0af2a4e8d68e03fc8cfd2bea11692c0a499b1efde85f1475fd",
+        "client/hyol_ui_common.py": "1d0c8a6f02315c748450c21c556a52020aee2b855fdc82774c3cdffd54731104",
+        "client/hyol_vision.py": "8c8309e43cdbe01203ffb322e70c52c3b1d7236fccbf94ae7cfeea6c116496e2",
+        "client/hyol_weekend.py": "bdfea2e33d4e41a0f5ec166d9f6a0ae0c8eeb133d0fa1b771d77af76bdb8a9a8",
+        "client/hyol_weekend_gui.py": "4cb7e5d6fd31b7a403754cd8ac4c85802a8d63aa5dafa0c4cd55d3cc42894382",
+        "client/tools/build_shareable_exe.py": "c79a04d52a2bb3c4f565bb3903243b40c7f837d664d3dc44839800cc1a30d6e8",
+        "client/tools/build_shareable_folder.py": "14ac3f670630224f0100b17fdd40c4107b826d44002cbf5c7118630710b2d9de",
+        "client/tools/prepare_generic_release.py": "3380b9af21d6721ca489926ba2368a42aebfac76a1b5c0848f3b2376ba5ddc30",
+        "client/tools/verify_packaged_source.py": "80fc2927dc0a7306b450422747bd753e998ac5022cdfd8990383ab6abba7bbf6",
+        "client/web/app.js": "95bb8df710970a4718fbb08f4e825285e73a32bd969d051bec6c810378305b58",
+        "client/web/native-adapter.js": "57a2bd49e5fa5ca0c4defa4a9b1876716fb534d3b36cf6173098683b9a3c3658",
+        "client/web/styles.css": "0eb9bdbc63bdb18e4283b0dde50c662dbfbcf960f3bf54a7f7beac749243ec88",
+        "tests/portable/test_activity_shared.py": "13fe8e7217a4e3aabc22598eaeaa65a5f83e438afa17e865c5c42e6d1e71f1ad",
+        "tests/portable/test_battle_coordinator.py": "b488e3f9e110ded16c12fb48ba79c75f1ba47fdb8cf785b0218f27ae8fda2ec8",
+        "tests/portable/test_bundle_resources.py": "81f02364253bcef59d1a187c49eb72b7ea6629082f097a4521f3ea17b317fe9b",
+        "tests/portable/test_clock_updates.py": "babe06324787cdca8bbe510df2238be8b894d8f7dd66263529e5517dd2823280",
+        "tests/portable/test_combat_decisions.py": "7e7bf1775ec8052e8c9b3e6c92074a3e8794d27a541a264f2fc4bce18c5a81a4",
+        "tests/portable/test_daily_shared.py": "96c478514a6605946246f0d4bf88833f230a1b52d428575d77af75b01d43bad3",
+        "tests/portable/test_diagnostic_cost.py": "0d0107fd2f1dfaf43577e6b98f72d443cf226a63e5937a33d885e7340e8ab508",
+        "tests/portable/test_escort_clock.py": "ee053cee269c9e1e61224aa665723cff95979293e1a63d6b97e3de6a4de13613",
+        "tests/portable/test_guarded_actions.py": "cc2e396cac184c0081795e1478c38858806103a4c28b1262e019a6666e5ba026",
+        "tests/portable/test_ledger_shared.py": "466a712472307f35516c960c67e02c9ba9ab21228b28085ddd38c61460e1afdb",
+        "tests/portable/test_mail_recovery.py": "357312ad2115800dbdd2a0cd8833365bc86475a1090c36e0f11639902794f698",
+        "tests/portable/test_market_index.py": "16deae37e3099d5b1d6fc7989c2fee439b2c6b4807f962997c5939f701d5969f",
+        "tests/portable/test_meter.py": "1b1b83407bd560bca662e8152a5212b0ccbcffcca1ef2fb0cde997f5f71d54c3",
+        "tests/portable/test_modal_shared.py": "92955a20792dca7d840befc42dac9266ae5081b45a9ef430202a9d8498aa9f4f",
+        "tests/portable/test_navigation_shared.py": "35170a1385299de2723b1a95b72bc2e41f45f888702828fa89953820335922f6",
+        "tests/portable/test_network_budget.py": "853c5dd2f7b796d0e10c23e9d6a41f45875416c2528fa749b2ef364d4f239486",
+        "tests/portable/test_opencv_fast.py": "0c4769f7e07831aa3155cee2f2d78a79468eee413e2925485c4796c3e7e8c01b",
+        "tests/portable/test_pipeline_calendar.py": "4b0a7b8b82f11071ea4e741d98ef8dd747b8c0b6fa6ee6398128349252b435e9",
+        "tests/portable/test_pipeline_display.py": "4d795ddab6cddf1d07ce54affb7fd98ca1b8d8f3f67957ee2b0b5bdd67ac3314",
+        "tests/portable/test_pipeline_receipts.py": "d2909325d41a13df328c2a05961a1eb77aacc5e3a4b5ccefef87e1ed0e72eccc",
+        "tests/portable/test_progress_fast.py": "05310980bba6271b8be8ab4e20fa19fbd668b42b962c07842d9053a9ad8949de",
+        "tests/portable/test_progress_index_storage.py": "1cc5642014b1a89893507704cc29a303eedeff14e2a70e4590732069999bf56a",
+        "tests/portable/test_progress_receipts.py": "445edd934dc184077130a3efdbe7a045a69e184e0d393a3f74ce8f5853883c50",
+        "tests/portable/test_purchase_receipts.py": "f6ceaf74b699e1350062b58671b6d30c41bd033b75ed406d11bed22b6191c490",
+        "tests/portable/test_puzzle_shared.py": "8840a05043326407424393383ead2a121920a57e2f0cbd4d08fe6f55f8f09e39",
+        "tests/portable/test_recognition_fast_paths.py": "4805c06cc888dfa5173bf745b3aee55af433c8388889a4482580f31b9730e119",
+        "tests/portable/test_release_shared.py": "3d70be8b3b693523f1e55e0be7e27b52e597cfde1a6eace18023bc8424b558c8",
+        "tests/portable/test_runtime_guards.py": "244606f32a43c304c4742e36620439ac742e6a4c2e9fea78bdb6c8fbcd1d37da",
+        "tests/portable/test_runtime_shared.py": "855d1f68ca96c4eb8ad3e520a3180cc1b7279828bc888473a25370e1dd22fb95",
+        "tests/portable/test_scheduler_deep.py": "24d77844385d65ae514f9fe803d3d55337473b478337e604f89d901685dfefbc",
+        "tests/portable/test_standalone_deep.py": "7a4cfd9f5887b615d760ecf2570bfe6f18da7bac6e654bc613739cb309fed99b",
+        "tests/portable/test_survival_transition.py": "584f018b7094207ab96f0151011016ad6906493c4d04505fd6b59f4454b4f669",
+        "tests/portable/test_team_limits.py": "9b012bd684a0201475b77c55e38a661d19cf1d8f84459d05e8afe1a069e53350",
+        "tests/portable/test_team_settlement.py": "df59df16d2177f749f75b4e2698ccd9551037b59461534c25fc3fb3402473f70",
+        "tests/portable/test_team_shared.py": "145d89111cd4d582054696e2d37990a62daa7e5c33661b307296975955ba8b0e",
+        "tests/portable/test_training_transitions.py": "a07bbb27a951fd3d279a4c39eb3a62939a04d95bf0a8708ae4eb400ce0c89015",
+        "tests/portable/test_ui_shared.py": "de1fa0d09e31418ef2cfa5fd7b88d44d3ecb83fe7d034c8230a1ba83e0497e5f",
+        "tests/portable/test_vision_deep.py": "07b135f71d420d4ef8bdb0aff2af12d4b2d43ec2dd1f4eaefa3fc03170623d80"
+      }
+    },
+    "production_file_sizes": {
+      "baseline": {
+        "client/assets/windows_ocr.ps1": [
+          35,
+          2315
+        ],
+        "client/daruma_standalone/__init__.py": [
+          13,
+          538
+        ],
+        "client/daruma_standalone/benchmark.py": [
+          55,
+          2460
+        ],
+        "client/daruma_standalone/bundle_check.py": [
+          33,
+          1557
+        ],
+        "client/daruma_standalone/engine.py": [
+          656,
+          35868
+        ],
+        "client/daruma_standalone/gui.py": [
+          201,
+          9895
+        ],
+        "client/daruma_standalone/journal.py": [
+          111,
+          4538
+        ],
+        "client/daruma_standalone/live_check.py": [
+          177,
+          9052
+        ],
+        "client/daruma_standalone/paths.py": [
+          14,
+          573
+        ],
+        "client/daruma_standalone/runtime.py": [
+          442,
+          19948
+        ],
+        "client/daruma_standalone/safety_check.py": [
+          110,
+          4042
+        ],
+        "client/daruma_standalone/trace.py": [
+          46,
+          1956
+        ],
+        "client/daruma_standalone/ui_smoke.py": [
+          57,
+          2509
+        ],
+        "client/daruma_standalone/vision.py": [
+          310,
+          13509
+        ],
+        "client/daruma_standalone_gui.py": [
+          60,
+          3013
+        ],
+        "client/hyol_accounts.py": [
+          780,
+          42728
+        ],
+        "client/hyol_active_timer.py": [
+          52,
+          2047
+        ],
+        "client/hyol_anniversary.py": [
+          387,
+          17799
+        ],
+        "client/hyol_app_paths.py": [
+          183,
+          7362
+        ],
+        "client/hyol_arena.py": [
+          193,
+          11181
+        ],
+        "client/hyol_arena_3v3.py": [
+          744,
+          42643
+        ],
+        "client/hyol_arena_outcome.py": [
+          32,
+          2006
+        ],
+        "client/hyol_bond.py": [
+          1003,
+          56455
+        ],
+        "client/hyol_bond_goals.py": [
+          238,
+          11029
+        ],
+        "client/hyol_browser_recovery.py": [
+          170,
+          7953
+        ],
+        "client/hyol_checkpoints.py": [
+          706,
+          37885
+        ],
+        "client/hyol_client.py": [
+          857,
+          53917
+        ],
+        "client/hyol_client_tools.py": [
+          69,
+          2746
+        ],
+        "client/hyol_combat_watchdog.py": [
+          138,
+          6931
+        ],
+        "client/hyol_current_team.py": [
+          250,
+          13325
+        ],
+        "client/hyol_current_team_battles.py": [
+          496,
+          28936
+        ],
+        "client/hyol_current_team_state.py": [
+          441,
+          26565
+        ],
+        "client/hyol_daily_observation.py": [
+          231,
+          12273
+        ],
+        "client/hyol_daily_tasks.py": [
+          1529,
+          90591
+        ],
+        "client/hyol_daruma.py": [
+          917,
+          47349
+        ],
+        "client/hyol_daruma_task.py": [
+          95,
+          5358
+        ],
+        "client/hyol_desktop.py": [
+          335,
+          20621
+        ],
+        "client/hyol_desktop_bridge.py": [
+          702,
+          41016
+        ],
+        "client/hyol_desktop_journal.py": [
+          208,
+          10262
+        ],
+        "client/hyol_desktop_settings.py": [
+          128,
+          7644
+        ],
+        "client/hyol_diagnostics.py": [
+          334,
+          15970
+        ],
+        "client/hyol_environment.py": [
+          10,
+          467
+        ],
+        "client/hyol_errors.py": [
+          20,
+          440
+        ],
+        "client/hyol_escort.py": [
+          1705,
+          101849
+        ],
+        "client/hyol_geometry.py": [
+          40,
+          1569
+        ],
+        "client/hyol_grocery.py": [
+          401,
+          22174
+        ],
+        "client/hyol_group_instance.py": [
+          5,
+          138
+        ],
+        "client/hyol_history.py": [
+          405,
+          21353
+        ],
+        "client/hyol_identity_overlays.py": [
+          394,
+          23756
+        ],
+        "client/hyol_inventory.py": [
+          344,
+          18181
+        ],
+        "client/hyol_log_messages.py": [
+          150,
+          11006
+        ],
+        "client/hyol_managed.py": [
+          245,
+          13112
+        ],
+        "client/hyol_manual_continuation.py": [
+          100,
+          6332
+        ],
+        "client/hyol_multi_solo.py": [
+          1927,
+          117233
+        ],
+        "client/hyol_multi_solo_gui.py": [
+          219,
+          10795
+        ],
+        "client/hyol_navigation.py": [
+          800,
+          48673
+        ],
+        "client/hyol_network_retry.py": [
+          60,
+          3521
+        ],
+        "client/hyol_ocr.py": [
+          38,
+          1777
+        ],
+        "client/hyol_onboarding.py": [
+          83,
+          3594
+        ],
+        "client/hyol_opencv.py": [
+          92,
+          4007
+        ],
+        "client/hyol_page_recognition.py": [
+          67,
+          2706
+        ],
+        "client/hyol_panel.py": [
+          861,
+          44552
+        ],
+        "client/hyol_performance.py": [
+          117,
+          5906
+        ],
+        "client/hyol_platform.py": [
+          205,
+          8933
+        ],
+        "client/hyol_player_display.py": [
+          141,
+          7364
+        ],
+        "client/hyol_preparation.py": [
+          459,
+          25069
+        ],
+        "client/hyol_progress_index.py": [
+          266,
+          14954
+        ],
+        "client/hyol_progress_view.py": [
+          189,
+          9461
+        ],
+        "client/hyol_puzzle.py": [
+          617,
+          33533
+        ],
+        "client/hyol_puzzle_backend.py": [
+          526,
+          26572
+        ],
+        "client/hyol_quiz.py": [
+          259,
+          14280
+        ],
+        "client/hyol_ranking.py": [
+          399,
+          23638
+        ],
+        "client/hyol_recognition.py": [
+          188,
+          9002
+        ],
+        "client/hyol_run_context.py": [
+          374,
+          20459
+        ],
+        "client/hyol_runtime.py": [
+          772,
+          46564
+        ],
+        "client/hyol_scheduler.py": [
+          10754,
+          618884
+        ],
+        "client/hyol_sealed.py": [
+          149,
+          8664
+        ],
+        "client/hyol_storage.py": [
+          247,
+          11780
+        ],
+        "client/hyol_survival.py": [
+          5,
+          135
+        ],
+        "client/hyol_survival_counts.py": [
+          82,
+          3613
+        ],
+        "client/hyol_task_order.py": [
+          58,
+          2750
+        ],
+        "client/hyol_task_progress.py": [
+          475,
+          24346
+        ],
+        "client/hyol_team_bond.py": [
+          548,
+          34825
+        ],
+        "client/hyol_team_controls.py": [
+          222,
+          13327
+        ],
+        "client/hyol_team_invitation.py": [
+          66,
+          3339
+        ],
+        "client/hyol_team_pipeline.py": [
+          2548,
+          154247
+        ],
+        "client/hyol_team_resume.py": [
+          100,
+          5820
+        ],
+        "client/hyol_team_six.py": [
+          1831,
+          114046
+        ],
+        "client/hyol_team_tasks.py": [
+          15,
+          362
+        ],
+        "client/hyol_training_coordinator.py": [
+          638,
+          32758
+        ],
+        "client/hyol_training_policy.py": [
+          77,
+          3502
+        ],
+        "client/hyol_training_record.py": [
+          1268,
+          71282
+        ],
+        "client/hyol_training_resume.py": [
+          241,
+          14039
+        ],
+        "client/hyol_treasure.py": [
+          584,
+          32982
+        ],
+        "client/hyol_treasure_recognition.py": [
+          49,
+          2000
+        ],
+        "client/hyol_vision.py": [
+          543,
+          26876
+        ],
+        "client/hyol_wanted.py": [
+          5,
+          136
+        ],
+        "client/hyol_weekend.py": [
+          78,
+          4273
+        ],
+        "client/hyol_weekend_gui.py": [
+          95,
+          4383
+        ],
+        "client/tools/build_shareable_exe.py": [
+          365,
+          20193
+        ],
+        "client/tools/build_shareable_folder.py": [
+          187,
+          12089
+        ],
+        "client/tools/preflight_live.py": [
+          110,
+          5740
+        ],
+        "client/tools/prepare_generic_release.py": [
+          110,
+          5522
+        ],
+        "client/tools/verify_packaged_source.py": [
+          79,
+          3696
+        ],
+        "client/web/app.js": [
+          1416,
+          127448
+        ],
+        "client/web/demo-data.js": [
+          491,
+          33313
+        ],
+        "client/web/index.html": [
+          76,
+          4322
+        ],
+        "client/web/native-adapter.js": [
+          54,
+          2334
+        ],
+        "client/web/styles.css": [
+          584,
+          45199
+        ],
+        "launch.py": [
+          6,
+          207
+        ]
+      },
+      "prior": {
+        "client/assets/windows_ocr.ps1": [
+          35,
+          2315
+        ],
+        "client/daruma_standalone/__init__.py": [
+          13,
+          538
+        ],
+        "client/daruma_standalone/benchmark.py": [
+          55,
+          2460
+        ],
+        "client/daruma_standalone/bundle_check.py": [
+          33,
+          1557
+        ],
+        "client/daruma_standalone/engine.py": [
+          656,
+          35868
+        ],
+        "client/daruma_standalone/gui.py": [
+          201,
+          9895
+        ],
+        "client/daruma_standalone/journal.py": [
+          111,
+          4538
+        ],
+        "client/daruma_standalone/live_check.py": [
+          177,
+          9052
+        ],
+        "client/daruma_standalone/paths.py": [
+          14,
+          573
+        ],
+        "client/daruma_standalone/runtime.py": [
+          442,
+          19948
+        ],
+        "client/daruma_standalone/safety_check.py": [
+          110,
+          4042
+        ],
+        "client/daruma_standalone/trace.py": [
+          46,
+          1956
+        ],
+        "client/daruma_standalone/ui_smoke.py": [
+          57,
+          2509
+        ],
+        "client/daruma_standalone/vision.py": [
+          310,
+          13509
+        ],
+        "client/daruma_standalone_gui.py": [
+          60,
+          3013
+        ],
+        "client/hyol_accounts.py": [
+          802,
+          42142
+        ],
+        "client/hyol_active_timer.py": [
+          52,
+          2047
+        ],
+        "client/hyol_anniversary.py": [
+          387,
+          17799
+        ],
+        "client/hyol_app_paths.py": [
+          183,
+          7362
+        ],
+        "client/hyol_arena.py": [
+          193,
+          11181
+        ],
+        "client/hyol_arena_3v3.py": [
+          753,
+          42529
+        ],
+        "client/hyol_arena_outcome.py": [
+          32,
+          2006
+        ],
+        "client/hyol_bond.py": [
+          996,
+          56301
+        ],
+        "client/hyol_bond_goals.py": [
+          239,
+          10941
+        ],
+        "client/hyol_browser_recovery.py": [
+          170,
+          7953
+        ],
+        "client/hyol_checkpoints.py": [
+          782,
+          38457
+        ],
+        "client/hyol_client.py": [
+          857,
+          53917
+        ],
+        "client/hyol_client_tools.py": [
+          69,
+          2746
+        ],
+        "client/hyol_combat_watchdog.py": [
+          116,
+          5220
+        ],
+        "client/hyol_current_team.py": [
+          250,
+          13325
+        ],
+        "client/hyol_current_team_battles.py": [
+          499,
+          29101
+        ],
+        "client/hyol_current_team_state.py": [
+          441,
+          26565
+        ],
+        "client/hyol_daily_observation.py": [
+          231,
+          12273
+        ],
+        "client/hyol_daily_tasks.py": [
+          1519,
+          90373
+        ],
+        "client/hyol_daruma.py": [
+          918,
+          47399
+        ],
+        "client/hyol_daruma_task.py": [
+          95,
+          5358
+        ],
+        "client/hyol_desktop.py": [
+          335,
+          20621
+        ],
+        "client/hyol_desktop_bridge.py": [
+          703,
+          41236
+        ],
+        "client/hyol_desktop_journal.py": [
+          208,
+          10262
+        ],
+        "client/hyol_desktop_settings.py": [
+          128,
+          7644
+        ],
+        "client/hyol_diagnostics.py": [
+          334,
+          15970
+        ],
+        "client/hyol_environment.py": [
+          10,
+          467
+        ],
+        "client/hyol_errors.py": [
+          20,
+          440
+        ],
+        "client/hyol_escort.py": [
+          1686,
+          99924
+        ],
+        "client/hyol_geometry.py": [
+          49,
+          2056
+        ],
+        "client/hyol_grocery.py": [
+          401,
+          22174
+        ],
+        "client/hyol_group_instance.py": [
+          5,
+          138
+        ],
+        "client/hyol_history.py": [
+          405,
+          21353
+        ],
+        "client/hyol_identity_overlays.py": [
+          394,
+          23756
+        ],
+        "client/hyol_inventory.py": [
+          344,
+          18181
+        ],
+        "client/hyol_log_messages.py": [
+          150,
+          11006
+        ],
+        "client/hyol_managed.py": [
+          245,
+          13112
+        ],
+        "client/hyol_manual_continuation.py": [
+          100,
+          6332
+        ],
+        "client/hyol_multi_solo.py": [
+          1927,
+          117233
+        ],
+        "client/hyol_multi_solo_gui.py": [
+          219,
+          10795
+        ],
+        "client/hyol_navigation.py": [
+          800,
+          48673
+        ],
+        "client/hyol_network_retry.py": [
+          60,
+          3521
+        ],
+        "client/hyol_ocr.py": [
+          38,
+          1777
+        ],
+        "client/hyol_onboarding.py": [
+          83,
+          3594
+        ],
+        "client/hyol_opencv.py": [
+          159,
+          7412
+        ],
+        "client/hyol_page_recognition.py": [
+          67,
+          2706
+        ],
+        "client/hyol_panel.py": [
+          861,
+          44552
+        ],
+        "client/hyol_performance.py": [
+          117,
+          5906
+        ],
+        "client/hyol_platform.py": [
+          213,
+          9214
+        ],
+        "client/hyol_player_display.py": [
+          141,
+          7364
+        ],
+        "client/hyol_preparation.py": [
+          459,
+          25069
+        ],
+        "client/hyol_progress_index.py": [
+          304,
+          16625
+        ],
+        "client/hyol_progress_view.py": [
+          189,
+          9461
+        ],
+        "client/hyol_puzzle.py": [
+          617,
+          33533
+        ],
+        "client/hyol_puzzle_backend.py": [
+          526,
+          26572
+        ],
+        "client/hyol_quiz.py": [
+          259,
+          14280
+        ],
+        "client/hyol_ranking.py": [
+          399,
+          23638
+        ],
+        "client/hyol_recognition.py": [
+          188,
+          9002
+        ],
+        "client/hyol_run_context.py": [
+          372,
+          20289
+        ],
+        "client/hyol_runtime.py": [
+          772,
+          46564
+        ],
+        "client/hyol_scheduler.py": [
+          10056,
+          594373
+        ],
+        "client/hyol_sealed.py": [
+          149,
+          8664
+        ],
+        "client/hyol_storage.py": [
+          247,
+          11780
+        ],
+        "client/hyol_survival.py": [
+          5,
+          135
+        ],
+        "client/hyol_survival_counts.py": [
+          99,
+          4441
+        ],
+        "client/hyol_task_order.py": [
+          58,
+          2750
+        ],
+        "client/hyol_task_progress.py": [
+          471,
+          23286
+        ],
+        "client/hyol_team_bond.py": [
+          538,
+          34577
+        ],
+        "client/hyol_team_controls.py": [
+          222,
+          13327
+        ],
+        "client/hyol_team_invitation.py": [
+          66,
+          3339
+        ],
+        "client/hyol_team_pipeline.py": [
+          2535,
+          153918
+        ],
+        "client/hyol_team_resume.py": [
+          100,
+          5820
+        ],
+        "client/hyol_team_six.py": [
+          1807,
+          113009
+        ],
+        "client/hyol_team_tasks.py": [
+          15,
+          362
+        ],
+        "client/hyol_training_coordinator.py": [
+          638,
+          32758
+        ],
+        "client/hyol_training_policy.py": [
+          77,
+          3502
+        ],
+        "client/hyol_training_record.py": [
+          1319,
+          73407
+        ],
+        "client/hyol_training_resume.py": [
+          241,
+          14039
+        ],
+        "client/hyol_treasure.py": [
+          579,
+          32887
+        ],
+        "client/hyol_treasure_recognition.py": [
+          49,
+          2000
+        ],
+        "client/hyol_vision.py": [
+          672,
+          32539
+        ],
+        "client/hyol_wanted.py": [
+          5,
+          136
+        ],
+        "client/hyol_weekend.py": [
+          78,
+          4273
+        ],
+        "client/hyol_weekend_gui.py": [
+          95,
+          4383
+        ],
+        "client/tools/build_shareable_exe.py": [
+          365,
+          20193
+        ],
+        "client/tools/build_shareable_folder.py": [
+          187,
+          12089
+        ],
+        "client/tools/preflight_live.py": [
+          110,
+          5740
+        ],
+        "client/tools/prepare_generic_release.py": [
+          110,
+          5522
+        ],
+        "client/tools/verify_packaged_source.py": [
+          79,
+          3696
+        ],
+        "client/web/app.js": [
+          1416,
+          127448
+        ],
+        "client/web/demo-data.js": [
+          491,
+          33313
+        ],
+        "client/web/index.html": [
+          76,
+          4322
+        ],
+        "client/web/native-adapter.js": [
+          54,
+          2334
+        ],
+        "client/web/styles.css": [
+          584,
+          45199
+        ],
+        "launch.py": [
+          6,
+          207
+        ]
+      },
+      "current": {
+        "client/assets/windows_ocr.ps1": [
+          35,
+          2315
+        ],
+        "client/daruma_standalone/__init__.py": [
+          13,
+          538
+        ],
+        "client/daruma_standalone/benchmark.py": [
+          55,
+          2460
+        ],
+        "client/daruma_standalone/bundle_check.py": [
+          33,
+          1557
+        ],
+        "client/daruma_standalone/engine.py": [
+          599,
+          33486
+        ],
+        "client/daruma_standalone/gui.py": [
+          174,
+          8714
+        ],
+        "client/daruma_standalone/journal.py": [
+          124,
+          5176
+        ],
+        "client/daruma_standalone/live_check.py": [
+          177,
+          9052
+        ],
+        "client/daruma_standalone/paths.py": [
+          14,
+          573
+        ],
+        "client/daruma_standalone/runtime.py": [
+          375,
+          16076
+        ],
+        "client/daruma_standalone/safety_check.py": [
+          110,
+          4042
+        ],
+        "client/daruma_standalone/trace.py": [
+          46,
+          1956
+        ],
+        "client/daruma_standalone/ui_smoke.py": [
+          57,
+          2509
+        ],
+        "client/daruma_standalone/vision.py": [
+          322,
+          13784
+        ],
+        "client/daruma_standalone_gui.py": [
+          60,
+          3013
+        ],
+        "client/hyol_accounts.py": [
+          771,
+          41079
+        ],
+        "client/hyol_active_timer.py": [
+          52,
+          2047
+        ],
+        "client/hyol_anniversary.py": [
+          379,
+          17699
+        ],
+        "client/hyol_app_paths.py": [
+          142,
+          5517
+        ],
+        "client/hyol_arena.py": [
+          105,
+          6107
+        ],
+        "client/hyol_arena_3v3.py": [
+          791,
+          43518
+        ],
+        "client/hyol_arena_outcome.py": [
+          75,
+          3537
+        ],
+        "client/hyol_bond.py": [
+          808,
+          48028
+        ],
+        "client/hyol_bond_goals.py": [
+          286,
+          13581
+        ],
+        "client/hyol_browser_recovery.py": [
+          170,
+          7953
+        ],
+        "client/hyol_checkpoints.py": [
+          844,
+          41081
+        ],
+        "client/hyol_client.py": [
+          747,
+          45422
+        ],
+        "client/hyol_client_tools.py": [
+          68,
+          2630
+        ],
+        "client/hyol_combat_watchdog.py": [
+          100,
+          4687
+        ],
+        "client/hyol_current_team.py": [
+          249,
+          13307
+        ],
+        "client/hyol_current_team_battles.py": [
+          459,
+          26563
+        ],
+        "client/hyol_current_team_state.py": [
+          481,
+          27619
+        ],
+        "client/hyol_daily_common.py": [
+          157,
+          5930
+        ],
+        "client/hyol_daily_observation.py": [
+          247,
+          13131
+        ],
+        "client/hyol_daily_tasks.py": [
+          1362,
+          81624
+        ],
+        "client/hyol_daruma.py": [
+          826,
+          42562
+        ],
+        "client/hyol_daruma_task.py": [
+          92,
+          5391
+        ],
+        "client/hyol_desktop.py": [
+          337,
+          18084
+        ],
+        "client/hyol_desktop_bridge.py": [
+          735,
+          42011
+        ],
+        "client/hyol_desktop_journal.py": [
+          208,
+          10288
+        ],
+        "client/hyol_desktop_settings.py": [
+          128,
+          7205
+        ],
+        "client/hyol_diagnostics.py": [
+          342,
+          16268
+        ],
+        "client/hyol_environment.py": [
+          10,
+          467
+        ],
+        "client/hyol_errors.py": [
+          25,
+          524
+        ],
+        "client/hyol_escort.py": [
+          1678,
+          97999
+        ],
+        "client/hyol_gdi.py": [
+          91,
+          4672
+        ],
+        "client/hyol_geometry.py": [
+          49,
+          2056
+        ],
+        "client/hyol_grocery.py": [
+          374,
+          20688
+        ],
+        "client/hyol_group_instance.py": [
+          5,
+          138
+        ],
+        "client/hyol_history.py": [
+          383,
+          20164
+        ],
+        "client/hyol_identity_overlays.py": [
+          321,
+          19215
+        ],
+        "client/hyol_inventory.py": [
+          366,
+          20209
+        ],
+        "client/hyol_log_messages.py": [
+          182,
+          11776
+        ],
+        "client/hyol_managed.py": [
+          228,
+          12665
+        ],
+        "client/hyol_manual_continuation.py": [
+          97,
+          6280
+        ],
+        "client/hyol_multi_solo.py": [
+          1667,
+          95507
+        ],
+        "client/hyol_multi_solo_gui.py": [
+          144,
+          7486
+        ],
+        "client/hyol_navigation.py": [
+          761,
+          45894
+        ],
+        "client/hyol_network_retry.py": [
+          79,
+          4092
+        ],
+        "client/hyol_ocr.py": [
+          37,
+          1763
+        ],
+        "client/hyol_onboarding.py": [
+          81,
+          3552
+        ],
+        "client/hyol_opencv.py": [
+          226,
+          10113
+        ],
+        "client/hyol_page_recognition.py": [
+          67,
+          2706
+        ],
+        "client/hyol_panel.py": [
+          747,
+          39447
+        ],
+        "client/hyol_performance.py": [
+          161,
+          7275
+        ],
+        "client/hyol_platform.py": [
+          211,
+          9079
+        ],
+        "client/hyol_player_display.py": [
+          140,
+          7337
+        ],
+        "client/hyol_preparation.py": [
+          446,
+          24007
+        ],
+        "client/hyol_progress_index.py": [
+          337,
+          18382
+        ],
+        "client/hyol_progress_view.py": [
+          192,
+          9183
+        ],
+        "client/hyol_puzzle.py": [
+          637,
+          33782
+        ],
+        "client/hyol_puzzle_backend.py": [
+          513,
+          25851
+        ],
+        "client/hyol_quiz.py": [
+          263,
+          13747
+        ],
+        "client/hyol_ranking.py": [
+          389,
+          22331
+        ],
+        "client/hyol_recognition.py": [
+          188,
+          9002
+        ],
+        "client/hyol_run_context.py": [
+          389,
+          21220
+        ],
+        "client/hyol_runtime.py": [
+          729,
+          42263
+        ],
+        "client/hyol_scheduler.py": [
+          9050,
+          540493
+        ],
+        "client/hyol_sealed.py": [
+          147,
+          8332
+        ],
+        "client/hyol_storage.py": [
+          322,
+          14885
+        ],
+        "client/hyol_survival.py": [
+          5,
+          135
+        ],
+        "client/hyol_survival_counts.py": [
+          135,
+          6317
+        ],
+        "client/hyol_task_order.py": [
+          60,
+          2660
+        ],
+        "client/hyol_task_progress.py": [
+          519,
+          25886
+        ],
+        "client/hyol_team_bond.py": [
+          434,
+          28062
+        ],
+        "client/hyol_team_controls.py": [
+          268,
+          14393
+        ],
+        "client/hyol_team_invitation.py": [
+          64,
+          3186
+        ],
+        "client/hyol_team_pipeline.py": [
+          2477,
+          150541
+        ],
+        "client/hyol_team_resume.py": [
+          85,
+          4408
+        ],
+        "client/hyol_team_six.py": [
+          1783,
+          111791
+        ],
+        "client/hyol_team_tasks.py": [
+          15,
+          362
+        ],
+        "client/hyol_training_coordinator.py": [
+          620,
+          32192
+        ],
+        "client/hyol_training_policy.py": [
+          78,
+          3446
+        ],
+        "client/hyol_training_record.py": [
+          1338,
+          72523
+        ],
+        "client/hyol_training_resume.py": [
+          252,
+          14109
+        ],
+        "client/hyol_treasure.py": [
+          559,
+          31651
+        ],
+        "client/hyol_treasure_recognition.py": [
+          49,
+          2000
+        ],
+        "client/hyol_ui_common.py": [
+          487,
+          18457
+        ],
+        "client/hyol_vision.py": [
+          887,
+          43915
+        ],
+        "client/hyol_wanted.py": [
+          5,
+          136
+        ],
+        "client/hyol_weekend.py": [
+          74,
+          4048
+        ],
+        "client/hyol_weekend_gui.py": [
+          47,
+          2316
+        ],
+        "client/tools/build_shareable_exe.py": [
+          384,
+          20618
+        ],
+        "client/tools/build_shareable_folder.py": [
+          138,
+          8415
+        ],
+        "client/tools/preflight_live.py": [
+          110,
+          5740
+        ],
+        "client/tools/prepare_generic_release.py": [
+          118,
+          5583
+        ],
+        "client/tools/verify_packaged_source.py": [
+          95,
+          4091
+        ],
+        "client/web/app.js": [
+          1399,
+          119681
+        ],
+        "client/web/demo-data.js": [
+          491,
+          33313
+        ],
+        "client/web/index.html": [
+          76,
+          4322
+        ],
+        "client/web/native-adapter.js": [
+          99,
+          4886
+        ],
+        "client/web/styles.css": [
+          523,
+          42536
+        ],
+        "launch.py": [
+          6,
+          207
+        ]
+      }
+    },
+    "unchanged_legacy_files": 57,
+    "assets_unchanged": 737,
+    "bitmaps_unchanged": 727
+  },
+  "legacy": {
+    "before": {
+      "total": 1136,
+      "passed": 882,
+      "excluded": 21,
+      "failures": 35,
+      "errors": 218,
+      "skipped": 17
+    },
+    "prior": {
+      "total": 1136,
+      "passed": 886,
+      "excluded": 21,
+      "failures": 34,
+      "errors": 215,
+      "skipped": 17
+    },
+    "after": {
+      "total": 1136,
+      "passed": 889,
+      "excluded": 21,
+      "failures": 34,
+      "errors": 212,
+      "skipped": 17
+    },
+    "introduced": {
+      "errors": [],
+      "failures": [],
+      "skipped": []
+    },
+    "lost_passes": [],
+    "improved": [
+      "test_hyol_accounts.DynamicAccountTests.test_failed_joint_observation_restores_single_account_content_restrictions",
+      "test_hyol_current_identity.CurrentIdentityTests.test_two_qualifying_duplicate_roles_remain_unbound",
+      "test_hyol_fresh_run.BindingTests.test_loading_art_cannot_hide_a_visible_conflicting_identity",
+      "test_hyol_fresh_run.BindingTests.test_own_running_battle_can_be_observed_without_claiming_identity",
+      "test_hyol_group_repeat.GroupRepeatTests.test_nonzero_legacy_done_never_dissolves_or_completes_the_pipeline",
+      "test_hyol_pipeline_resume.PipelineCompletionTests.test_weekend_without_child_completion_proofs_keeps_batch_pending",
+      "test_hyol_pipeline_resume.PipelineCompletionTests.test_zero_exit_and_done_phase_need_every_original_account_and_task"
+    ],
+    "improved_vs_prior": [
+      "test_hyol_group_repeat.GroupRepeatTests.test_nonzero_legacy_done_never_dissolves_or_completes_the_pipeline",
+      "test_hyol_pipeline_resume.PipelineCompletionTests.test_weekend_without_child_completion_proofs_keeps_batch_pending",
+      "test_hyol_pipeline_resume.PipelineCompletionTests.test_zero_exit_and_done_phase_need_every_original_account_and_task"
+    ],
+    "lost_passes_vs_prior": [],
+    "error_counts": {
+      "FileNotFoundError": 154,
+      "AttributeError": 16,
+      "KeyError": 12,
+      "ValueError": 1,
+      "TypeError": 10,
+      "RuntimeError": 1,
+      "hyol_errors.PendingError": 7,
+      "IndexError": 4,
+      "hyol_errors.SafetyError": 1,
+      "ModuleNotFoundError": 6
+    },
+    "missing_file_extensions": {
+      ".png": 144,
+      ".ps1": 1,
+      ".json": 1,
+      ".jpg": 6,
+      ".bmp": 2
+    },
+    "categorized": {
+      "未附身份资料": 14,
+      "测试请求不完整": 2,
+      "活动日规则": 2,
+      "模拟接口缺失": 8,
+      "缺少必要凭据": 6,
+      "未附回放帧": 6,
+      "动作标识变化": 1,
+      "模拟观察缺失": 15,
+      "离线占位值": 2,
+      "选项默认值": 4,
+      "竞技场策略变化": 1,
+      "源码字符串过期": 3,
+      "调用断言过期": 3,
+      "中间状态变化": 1,
+      "合法请求变化": 1,
+      "任务排序规则": 1,
+      "模拟账本缺失": 7,
+      "性能计量初始化": 2,
+      "Windows 依赖": 4,
+      "平台源码迁移": 3
+    }
+  },
+  "comparisons": {
+    "simulate": [
+      "Counter({('equal', 'PendingError'): 7980, ('equal', 'ok'): 1017, ('equal', 'ReplayEnd'): 1003})"
+    ],
+    "room_diff": [
+      "{'shape_score': 600, 'team_room': 600, 'friend_assignment': 2000, 'geometry': 16}"
+    ],
+    "layout_diff": [
+      "{56: 2214, 120: 2426, 25: 816, 145: 236, 50: 108} 62 anchors 5800 layouts, masks and crops"
+    ],
+    "restore_diff": [
+      "400 two-day recovery cases with ordered contexts, retries, resolutions, isolations and nested conflicts agree"
+    ],
+    "vision_diff": [
+      "{'hash': 80, 'health': 80, 'wanted': 80, 'managed': 80, 'yellow': 80, 'queue': 80, 'watchdog': 960, 'edge_f1': 220, 'numpy_match': 495, 'numpy_find_all': 495, 'numpy_find_all_edges': 495, 'cache_budget': 990, 'opencv_match': 495, 'opencv_find_all': 495, 'opencv_find_all_edges': 495} 5620"
+    ],
+    "budgets": [
+      "{'numpy': 3000, 'opencv': 3000}"
+    ],
+    "peak_diff": [
+      "{'ncc': 17500, 'boundary_maps': 1167}"
+    ],
+    "dense_rows": [
+      "groups=108 pair_checks=40500 proof_matches=6232 mismatches=0"
+    ],
+    "correlation": [
+      "matched 3778 maps/patches",
+      "matched 200 mixed dtype, same prepared"
+    ],
+    "counters": [
+      "1000 archive, day, run and ledger counts with exact parity and no mutations"
+    ],
+    "verify_projection": [
+      "assets Counter({'legal_positives': 10742, 'public': 9862, 'threshold_ties': 880, 'noisy': 880, 'templates': 727, 'full_view_templates': 11})",
+      "final {'templates': 727, 'public': 9862, 'threshold_ties': 5866, 'legal_positives': 15728, 'full_view_templates': 11, 'noisy': 880, 'random': 4986} false_negatives=0"
+    ],
+    "photo_modal": [
+      "full-view probes 32 {120: 22, 56: 8, 25: 2} mismatches=0"
+    ],
+    "snapshots": [
+      "1500 Counter({'team_then_multi': 386, 'team': 385, 'multi': 371, 'solo': 358})"
+    ],
+    "identity": [
+      "exact {'identity_mask_scores': 1000, 'joint_identity_assignment': 1000, 'resolve_observations': 2000, 'resolve_available_observations': 334, 'best_two_assignments': 1000} total 5334"
+    ],
+    "assignments": [
+      "Original DP and optimized DP agreement 40000"
+    ],
+    "glyphs": [
+      "panel complete",
+      "all checks 4199 {'row_mask': 360, 'identity_mask': 240, 'legacy_identity_mask': 240, 'own_index': 120, 'progress_count': 720, 'white_mask': 256, 'trim': 256, 'dispatch_text_proof': 160, 'delivery_amount_proof': 160, 'ss_fraction_mask': 160, 'counters': 260, 'lobby_identity': 120, 'bond_party': 120, '_material': 7, 'offer': 270, 'delivery': 270, 'panel': 120, 'daily_row_snapshot': 120, 'delivery_button_roi': 120, 'delivery_reward_currency': 120}"
+    ],
+    "training": [
+      "{'passed': 3598, 'groups': Counter({'same': 1323, 'index': 1323, 'counter': 756, 'gray': 80, 'mask': 80, 'recover_merge': 24, 'entry': 8, 'grades': 4})}"
+    ]
+  },
+  "extended": {
+    "controller": [
+      "{\"cases\": 727, \"trace_sha256\": \"f9d936a260cf331124ae13e55682caa021b47a31545eb400ed695dcfc8447885\"}"
+    ],
+    "arena_paths": [
+      "{\"cases\": 936, \"trace_sha256\": \"4a900990df1777c6e0d9f9b3fa2d7804b8dcdfc1a77717a5de9a0f4e76be6f05\"}"
+    ],
+    "roundrobin": [
+      "{\"cases\": 684, \"trace_sha256\": \"542d248b1d5896d45331ada8a82eb836961dfb68429e40139c5e2b148f2b42d5\"}"
+    ],
+    "team_entry": [
+      "{\"cases\": 444, \"trace_sha256\": \"38adc2dc72401d8695f546f60f703ab348c4b4e14e88469564fc6e3216ba7130\"}"
+    ],
+    "log_parity": [
+      "events 3600 23.0",
+      "equivalent 512 snapshots 53606c044a4c16e77b16a694add612ec2b1873b206dfe7859c93d478d94e7033"
+    ],
+    "distcheck": [
+      "builds 3 equal",
+      "actions 192 equal"
+    ],
+    "bind3": [
+      "Binding traces 384 success 73 identical"
+    ],
+    "storage_diff": [
+      "huoying-ol-scripts {'writes': 7250, 'action': 2030, 'resolve': 1006, 'add': 1937, 'module': 1984, 'offer': 1043}",
+      "full storage trace equal at 101 checkpoints"
+    ],
+    "edge_compare": [
+      "numpy 33554432 150 verified 119 numeric {'new': 1.5754, 'same': 1.3529, 'gray': 1.325, 'one': 1.3548} {'new': 1.4506, 'same': 0.7203, 'gray': 1.2741, 'one': 1.1764}",
+      "Counter({'same': 970})"
+    ],
+    "health_diff": [
+      "{'white': 1, 'top_early': 1, 'center_early': 2, 'healthy': np.int64(110), 'unhealthy': 690, 'cases': 800, 'noise': 61, 'edge': 1, 'lower': 1, 'boundary': 300, 'gradient': 300, 'strips': 136}",
+      "{'white': 1, 'top_early': 1, 'center_early': 2, 'healthy': np.int64(110), 'unhealthy': 722, 'cases': 832, 'noise': 61, 'edge': 1, 'lower': 1, 'boundary': 300, 'gradient': 300, 'strips': 168}"
+    ],
+    "locations": [
+      "empty 44 0.61 0.622 0.981",
+      "soft 44 24.999 2.069 12.084"
+    ],
+    "redraw": [
+      "{'regional': 5400, 'empty': 1508, 'single': 4486, 'multiple': 606, 'sparse': 4186, 'frames': 6600, 'assets': 600}",
+      "{'regional': 5508, 'empty': 1540, 'single': 4574, 'multiple': 618, 'sparse': 4274, 'frames': 6732, 'assets': 612}"
+    ],
+    "patch_replay": [
+      "{'frames': 35280, 'hits': 8400, 'regions': 31710, 'scored': 7056, 'traces': 1680, 'assets': 560}",
+      "{'frames': 38115, 'hits': 9075, 'regions': 34260, 'scored': 7623, 'traces': 1815, 'assets': 605}"
+    ],
+    "icons_diff": [
+      "{'empty': 700, 'scored': 3276, 'hits': 5280, 'cases': 4902, 'multiple': 690, 'unique': 3302, 'negative': 910, 'copy': 700, 'noisy': 700, 'multi': 700, 'edge': 700, 'low': 700, 'patch': 700, 'assets': 700, 'pages': 2}",
+      "{'empty': 725, 'scored': 3395, 'hits': 5463, 'cases': 5077, 'multiple': 715, 'unique': 3413, 'negative': 949, 'copy': 725, 'noisy': 725, 'multi': 725, 'edge': 725, 'low': 725, 'patch': 725, 'assets': 725, 'pages': 2}"
+    ],
+    "grade_diff": [
+      "low 23.99 3.752 6.39",
+      "truncated 23.119 3.247 7.12"
+    ],
+    "rectdiff": [
+      "random checks {'assets': 727, 'legal': 59283, 'k12': 8352, 'noisy': 11713, 'ties': 9422, 'k3': 7200, 'k6': 10744, 'full': 16545, 'k(3, 18)': 2233, 'k8': 12465, 'k4': 5376, 'k(3, 28)': 4663, 'fallback': 362, 'k(5, 36)': 2887, 'k(4, 12)': 912, 'k(10, 48)': 2603, 'k24': 1728, 'k(5, 12)': 120}",
+      "all {'assets': 727, 'legal': 59283, 'k12': 8352, 'noisy': 11713, 'ties': 9422, 'k3': 7200, 'k6': 10744, 'full': 16545, 'k(3, 18)': 2233, 'k8': 12465, 'k4': 5376, 'k(3, 28)': 4663, 'fallback': 362, 'k(5, 36)': 2887, 'k(4, 12)': 912, 'k(10, 48)': 2603, 'k24': 1728, 'k(5, 12)': 120, 'equivalent': 2240}"
+    ],
+    "recovery_matrix": [
+      "{'complete': 32, 'pending': 56}"
+    ],
+    "requests": [
+      "parse 9584 valid 668",
+      "parse 9584 valid 668",
+      "all equivalent"
+    ],
+    "surface": {
+      "original": {
+        "local": 1290,
+        "definitions": 1343,
+        "bindings": 4098,
+        "redirected": 52,
+        "dataclass": 1
+      },
+      "prior": {
+        "local": 1310,
+        "definitions": 1363,
+        "bindings": 4174,
+        "redirected": 52,
+        "dataclass": 1
+      }
+    },
+    "combat_rounds": "equal 12000",
+    "peakbench": "{'registered': 2908, 'won': 7455, 'cornercases': 9500}",
+    "signatures": 15,
+    "web": {
+      "results": [
+        "OK 23861 control observations across 316 states, 70 request checks, 23 log comparisons"
+      ],
+      "css": [
+        "{\"runs\":252,\"before\":{\"rules\":504,\"properties\":1669,\"selectors\":428},\"after\":{\"rules\":441,\"properties\":1572,\"selectors\":428}}"
+      ],
+      "clock": [
+        "clock, stale poll, logs, forced refresh, failure, reconnect, legacy, idle, merge, expired row: OK"
+      ],
+      "overlap": [
+        "delayed prior idle, accepted check, failure, F12, recovery OK",
+        "delayed prior idle, accepted leaders, failure, F12, recovery OK"
+      ]
+    },
+    "contracts": {
+      "team_matrix": [
+        "{'restored_exact': 1260, 'cross_day_exact': 840, 'unresolved_kept': 60, 'correctly_not_reused': 30} 2190"
+      ],
+      "production": [
+        "validated wanted + welfare dissolve pending actual task receipts, 5 missing fields rejected",
+        "validated wanted + welfare dissolve done actual task receipts, 5 missing fields rejected"
+      ],
+      "team_release": [
+        "complete scenarios: 168 4b96807b6f8c3c7a5f51572e60eadd04d7eefbae369e1ba1e2747fcaa56746a2"
+      ],
+      "resume_instance": [
+        "cases 16384 4a66f3db5037b9df33912bc957808c3ffd5fa0376455d14b85cd573f134a1366",
+        "outcomes {('conflict', 'pending'): 16304, ('new', 'card1'): 8, ('new', 'finished'): 8, ('verified', 'finished'): 48, ('verified', 'card2'): 16}",
+        "credited {('conflict', False): 16304, ('new', False): 16, ('verified', True): 64}",
+        "result 16 906c0ba5430478e09fc42ddc6dab77e62a05d26f483beefc8aee7631462cd96d",
+        "reward 16 7fb6fbb3f33cf96a402dd76b2793249e70da636fad40c5b5e4f9c4d155a43d13"
+      ],
+      "boundaries": [
+        "Validated current request types, metering, team receipts, handoff, activity days, survival protection and simulation controls.",
+        "All observed skip and final decisions agree."
+      ],
+      "recovery": "{'complete': 32, 'pending': 56}"
+    },
+    "deferred_mail": "44 cases, no claim or commit on recheck, prior deferred records preserved",
+    "damaged": {
+      "samples": 96,
+      "retained": 45
+    },
+    "locations_timings": [
+      "absent 44 24.398 2.007 12.159",
+      "present 44 3.507 3.301 1.062",
+      "both 44 58.248 57.343 1.016",
+      "boundary 44 25.801 24.465 1.055",
+      "repaint 44 25.68 24.524 1.047",
+      "empty 44 0.61 0.622 0.981",
+      "soft 44 24.999 2.069 12.084"
+    ],
+    "grade_diff_timings": [],
+    "peakbench_timings": [
+      "(50, 130) 88.38 79.54 1.11",
+      "(270, 450) 1577.38 1550.17 1.02",
+      "(440, 800) 3902.17 3764.38 1.04",
+      "(800, 1480) 13927.17 13400.38 1.04"
+    ],
+    "activity": {
+      "daruma_compare": {
+        "paired": {
+          "load_exact_rgb": 39,
+          "load_boundary_rgb": 100,
+          "load_fallback_modes": 8,
+          "roi": 12,
+          "identity_mask": 390,
+          "_glyph": 780,
+          "f1": 520,
+          "groups": 520,
+          "layer_count": 676,
+          "reward_rgb_boundary_pairs": 131072,
+          "bottom_bounds": 320,
+          "flame_columns": 320,
+          "perfect_zone": 300,
+          "estimate_motion": 500,
+          "dispatch": 500,
+          "judgment_from_frames": 90,
+          "page": 9,
+          "digit": 58,
+          "reward_completed": 9,
+          "offline": 9,
+          "catalogue": 9,
+          "coordinates": 18,
+          "record_trace": 7,
+          "stable_game": 1250,
+          "stable_reward": 625,
+          "wait_page": 625
+        },
+        "flame_calls_40": [
+          900,
+          40
+        ]
+      },
+      "daruma_differential": {
+        "color_pairs": 196608,
+        "perfect_zone": 13720,
+        "vision_motion": 6054,
+        "vision_accepted": 1630,
+        "vision_dispatched": 139,
+        "shared_motion": 6054,
+        "shared_accepted": 2348,
+        "shared_dispatched": 104,
+        "groups": 672,
+        "flame_columns": 1440,
+        "bottom_bounds": 1444,
+        "selected_bottom_bounds": 1440
+      },
+      "daruma_engine_cases": {
+        "timing": 75,
+        "timing_interrupted": 43,
+        "session": 48,
+        "session_interrupted": 14
+      },
+      "daruma_entry_cases": {
+        "paired": {
+          "entry": 144,
+          "navigation": 8,
+          "catalogue_actions": 48
+        }
+      },
+      "daruma_receipt_cases": {
+        "receipt": 629,
+        "PendingError": 310,
+        "complete": 116,
+        "KeyboardInterrupt": 203
+      },
+      "daruma_state_cases": {
+        "paired": {
+          "drive": 576,
+          "verify_strike": 384,
+          "calibration": 12,
+          "role": 60,
+          "mock_roi": 16,
+          "journal_resume": 4,
+          "journal_corrupt": 3,
+          "journal_binding": 1
+        }
+      },
+      "puzzle_compare": {
+        "comparisons": 1734,
+        "cases": {
+          "boards": 144,
+          "fixed_reference": 216,
+          "mutable_reference": 72,
+          "thresholds": 180,
+          "tile_seams": 108,
+          "native_scene": 15,
+          "missing_label": 3,
+          "missing_start": 1,
+          "two_anchors": 1,
+          "tie_different_origin": 1,
+          "modes": 3,
+          "dimming": 5,
+          "custom": 1,
+          "blue_and_color_boundaries": 80,
+          "strict_completion": 72,
+          "invalid_rows_rejected_instead_of_error": 1,
+          "invalid": 4,
+          "identity_and_day": 80,
+          "unique_controls": 729,
+          "containment": 7,
+          "three_equal_controls": 1,
+          "introduction": 10
+        }
+      },
+      "puzzle_events": {
+        "comparisons": 82,
+        "cases": {
+          "corrected_1_of_3": 9,
+          "corrected_2_of_3": 6,
+          "full_unchanged": 16,
+          "failure_unchanged": 50,
+          "corrected_exit_error": 1
+        }
+      },
+      "puzzle_trace": {
+        "comparisons": 220,
+        "cases": {
+          "solve": 24,
+          "reconcile_results": 60,
+          "timeout_attempts": 64,
+          "reconcile_board": 72
+        },
+        "prepared_computations_avoided": 6
+      }
+    },
+    "desktop_signatures": 3
+  }
+}

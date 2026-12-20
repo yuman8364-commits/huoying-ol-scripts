@@ -1,0 +1,155 @@
+{
+  "progress": [
+    {
+      "seed": 199,
+      "snapshots": 480,
+      "before": {
+        "display": 29,
+        "warnings": 115,
+        "records": 72
+      },
+      "after": {
+        "display": 0,
+        "warnings": 0,
+        "records": 0
+      }
+    },
+    {
+      "seed": 31856,
+      "snapshots": 480,
+      "before": {
+        "display": 33,
+        "warnings": 33,
+        "records": 49
+      },
+      "after": {
+        "display": 0,
+        "warnings": 0,
+        "records": 0
+      }
+    },
+    {
+      "seed": 101,
+      "snapshots": 480,
+      "before": {
+        "display": 63,
+        "warnings": 102,
+        "records": 64
+      },
+      "after": {
+        "display": 0,
+        "warnings": 0,
+        "records": 0
+      }
+    },
+    {
+      "seed": 7239,
+      "snapshots": 480,
+      "before": {
+        "display": 39,
+        "warnings": 64,
+        "records": 47
+      },
+      "after": {
+        "display": 0,
+        "warnings": 0,
+        "records": 0
+      }
+    },
+    {
+      "seed": 3479,
+      "snapshots": 480,
+      "before": {
+        "display": 26,
+        "warnings": 71,
+        "records": 42
+      },
+      "after": {
+        "display": 0,
+        "warnings": 0,
+        "records": 0
+      }
+    },
+    {
+      "seed": 17,
+      "snapshots": 480,
+      "before": {
+        "display": 29,
+        "warnings": 106,
+        "records": 40
+      },
+      "after": {
+        "display": 0,
+        "warnings": 0,
+        "records": 0
+      }
+    },
+    {
+      "seed": 71462,
+      "snapshots": 480,
+      "before": {
+        "display": 35,
+        "warnings": 82,
+        "records": 46
+      },
+      "after": {
+        "display": 0,
+        "warnings": 0,
+        "records": 0
+      }
+    },
+    {
+      "seed": 42,
+      "snapshots": 480,
+      "before": {
+        "display": 49,
+        "warnings": 56,
+        "records": 67
+      },
+      "after": {
+        "display": 0,
+        "warnings": 0,
+        "records": 0
+      }
+    },
+    {
+      "seed": 123,
+      "snapshots": 480,
+      "before": {
+        "display": 21,
+        "warnings": 44,
+        "records": 34
+      },
+      "after": {
+        "display": 0,
+        "warnings": 0,
+        "records": 0
+      }
+    },
+    {
+      "seed": 221,
+      "snapshots": 480,
+      "before": {
+        "display": 35,
+        "warnings": 56,
+        "records": 45
+      },
+      "after": {
+        "display": 0,
+        "warnings": 0,
+        "records": 0
+      }
+    }
+  ],
+  "digits": {
+    "per_kind": 240,
+    "before": {
+      "balance": 170,
+      "price": 240
+    },
+    "after": {
+      "balance": 240,
+      "price": 240
+    }
+  }
+}

@@ -1,0 +1,1767 @@
+{
+  "base": {
+    "engine": "base",
+    "metered": true,
+    "accounts": 6,
+    "rounds": 3,
+    "scenarios": {
+      "stationary": {
+        "frames": {
+          "main": 78,
+          "mail": 36,
+          "welfare": 42
+        },
+        "actions": 24,
+        "events_without_waits": 133,
+        "trace_sha256": "b8e5418bc242025fc6bd716bd7017c4b157e5b8121a19f6967632cd981672b1c",
+        "work_samples_s": {
+          "baseline": [
+            11.178446,
+            11.14395,
+            11.116183
+          ],
+          "prior": [
+            4.095282,
+            4.070681,
+            4.088997
+          ],
+          "current": [
+            0.331896,
+            0.32116,
+            0.323049
+          ]
+        },
+        "median_work_s": {
+          "baseline": 11.14395,
+          "prior": 4.088997,
+          "current": 0.323049
+        },
+        "schedules": {
+          "baseline": {
+            "events_with_waits": 163,
+            "virtual_wait_s": 9.0,
+            "mail_sample_offsets_s": [
+              0.3,
+              0.6,
+              0.9
+            ],
+            "mail_close_checks_s": 1.2,
+            "raw_trace_sha256": "f969b71241616655e0a764f261505ccd815ddf585c71d2a898c62b13ea60dd2b"
+          },
+          "prior": {
+            "events_with_waits": 163,
+            "virtual_wait_s": 9.0,
+            "mail_sample_offsets_s": [
+              0.3,
+              0.6,
+              0.9
+            ],
+            "mail_close_checks_s": 1.2,
+            "raw_trace_sha256": "f969b71241616655e0a764f261505ccd815ddf585c71d2a898c62b13ea60dd2b"
+          },
+          "current": {
+            "events_with_waits": 157,
+            "virtual_wait_s": 7.2,
+            "mail_sample_offsets_s": [
+              0.3,
+              0.6,
+              0.9
+            ],
+            "mail_close_checks_s": 0.9,
+            "raw_trace_sha256": "34d69569b7a4cc64072723f7d037360081474eb20ad1cdffd0249108b7459ed7"
+          }
+        },
+        "median_with_virtual_wait_s": {
+          "baseline": 20.14395,
+          "prior": 13.088997,
+          "current": 7.523049
+        },
+        "meter_counts": {
+          "baseline": {
+            "atomic_json": 43,
+            "save_account": 42,
+            "switch_account": 12,
+            "recognition": 3696,
+            "capture": 156,
+            "template": 2280,
+            "click_point": 24,
+            "click_template": 24,
+            "wait_interruptible": 30,
+            "save_raw_evidence": 6,
+            "save_global": 1
+          },
+          "prior": {
+            "atomic_json": 43,
+            "save_account": 42,
+            "switch_account": 12,
+            "recognition": 3636,
+            "capture": 156,
+            "template": 2280,
+            "click_point": 24,
+            "click_template": 24,
+            "wait_interruptible": 30,
+            "save_raw_evidence": 6,
+            "save_global": 1
+          },
+          "current": {
+            "atomic_json": 43,
+            "save_account": 42,
+            "switch_account": 12,
+            "recognition": 3636,
+            "capture": 156,
+            "template": 2178,
+            "click_point": 24,
+            "click_template": 24,
+            "wait_interruptible": 24,
+            "save_raw_evidence": 6,
+            "save_global": 1
+          }
+        },
+        "work_speedup": 34.49616002525933,
+        "with_virtual_wait_speedup": 2.6776311040909078
+      },
+      "changing": {
+        "frames": {
+          "main": 78,
+          "mail": 36,
+          "welfare": 42
+        },
+        "actions": 24,
+        "events_without_waits": 133,
+        "trace_sha256": "b8e5418bc242025fc6bd716bd7017c4b157e5b8121a19f6967632cd981672b1c",
+        "work_samples_s": {
+          "baseline": [
+            11.16025,
+            11.145744,
+            11.161631
+          ],
+          "prior": [
+            9.342042,
+            9.355773,
+            9.344775
+          ],
+          "current": [
+            0.472281,
+            0.468555,
+            0.472582
+          ]
+        },
+        "median_work_s": {
+          "baseline": 11.16025,
+          "prior": 9.344775,
+          "current": 0.472281
+        },
+        "schedules": {
+          "baseline": {
+            "events_with_waits": 163,
+            "virtual_wait_s": 9.0,
+            "mail_sample_offsets_s": [
+              0.3,
+              0.6,
+              0.9
+            ],
+            "mail_close_checks_s": 1.2,
+            "raw_trace_sha256": "f969b71241616655e0a764f261505ccd815ddf585c71d2a898c62b13ea60dd2b"
+          },
+          "prior": {
+            "events_with_waits": 163,
+            "virtual_wait_s": 9.0,
+            "mail_sample_offsets_s": [
+              0.3,
+              0.6,
+              0.9
+            ],
+            "mail_close_checks_s": 1.2,
+            "raw_trace_sha256": "f969b71241616655e0a764f261505ccd815ddf585c71d2a898c62b13ea60dd2b"
+          },
+          "current": {
+            "events_with_waits": 157,
+            "virtual_wait_s": 7.2,
+            "mail_sample_offsets_s": [
+              0.3,
+              0.6,
+              0.9
+            ],
+            "mail_close_checks_s": 0.9,
+            "raw_trace_sha256": "34d69569b7a4cc64072723f7d037360081474eb20ad1cdffd0249108b7459ed7"
+          }
+        },
+        "median_with_virtual_wait_s": {
+          "baseline": 20.16025,
+          "prior": 18.344775,
+          "current": 7.672281
+        },
+        "meter_counts": {
+          "baseline": {
+            "atomic_json": 43,
+            "save_account": 42,
+            "switch_account": 12,
+            "recognition": 3696,
+            "capture": 156,
+            "template": 2280,
+            "click_point": 24,
+            "click_template": 24,
+            "wait_interruptible": 30,
+            "save_raw_evidence": 6,
+            "save_global": 1
+          },
+          "prior": {
+            "atomic_json": 43,
+            "save_account": 42,
+            "switch_account": 12,
+            "recognition": 3636,
+            "capture": 156,
+            "template": 2280,
+            "click_point": 24,
+            "click_template": 24,
+            "wait_interruptible": 30,
+            "save_raw_evidence": 6,
+            "save_global": 1
+          },
+          "current": {
+            "atomic_json": 43,
+            "save_account": 42,
+            "switch_account": 12,
+            "recognition": 3636,
+            "capture": 156,
+            "template": 2178,
+            "click_point": 24,
+            "click_template": 24,
+            "wait_interruptible": 24,
+            "save_raw_evidence": 6,
+            "save_global": 1
+          }
+        },
+        "work_speedup": 23.630529282355205,
+        "with_virtual_wait_speedup": 2.6276735693074853
+      },
+      "scrolling": {
+        "frames": {
+          "main": 78,
+          "mail": 36,
+          "welfare": 42
+        },
+        "actions": 24,
+        "events_without_waits": 133,
+        "trace_sha256": "b8e5418bc242025fc6bd716bd7017c4b157e5b8121a19f6967632cd981672b1c",
+        "work_samples_s": {
+          "baseline": [
+            11.203164,
+            11.161977,
+            11.139615
+          ],
+          "prior": [
+            9.440105,
+            9.456398,
+            9.453756
+          ],
+          "current": [
+            0.482901,
+            0.479214,
+            0.482364
+          ]
+        },
+        "median_work_s": {
+          "baseline": 11.161977,
+          "prior": 9.453756,
+          "current": 0.482364
+        },
+        "schedules": {
+          "baseline": {
+            "events_with_waits": 163,
+            "virtual_wait_s": 9.0,
+            "mail_sample_offsets_s": [
+              0.3,
+              0.6,
+              0.9
+            ],
+            "mail_close_checks_s": 1.2,
+            "raw_trace_sha256": "f969b71241616655e0a764f261505ccd815ddf585c71d2a898c62b13ea60dd2b"
+          },
+          "prior": {
+            "events_with_waits": 163,
+            "virtual_wait_s": 9.0,
+            "mail_sample_offsets_s": [
+              0.3,
+              0.6,
+              0.9
+            ],
+            "mail_close_checks_s": 1.2,
+            "raw_trace_sha256": "f969b71241616655e0a764f261505ccd815ddf585c71d2a898c62b13ea60dd2b"
+          },
+          "current": {
+            "events_with_waits": 157,
+            "virtual_wait_s": 7.2,
+            "mail_sample_offsets_s": [
+              0.3,
+              0.6,
+              0.9
+            ],
+            "mail_close_checks_s": 0.9,
+            "raw_trace_sha256": "34d69569b7a4cc64072723f7d037360081474eb20ad1cdffd0249108b7459ed7"
+          }
+        },
+        "median_with_virtual_wait_s": {
+          "baseline": 20.161977,
+          "prior": 18.453756,
+          "current": 7.682364
+        },
+        "meter_counts": {
+          "baseline": {
+            "atomic_json": 43,
+            "save_account": 42,
+            "switch_account": 12,
+            "recognition": 3696,
+            "capture": 156,
+            "template": 2280,
+            "click_point": 24,
+            "click_template": 24,
+            "wait_interruptible": 30,
+            "save_raw_evidence": 6,
+            "save_global": 1
+          },
+          "prior": {
+            "atomic_json": 43,
+            "save_account": 42,
+            "switch_account": 12,
+            "recognition": 3636,
+            "capture": 156,
+            "template": 2280,
+            "click_point": 24,
+            "click_template": 24,
+            "wait_interruptible": 30,
+            "save_raw_evidence": 6,
+            "save_global": 1
+          },
+          "current": {
+            "atomic_json": 43,
+            "save_account": 42,
+            "switch_account": 12,
+            "recognition": 3636,
+            "capture": 156,
+            "template": 2178,
+            "click_point": 24,
+            "click_template": 24,
+            "wait_interruptible": 24,
+            "save_raw_evidence": 6,
+            "save_global": 1
+          }
+        },
+        "work_speedup": 23.140153494041844,
+        "with_virtual_wait_speedup": 2.624449583487583
+      }
+    }
+  },
+  "daily": {
+    "engine": "daily",
+    "metered": true,
+    "accounts": 6,
+    "rounds": 3,
+    "scenarios": {
+      "stationary": {
+        "frames": {
+          "main": 78,
+          "mail": 36,
+          "welfare": 42
+        },
+        "actions": 24,
+        "events_without_waits": 133,
+        "trace_sha256": "b8e5418bc242025fc6bd716bd7017c4b157e5b8121a19f6967632cd981672b1c",
+        "work_samples_s": {
+          "baseline": [
+            12.348481,
+            12.331796,
+            12.32729
+          ],
+          "prior": [
+            4.682934,
+            4.684012,
+            4.675068
+          ],
+          "current": [
+            0.344365,
+            0.337997,
+            0.338933
+          ]
+        },
+        "median_work_s": {
+          "baseline": 12.331796,
+          "prior": 4.682934,
+          "current": 0.338933
+        },
+        "schedules": {
+          "baseline": {
+            "events_with_waits": 163,
+            "virtual_wait_s": 9.0,
+            "mail_sample_offsets_s": [
+              0.3,
+              0.6,
+              0.9
+            ],
+            "mail_close_checks_s": 1.2,
+            "raw_trace_sha256": "f969b71241616655e0a764f261505ccd815ddf585c71d2a898c62b13ea60dd2b"
+          },
+          "prior": {
+            "events_with_waits": 163,
+            "virtual_wait_s": 9.0,
+            "mail_sample_offsets_s": [
+              0.3,
+              0.6,
+              0.9
+            ],
+            "mail_close_checks_s": 1.2,
+            "raw_trace_sha256": "f969b71241616655e0a764f261505ccd815ddf585c71d2a898c62b13ea60dd2b"
+          },
+          "current": {
+            "events_with_waits": 157,
+            "virtual_wait_s": 7.2,
+            "mail_sample_offsets_s": [
+              0.3,
+              0.6,
+              0.9
+            ],
+            "mail_close_checks_s": 0.9,
+            "raw_trace_sha256": "34d69569b7a4cc64072723f7d037360081474eb20ad1cdffd0249108b7459ed7"
+          }
+        },
+        "median_with_virtual_wait_s": {
+          "baseline": 21.331796,
+          "prior": 13.682934,
+          "current": 7.538933
+        },
+        "meter_counts": {
+          "baseline": {
+            "atomic_json": 43,
+            "save_account": 42,
+            "switch_account": 12,
+            "recognition": 3738,
+            "capture": 156,
+            "template": 2280,
+            "click_point": 24,
+            "click_template": 24,
+            "wait_interruptible": 30,
+            "save_raw_evidence": 6,
+            "save_global": 1
+          },
+          "prior": {
+            "atomic_json": 43,
+            "save_account": 42,
+            "switch_account": 12,
+            "recognition": 3678,
+            "capture": 156,
+            "template": 2280,
+            "click_point": 24,
+            "click_template": 24,
+            "wait_interruptible": 30,
+            "save_raw_evidence": 6,
+            "save_global": 1
+          },
+          "current": {
+            "atomic_json": 43,
+            "save_account": 42,
+            "switch_account": 12,
+            "recognition": 3678,
+            "capture": 156,
+            "template": 2178,
+            "click_point": 24,
+            "click_template": 24,
+            "wait_interruptible": 24,
+            "save_raw_evidence": 6,
+            "save_global": 1
+          }
+        },
+        "work_speedup": 36.384170322748155,
+        "with_virtual_wait_speedup": 2.829551078382047
+      },
+      "changing": {
+        "frames": {
+          "main": 78,
+          "mail": 36,
+          "welfare": 42
+        },
+        "actions": 24,
+        "events_without_waits": 133,
+        "trace_sha256": "b8e5418bc242025fc6bd716bd7017c4b157e5b8121a19f6967632cd981672b1c",
+        "work_samples_s": {
+          "baseline": [
+            12.375021,
+            12.328632,
+            12.347042
+          ],
+          "prior": [
+            10.433245,
+            10.436109,
+            10.442451
+          ],
+          "current": [
+            0.499736,
+            0.496362,
+            0.497718
+          ]
+        },
+        "median_work_s": {
+          "baseline": 12.347042,
+          "prior": 10.436109,
+          "current": 0.497718
+        },
+        "schedules": {
+          "baseline": {
+            "events_with_waits": 163,
+            "virtual_wait_s": 9.0,
+            "mail_sample_offsets_s": [
+              0.3,
+              0.6,
+              0.9
+            ],
+            "mail_close_checks_s": 1.2,
+            "raw_trace_sha256": "f969b71241616655e0a764f261505ccd815ddf585c71d2a898c62b13ea60dd2b"
+          },
+          "prior": {
+            "events_with_waits": 163,
+            "virtual_wait_s": 9.0,
+            "mail_sample_offsets_s": [
+              0.3,
+              0.6,
+              0.9
+            ],
+            "mail_close_checks_s": 1.2,
+            "raw_trace_sha256": "f969b71241616655e0a764f261505ccd815ddf585c71d2a898c62b13ea60dd2b"
+          },
+          "current": {
+            "events_with_waits": 157,
+            "virtual_wait_s": 7.2,
+            "mail_sample_offsets_s": [
+              0.3,
+              0.6,
+              0.9
+            ],
+            "mail_close_checks_s": 0.9,
+            "raw_trace_sha256": "34d69569b7a4cc64072723f7d037360081474eb20ad1cdffd0249108b7459ed7"
+          }
+        },
+        "median_with_virtual_wait_s": {
+          "baseline": 21.347042,
+          "prior": 19.436109,
+          "current": 7.697718
+        },
+        "meter_counts": {
+          "baseline": {
+            "atomic_json": 43,
+            "save_account": 42,
+            "switch_account": 12,
+            "recognition": 3738,
+            "capture": 156,
+            "template": 2280,
+            "click_point": 24,
+            "click_template": 24,
+            "wait_interruptible": 30,
+            "save_raw_evidence": 6,
+            "save_global": 1
+          },
+          "prior": {
+            "atomic_json": 43,
+            "save_account": 42,
+            "switch_account": 12,
+            "recognition": 3678,
+            "capture": 156,
+            "template": 2280,
+            "click_point": 24,
+            "click_template": 24,
+            "wait_interruptible": 30,
+            "save_raw_evidence": 6,
+            "save_global": 1
+          },
+          "current": {
+            "atomic_json": 43,
+            "save_account": 42,
+            "switch_account": 12,
+            "recognition": 3678,
+            "capture": 156,
+            "template": 2178,
+            "click_point": 24,
+            "click_template": 24,
+            "wait_interruptible": 24,
+            "save_raw_evidence": 6,
+            "save_global": 1
+          }
+        },
+        "work_speedup": 24.807304537911026,
+        "with_virtual_wait_speedup": 2.7731649821414606
+      },
+      "scrolling": {
+        "frames": {
+          "main": 78,
+          "mail": 36,
+          "welfare": 42
+        },
+        "actions": 24,
+        "events_without_waits": 133,
+        "trace_sha256": "b8e5418bc242025fc6bd716bd7017c4b157e5b8121a19f6967632cd981672b1c",
+        "work_samples_s": {
+          "baseline": [
+            12.370961,
+            12.384282,
+            12.400669
+          ],
+          "prior": [
+            10.53963,
+            10.54194,
+            10.538777
+          ],
+          "current": [
+            0.506805,
+            0.505413,
+            0.502351
+          ]
+        },
+        "median_work_s": {
+          "baseline": 12.384282,
+          "prior": 10.53963,
+          "current": 0.505413
+        },
+        "schedules": {
+          "baseline": {
+            "events_with_waits": 163,
+            "virtual_wait_s": 9.0,
+            "mail_sample_offsets_s": [
+              0.3,
+              0.6,
+              0.9
+            ],
+            "mail_close_checks_s": 1.2,
+            "raw_trace_sha256": "f969b71241616655e0a764f261505ccd815ddf585c71d2a898c62b13ea60dd2b"
+          },
+          "prior": {
+            "events_with_waits": 163,
+            "virtual_wait_s": 9.0,
+            "mail_sample_offsets_s": [
+              0.3,
+              0.6,
+              0.9
+            ],
+            "mail_close_checks_s": 1.2,
+            "raw_trace_sha256": "f969b71241616655e0a764f261505ccd815ddf585c71d2a898c62b13ea60dd2b"
+          },
+          "current": {
+            "events_with_waits": 157,
+            "virtual_wait_s": 7.2,
+            "mail_sample_offsets_s": [
+              0.3,
+              0.6,
+              0.9
+            ],
+            "mail_close_checks_s": 0.9,
+            "raw_trace_sha256": "34d69569b7a4cc64072723f7d037360081474eb20ad1cdffd0249108b7459ed7"
+          }
+        },
+        "median_with_virtual_wait_s": {
+          "baseline": 21.384282,
+          "prior": 19.53963,
+          "current": 7.705413
+        },
+        "meter_counts": {
+          "baseline": {
+            "atomic_json": 43,
+            "save_account": 42,
+            "switch_account": 12,
+            "recognition": 3738,
+            "capture": 156,
+            "template": 2280,
+            "click_point": 24,
+            "click_template": 24,
+            "wait_interruptible": 30,
+            "save_raw_evidence": 6,
+            "save_global": 1
+          },
+          "prior": {
+            "atomic_json": 43,
+            "save_account": 42,
+            "switch_account": 12,
+            "recognition": 3678,
+            "capture": 156,
+            "template": 2280,
+            "click_point": 24,
+            "click_template": 24,
+            "wait_interruptible": 30,
+            "save_raw_evidence": 6,
+            "save_global": 1
+          },
+          "current": {
+            "atomic_json": 43,
+            "save_account": 42,
+            "switch_account": 12,
+            "recognition": 3678,
+            "capture": 156,
+            "template": 2178,
+            "click_point": 24,
+            "click_template": 24,
+            "wait_interruptible": 24,
+            "save_raw_evidence": 6,
+            "save_global": 1
+          }
+        },
+        "work_speedup": 24.50329136765378,
+        "with_virtual_wait_speedup": 2.7752285309041835
+      }
+    }
+  },
+  "team": {
+    "engine": "team",
+    "metered": true,
+    "accounts": 6,
+    "rounds": 3,
+    "scenarios": {
+      "stationary": {
+        "frames": {
+          "main": 78,
+          "mail": 36,
+          "welfare": 42
+        },
+        "actions": 24,
+        "events_without_waits": 133,
+        "trace_sha256": "b8e5418bc242025fc6bd716bd7017c4b157e5b8121a19f6967632cd981672b1c",
+        "work_samples_s": {
+          "baseline": [
+            11.701036,
+            11.673312,
+            11.695686
+          ],
+          "prior": [
+            4.252982,
+            4.242489,
+            4.259654
+          ],
+          "current": [
+            0.363286,
+            0.356667,
+            0.358146
+          ]
+        },
+        "median_work_s": {
+          "baseline": 11.695686,
+          "prior": 4.252982,
+          "current": 0.358146
+        },
+        "schedules": {
+          "baseline": {
+            "events_with_waits": 163,
+            "virtual_wait_s": 9.0,
+            "mail_sample_offsets_s": [
+              0.3,
+              0.6,
+              0.9
+            ],
+            "mail_close_checks_s": 1.2,
+            "raw_trace_sha256": "f969b71241616655e0a764f261505ccd815ddf585c71d2a898c62b13ea60dd2b"
+          },
+          "prior": {
+            "events_with_waits": 163,
+            "virtual_wait_s": 9.0,
+            "mail_sample_offsets_s": [
+              0.3,
+              0.6,
+              0.9
+            ],
+            "mail_close_checks_s": 1.2,
+            "raw_trace_sha256": "f969b71241616655e0a764f261505ccd815ddf585c71d2a898c62b13ea60dd2b"
+          },
+          "current": {
+            "events_with_waits": 157,
+            "virtual_wait_s": 7.2,
+            "mail_sample_offsets_s": [
+              0.3,
+              0.6,
+              0.9
+            ],
+            "mail_close_checks_s": 0.9,
+            "raw_trace_sha256": "34d69569b7a4cc64072723f7d037360081474eb20ad1cdffd0249108b7459ed7"
+          }
+        },
+        "median_with_virtual_wait_s": {
+          "baseline": 20.695686,
+          "prior": 13.252982,
+          "current": 7.558146
+        },
+        "meter_counts": {
+          "baseline": {
+            "atomic_json": 43,
+            "save_account": 42,
+            "switch_account": 12,
+            "recognition": 4056,
+            "capture": 156,
+            "template": 2352,
+            "click_point": 24,
+            "click_template": 24,
+            "wait_interruptible": 30,
+            "save_raw_evidence": 6,
+            "save_global": 1
+          },
+          "prior": {
+            "atomic_json": 43,
+            "save_account": 42,
+            "switch_account": 12,
+            "recognition": 3996,
+            "capture": 156,
+            "template": 2352,
+            "click_point": 24,
+            "click_template": 24,
+            "wait_interruptible": 30,
+            "save_raw_evidence": 6,
+            "save_global": 1
+          },
+          "current": {
+            "atomic_json": 43,
+            "save_account": 42,
+            "switch_account": 12,
+            "recognition": 3780,
+            "capture": 156,
+            "template": 2250,
+            "click_point": 24,
+            "click_template": 24,
+            "wait_interruptible": 24,
+            "save_raw_evidence": 6,
+            "save_global": 1
+          }
+        },
+        "work_speedup": 32.65619607646044,
+        "with_virtual_wait_speedup": 2.738196113173786
+      },
+      "changing": {
+        "frames": {
+          "main": 78,
+          "mail": 36,
+          "welfare": 42
+        },
+        "actions": 24,
+        "events_without_waits": 133,
+        "trace_sha256": "b8e5418bc242025fc6bd716bd7017c4b157e5b8121a19f6967632cd981672b1c",
+        "work_samples_s": {
+          "baseline": [
+            11.699317,
+            11.708236,
+            11.699937
+          ],
+          "prior": [
+            9.791373,
+            9.794512,
+            9.795296
+          ],
+          "current": [
+            0.544208,
+            0.544154,
+            0.542188
+          ]
+        },
+        "median_work_s": {
+          "baseline": 11.699937,
+          "prior": 9.794512,
+          "current": 0.544154
+        },
+        "schedules": {
+          "baseline": {
+            "events_with_waits": 163,
+            "virtual_wait_s": 9.0,
+            "mail_sample_offsets_s": [
+              0.3,
+              0.6,
+              0.9
+            ],
+            "mail_close_checks_s": 1.2,
+            "raw_trace_sha256": "f969b71241616655e0a764f261505ccd815ddf585c71d2a898c62b13ea60dd2b"
+          },
+          "prior": {
+            "events_with_waits": 163,
+            "virtual_wait_s": 9.0,
+            "mail_sample_offsets_s": [
+              0.3,
+              0.6,
+              0.9
+            ],
+            "mail_close_checks_s": 1.2,
+            "raw_trace_sha256": "f969b71241616655e0a764f261505ccd815ddf585c71d2a898c62b13ea60dd2b"
+          },
+          "current": {
+            "events_with_waits": 157,
+            "virtual_wait_s": 7.2,
+            "mail_sample_offsets_s": [
+              0.3,
+              0.6,
+              0.9
+            ],
+            "mail_close_checks_s": 0.9,
+            "raw_trace_sha256": "34d69569b7a4cc64072723f7d037360081474eb20ad1cdffd0249108b7459ed7"
+          }
+        },
+        "median_with_virtual_wait_s": {
+          "baseline": 20.699937,
+          "prior": 18.794512,
+          "current": 7.744154
+        },
+        "meter_counts": {
+          "baseline": {
+            "atomic_json": 43,
+            "save_account": 42,
+            "switch_account": 12,
+            "recognition": 4056,
+            "capture": 156,
+            "template": 2352,
+            "click_point": 24,
+            "click_template": 24,
+            "wait_interruptible": 30,
+            "save_raw_evidence": 6,
+            "save_global": 1
+          },
+          "prior": {
+            "atomic_json": 43,
+            "save_account": 42,
+            "switch_account": 12,
+            "recognition": 3996,
+            "capture": 156,
+            "template": 2352,
+            "click_point": 24,
+            "click_template": 24,
+            "wait_interruptible": 30,
+            "save_raw_evidence": 6,
+            "save_global": 1
+          },
+          "current": {
+            "atomic_json": 43,
+            "save_account": 42,
+            "switch_account": 12,
+            "recognition": 3780,
+            "capture": 156,
+            "template": 2250,
+            "click_point": 24,
+            "click_template": 24,
+            "wait_interruptible": 24,
+            "save_raw_evidence": 6,
+            "save_global": 1
+          }
+        },
+        "work_speedup": 21.501150409626685,
+        "with_virtual_wait_speedup": 2.6729758989813477
+      },
+      "scrolling": {
+        "frames": {
+          "main": 78,
+          "mail": 36,
+          "welfare": 42
+        },
+        "actions": 24,
+        "events_without_waits": 133,
+        "trace_sha256": "b8e5418bc242025fc6bd716bd7017c4b157e5b8121a19f6967632cd981672b1c",
+        "work_samples_s": {
+          "baseline": [
+            11.69075,
+            11.709529,
+            11.71764
+          ],
+          "prior": [
+            9.882917,
+            9.907134,
+            9.889672
+          ],
+          "current": [
+            0.552715,
+            0.556952,
+            0.55269
+          ]
+        },
+        "median_work_s": {
+          "baseline": 11.709529,
+          "prior": 9.889672,
+          "current": 0.552715
+        },
+        "schedules": {
+          "baseline": {
+            "events_with_waits": 163,
+            "virtual_wait_s": 9.0,
+            "mail_sample_offsets_s": [
+              0.3,
+              0.6,
+              0.9
+            ],
+            "mail_close_checks_s": 1.2,
+            "raw_trace_sha256": "f969b71241616655e0a764f261505ccd815ddf585c71d2a898c62b13ea60dd2b"
+          },
+          "prior": {
+            "events_with_waits": 163,
+            "virtual_wait_s": 9.0,
+            "mail_sample_offsets_s": [
+              0.3,
+              0.6,
+              0.9
+            ],
+            "mail_close_checks_s": 1.2,
+            "raw_trace_sha256": "f969b71241616655e0a764f261505ccd815ddf585c71d2a898c62b13ea60dd2b"
+          },
+          "current": {
+            "events_with_waits": 157,
+            "virtual_wait_s": 7.2,
+            "mail_sample_offsets_s": [
+              0.3,
+              0.6,
+              0.9
+            ],
+            "mail_close_checks_s": 0.9,
+            "raw_trace_sha256": "34d69569b7a4cc64072723f7d037360081474eb20ad1cdffd0249108b7459ed7"
+          }
+        },
+        "median_with_virtual_wait_s": {
+          "baseline": 20.709529,
+          "prior": 18.889672,
+          "current": 7.752715
+        },
+        "meter_counts": {
+          "baseline": {
+            "atomic_json": 43,
+            "save_account": 42,
+            "switch_account": 12,
+            "recognition": 4056,
+            "capture": 156,
+            "template": 2352,
+            "click_point": 24,
+            "click_template": 24,
+            "wait_interruptible": 30,
+            "save_raw_evidence": 6,
+            "save_global": 1
+          },
+          "prior": {
+            "atomic_json": 43,
+            "save_account": 42,
+            "switch_account": 12,
+            "recognition": 3996,
+            "capture": 156,
+            "template": 2352,
+            "click_point": 24,
+            "click_template": 24,
+            "wait_interruptible": 30,
+            "save_raw_evidence": 6,
+            "save_global": 1
+          },
+          "current": {
+            "atomic_json": 43,
+            "save_account": 42,
+            "switch_account": 12,
+            "recognition": 3780,
+            "capture": 156,
+            "template": 2250,
+            "click_point": 24,
+            "click_template": 24,
+            "wait_interruptible": 24,
+            "save_raw_evidence": 6,
+            "save_global": 1
+          }
+        },
+        "work_speedup": 21.185473526139152,
+        "with_virtual_wait_speedup": 2.67126148710484
+      }
+    }
+  },
+  "pipeline": {
+    "engine": "pipeline",
+    "metered": true,
+    "accounts": 6,
+    "rounds": 3,
+    "scenarios": {
+      "stationary": {
+        "frames": {
+          "main": 78,
+          "mail": 36,
+          "welfare": 42
+        },
+        "actions": 24,
+        "events_without_waits": 133,
+        "trace_sha256": "b8e5418bc242025fc6bd716bd7017c4b157e5b8121a19f6967632cd981672b1c",
+        "work_samples_s": {
+          "baseline": [
+            12.927046,
+            12.901286,
+            12.94385
+          ],
+          "prior": [
+            4.881714,
+            4.879781,
+            4.895073
+          ],
+          "current": [
+            0.385295,
+            0.379421,
+            0.379425
+          ]
+        },
+        "median_work_s": {
+          "baseline": 12.927046,
+          "prior": 4.881714,
+          "current": 0.379425
+        },
+        "schedules": {
+          "baseline": {
+            "events_with_waits": 163,
+            "virtual_wait_s": 9.0,
+            "mail_sample_offsets_s": [
+              0.3,
+              0.6,
+              0.9
+            ],
+            "mail_close_checks_s": 1.2,
+            "raw_trace_sha256": "f969b71241616655e0a764f261505ccd815ddf585c71d2a898c62b13ea60dd2b"
+          },
+          "prior": {
+            "events_with_waits": 163,
+            "virtual_wait_s": 9.0,
+            "mail_sample_offsets_s": [
+              0.3,
+              0.6,
+              0.9
+            ],
+            "mail_close_checks_s": 1.2,
+            "raw_trace_sha256": "f969b71241616655e0a764f261505ccd815ddf585c71d2a898c62b13ea60dd2b"
+          },
+          "current": {
+            "events_with_waits": 157,
+            "virtual_wait_s": 7.2,
+            "mail_sample_offsets_s": [
+              0.3,
+              0.6,
+              0.9
+            ],
+            "mail_close_checks_s": 0.9,
+            "raw_trace_sha256": "34d69569b7a4cc64072723f7d037360081474eb20ad1cdffd0249108b7459ed7"
+          }
+        },
+        "median_with_virtual_wait_s": {
+          "baseline": 21.927046,
+          "prior": 13.881714,
+          "current": 7.579425
+        },
+        "meter_counts": {
+          "baseline": {
+            "atomic_json": 43,
+            "save_account": 42,
+            "switch_account": 12,
+            "recognition": 4182,
+            "capture": 156,
+            "template": 2352,
+            "click_point": 24,
+            "click_template": 24,
+            "wait_interruptible": 30,
+            "save_raw_evidence": 6,
+            "save_global": 1
+          },
+          "prior": {
+            "atomic_json": 43,
+            "save_account": 42,
+            "switch_account": 12,
+            "recognition": 4122,
+            "capture": 156,
+            "template": 2352,
+            "click_point": 24,
+            "click_template": 24,
+            "wait_interruptible": 30,
+            "save_raw_evidence": 6,
+            "save_global": 1
+          },
+          "current": {
+            "atomic_json": 43,
+            "save_account": 42,
+            "switch_account": 12,
+            "recognition": 3906,
+            "capture": 156,
+            "template": 2250,
+            "click_point": 24,
+            "click_template": 24,
+            "wait_interruptible": 24,
+            "save_raw_evidence": 6,
+            "save_global": 1
+          }
+        },
+        "work_speedup": 34.07009553930289,
+        "with_virtual_wait_speedup": 2.8929695854236965
+      },
+      "changing": {
+        "frames": {
+          "main": 78,
+          "mail": 36,
+          "welfare": 42
+        },
+        "actions": 24,
+        "events_without_waits": 133,
+        "trace_sha256": "b8e5418bc242025fc6bd716bd7017c4b157e5b8121a19f6967632cd981672b1c",
+        "work_samples_s": {
+          "baseline": [
+            12.926529,
+            12.931038,
+            12.942769
+          ],
+          "prior": [
+            10.897301,
+            10.906779,
+            10.893767
+          ],
+          "current": [
+            0.578201,
+            0.57719,
+            0.594036
+          ]
+        },
+        "median_work_s": {
+          "baseline": 12.931038,
+          "prior": 10.897301,
+          "current": 0.578201
+        },
+        "schedules": {
+          "baseline": {
+            "events_with_waits": 163,
+            "virtual_wait_s": 9.0,
+            "mail_sample_offsets_s": [
+              0.3,
+              0.6,
+              0.9
+            ],
+            "mail_close_checks_s": 1.2,
+            "raw_trace_sha256": "f969b71241616655e0a764f261505ccd815ddf585c71d2a898c62b13ea60dd2b"
+          },
+          "prior": {
+            "events_with_waits": 163,
+            "virtual_wait_s": 9.0,
+            "mail_sample_offsets_s": [
+              0.3,
+              0.6,
+              0.9
+            ],
+            "mail_close_checks_s": 1.2,
+            "raw_trace_sha256": "f969b71241616655e0a764f261505ccd815ddf585c71d2a898c62b13ea60dd2b"
+          },
+          "current": {
+            "events_with_waits": 157,
+            "virtual_wait_s": 7.2,
+            "mail_sample_offsets_s": [
+              0.3,
+              0.6,
+              0.9
+            ],
+            "mail_close_checks_s": 0.9,
+            "raw_trace_sha256": "34d69569b7a4cc64072723f7d037360081474eb20ad1cdffd0249108b7459ed7"
+          }
+        },
+        "median_with_virtual_wait_s": {
+          "baseline": 21.931038,
+          "prior": 19.897301,
+          "current": 7.778201
+        },
+        "meter_counts": {
+          "baseline": {
+            "atomic_json": 43,
+            "save_account": 42,
+            "switch_account": 12,
+            "recognition": 4182,
+            "capture": 156,
+            "template": 2352,
+            "click_point": 24,
+            "click_template": 24,
+            "wait_interruptible": 30,
+            "save_raw_evidence": 6,
+            "save_global": 1
+          },
+          "prior": {
+            "atomic_json": 43,
+            "save_account": 42,
+            "switch_account": 12,
+            "recognition": 4122,
+            "capture": 156,
+            "template": 2352,
+            "click_point": 24,
+            "click_template": 24,
+            "wait_interruptible": 30,
+            "save_raw_evidence": 6,
+            "save_global": 1
+          },
+          "current": {
+            "atomic_json": 43,
+            "save_account": 42,
+            "switch_account": 12,
+            "recognition": 3906,
+            "capture": 156,
+            "template": 2250,
+            "click_point": 24,
+            "click_template": 24,
+            "wait_interruptible": 24,
+            "save_raw_evidence": 6,
+            "save_global": 1
+          }
+        },
+        "work_speedup": 22.364260871219525,
+        "with_virtual_wait_speedup": 2.8195514618354554
+      },
+      "scrolling": {
+        "frames": {
+          "main": 78,
+          "mail": 36,
+          "welfare": 42
+        },
+        "actions": 24,
+        "events_without_waits": 133,
+        "trace_sha256": "b8e5418bc242025fc6bd716bd7017c4b157e5b8121a19f6967632cd981672b1c",
+        "work_samples_s": {
+          "baseline": [
+            12.908624,
+            12.932984,
+            12.900567
+          ],
+          "prior": [
+            10.980935,
+            11.042515,
+            10.989467
+          ],
+          "current": [
+            0.588409,
+            0.584305,
+            0.587828
+          ]
+        },
+        "median_work_s": {
+          "baseline": 12.908624,
+          "prior": 10.989467,
+          "current": 0.587828
+        },
+        "schedules": {
+          "baseline": {
+            "events_with_waits": 163,
+            "virtual_wait_s": 9.0,
+            "mail_sample_offsets_s": [
+              0.3,
+              0.6,
+              0.9
+            ],
+            "mail_close_checks_s": 1.2,
+            "raw_trace_sha256": "f969b71241616655e0a764f261505ccd815ddf585c71d2a898c62b13ea60dd2b"
+          },
+          "prior": {
+            "events_with_waits": 163,
+            "virtual_wait_s": 9.0,
+            "mail_sample_offsets_s": [
+              0.3,
+              0.6,
+              0.9
+            ],
+            "mail_close_checks_s": 1.2,
+            "raw_trace_sha256": "f969b71241616655e0a764f261505ccd815ddf585c71d2a898c62b13ea60dd2b"
+          },
+          "current": {
+            "events_with_waits": 157,
+            "virtual_wait_s": 7.2,
+            "mail_sample_offsets_s": [
+              0.3,
+              0.6,
+              0.9
+            ],
+            "mail_close_checks_s": 0.9,
+            "raw_trace_sha256": "34d69569b7a4cc64072723f7d037360081474eb20ad1cdffd0249108b7459ed7"
+          }
+        },
+        "median_with_virtual_wait_s": {
+          "baseline": 21.908624,
+          "prior": 19.989467,
+          "current": 7.787828
+        },
+        "meter_counts": {
+          "baseline": {
+            "atomic_json": 43,
+            "save_account": 42,
+            "switch_account": 12,
+            "recognition": 4182,
+            "capture": 156,
+            "template": 2352,
+            "click_point": 24,
+            "click_template": 24,
+            "wait_interruptible": 30,
+            "save_raw_evidence": 6,
+            "save_global": 1
+          },
+          "prior": {
+            "atomic_json": 43,
+            "save_account": 42,
+            "switch_account": 12,
+            "recognition": 4122,
+            "capture": 156,
+            "template": 2352,
+            "click_point": 24,
+            "click_template": 24,
+            "wait_interruptible": 30,
+            "save_raw_evidence": 6,
+            "save_global": 1
+          },
+          "current": {
+            "atomic_json": 43,
+            "save_account": 42,
+            "switch_account": 12,
+            "recognition": 3906,
+            "capture": 156,
+            "template": 2250,
+            "click_point": 24,
+            "click_template": 24,
+            "wait_interruptible": 24,
+            "save_raw_evidence": 6,
+            "save_global": 1
+          }
+        },
+        "work_speedup": 21.959865811087596,
+        "with_virtual_wait_speedup": 2.8131879646032245
+      }
+    }
+  },
+  "resume": {
+    "engine": "resume",
+    "metered": true,
+    "accounts": 6,
+    "rounds": 3,
+    "scenarios": {
+      "stationary": {
+        "frames": {
+          "main": 204,
+          "mail": 36,
+          "welfare": 42
+        },
+        "actions": 30,
+        "events_without_waits": 202,
+        "trace_sha256": "0444aaec9c9e38a4214b7aa3295bccc8f503aad4767a260c0220d726c1ed6bba",
+        "work_samples_s": {
+          "baseline": [
+            20.561077,
+            20.497977,
+            20.486089
+          ],
+          "prior": [
+            5.75686,
+            5.725855,
+            5.755998
+          ],
+          "current": [
+            0.539885,
+            0.529719,
+            0.536213
+          ]
+        },
+        "median_work_s": {
+          "baseline": 20.497977,
+          "prior": 5.755998,
+          "current": 0.536213
+        },
+        "schedules": {
+          "baseline": {
+            "events_with_waits": 311,
+            "virtual_wait_s": 50.0,
+            "mail_sample_offsets_s": [
+              0.3,
+              0.6,
+              0.9
+            ],
+            "mail_close_checks_s": 1.2,
+            "raw_trace_sha256": "85c9327502c034a0e26ad7289ff1479ce2db5e40bc0deb5ce00adb61de052d81"
+          },
+          "prior": {
+            "events_with_waits": 311,
+            "virtual_wait_s": 50.0,
+            "mail_sample_offsets_s": [
+              0.3,
+              0.6,
+              0.9
+            ],
+            "mail_close_checks_s": 1.2,
+            "raw_trace_sha256": "85c9327502c034a0e26ad7289ff1479ce2db5e40bc0deb5ce00adb61de052d81"
+          },
+          "current": {
+            "events_with_waits": 305,
+            "virtual_wait_s": 48.2,
+            "mail_sample_offsets_s": [
+              0.3,
+              0.6,
+              0.9
+            ],
+            "mail_close_checks_s": 0.9,
+            "raw_trace_sha256": "9462e537925948245340f7780c5488848dff4e474a20341de76a18f6b5f1b5d0"
+          }
+        },
+        "median_with_virtual_wait_s": {
+          "baseline": 70.497977,
+          "prior": 55.755998,
+          "current": 48.736213
+        },
+        "meter_counts": {
+          "baseline": {
+            "switch_account": 36,
+            "recognition": 6828,
+            "capture": 282,
+            "wait_interruptible": 109,
+            "atomic_json": 85,
+            "save_account": 78,
+            "template": 4338,
+            "save_raw_evidence": 18,
+            "click_point": 30,
+            "click_template": 30,
+            "save_global": 7
+          },
+          "prior": {
+            "switch_account": 36,
+            "recognition": 6720,
+            "capture": 282,
+            "wait_interruptible": 109,
+            "atomic_json": 85,
+            "save_account": 78,
+            "template": 4338,
+            "save_raw_evidence": 18,
+            "click_point": 30,
+            "click_template": 30,
+            "save_global": 7
+          },
+          "current": {
+            "switch_account": 36,
+            "recognition": 6720,
+            "capture": 282,
+            "wait_interruptible": 103,
+            "atomic_json": 85,
+            "save_account": 78,
+            "template": 4182,
+            "save_raw_evidence": 18,
+            "click_point": 30,
+            "click_template": 30,
+            "save_global": 7
+          }
+        },
+        "work_speedup": 38.227303329087505,
+        "with_virtual_wait_speedup": 1.4465214398172466
+      },
+      "changing": {
+        "frames": {
+          "main": 204,
+          "mail": 36,
+          "welfare": 42
+        },
+        "actions": 30,
+        "events_without_waits": 202,
+        "trace_sha256": "0444aaec9c9e38a4214b7aa3295bccc8f503aad4767a260c0220d726c1ed6bba",
+        "work_samples_s": {
+          "baseline": [
+            20.541061,
+            20.769048,
+            21.07325
+          ],
+          "prior": [
+            17.366372,
+            17.650039,
+            17.48288
+          ],
+          "current": [
+            0.889962,
+            0.877468,
+            0.892732
+          ]
+        },
+        "median_work_s": {
+          "baseline": 20.769048,
+          "prior": 17.48288,
+          "current": 0.889962
+        },
+        "schedules": {
+          "baseline": {
+            "events_with_waits": 311,
+            "virtual_wait_s": 50.0,
+            "mail_sample_offsets_s": [
+              0.3,
+              0.6,
+              0.9
+            ],
+            "mail_close_checks_s": 1.2,
+            "raw_trace_sha256": "85c9327502c034a0e26ad7289ff1479ce2db5e40bc0deb5ce00adb61de052d81"
+          },
+          "prior": {
+            "events_with_waits": 311,
+            "virtual_wait_s": 50.0,
+            "mail_sample_offsets_s": [
+              0.3,
+              0.6,
+              0.9
+            ],
+            "mail_close_checks_s": 1.2,
+            "raw_trace_sha256": "85c9327502c034a0e26ad7289ff1479ce2db5e40bc0deb5ce00adb61de052d81"
+          },
+          "current": {
+            "events_with_waits": 305,
+            "virtual_wait_s": 48.2,
+            "mail_sample_offsets_s": [
+              0.3,
+              0.6,
+              0.9
+            ],
+            "mail_close_checks_s": 0.9,
+            "raw_trace_sha256": "9462e537925948245340f7780c5488848dff4e474a20341de76a18f6b5f1b5d0"
+          }
+        },
+        "median_with_virtual_wait_s": {
+          "baseline": 70.769048,
+          "prior": 67.48288,
+          "current": 49.089962
+        },
+        "meter_counts": {
+          "baseline": {
+            "switch_account": 36,
+            "recognition": 6828,
+            "capture": 282,
+            "wait_interruptible": 109,
+            "atomic_json": 85,
+            "save_account": 78,
+            "template": 4338,
+            "save_raw_evidence": 18,
+            "click_point": 30,
+            "click_template": 30,
+            "save_global": 7
+          },
+          "prior": {
+            "switch_account": 36,
+            "recognition": 6720,
+            "capture": 282,
+            "wait_interruptible": 109,
+            "atomic_json": 85,
+            "save_account": 78,
+            "template": 4338,
+            "save_raw_evidence": 18,
+            "click_point": 30,
+            "click_template": 30,
+            "save_global": 7
+          },
+          "current": {
+            "switch_account": 36,
+            "recognition": 6720,
+            "capture": 282,
+            "wait_interruptible": 103,
+            "atomic_json": 85,
+            "save_account": 78,
+            "template": 4182,
+            "save_raw_evidence": 18,
+            "click_point": 30,
+            "click_template": 30,
+            "save_global": 7
+          }
+        },
+        "work_speedup": 23.337005400230574,
+        "with_virtual_wait_speedup": 1.4416195310968054
+      },
+      "scrolling": {
+        "frames": {
+          "main": 204,
+          "mail": 36,
+          "welfare": 42
+        },
+        "actions": 30,
+        "events_without_waits": 202,
+        "trace_sha256": "0444aaec9c9e38a4214b7aa3295bccc8f503aad4767a260c0220d726c1ed6bba",
+        "work_samples_s": {
+          "baseline": [
+            20.589725,
+            20.561471,
+            20.517182
+          ],
+          "prior": [
+            17.388342,
+            17.440228,
+            17.376211
+          ],
+          "current": [
+            0.891952,
+            0.895554,
+            0.892649
+          ]
+        },
+        "median_work_s": {
+          "baseline": 20.561471,
+          "prior": 17.388342,
+          "current": 0.892649
+        },
+        "schedules": {
+          "baseline": {
+            "events_with_waits": 311,
+            "virtual_wait_s": 50.0,
+            "mail_sample_offsets_s": [
+              0.3,
+              0.6,
+              0.9
+            ],
+            "mail_close_checks_s": 1.2,
+            "raw_trace_sha256": "85c9327502c034a0e26ad7289ff1479ce2db5e40bc0deb5ce00adb61de052d81"
+          },
+          "prior": {
+            "events_with_waits": 311,
+            "virtual_wait_s": 50.0,
+            "mail_sample_offsets_s": [
+              0.3,
+              0.6,
+              0.9
+            ],
+            "mail_close_checks_s": 1.2,
+            "raw_trace_sha256": "85c9327502c034a0e26ad7289ff1479ce2db5e40bc0deb5ce00adb61de052d81"
+          },
+          "current": {
+            "events_with_waits": 305,
+            "virtual_wait_s": 48.2,
+            "mail_sample_offsets_s": [
+              0.3,
+              0.6,
+              0.9
+            ],
+            "mail_close_checks_s": 0.9,
+            "raw_trace_sha256": "9462e537925948245340f7780c5488848dff4e474a20341de76a18f6b5f1b5d0"
+          }
+        },
+        "median_with_virtual_wait_s": {
+          "baseline": 70.561471,
+          "prior": 67.388342,
+          "current": 49.092649
+        },
+        "meter_counts": {
+          "baseline": {
+            "switch_account": 36,
+            "recognition": 6828,
+            "capture": 282,
+            "wait_interruptible": 109,
+            "atomic_json": 85,
+            "save_account": 78,
+            "template": 4338,
+            "save_raw_evidence": 18,
+            "click_point": 30,
+            "click_template": 30,
+            "save_global": 7
+          },
+          "prior": {
+            "switch_account": 36,
+            "recognition": 6720,
+            "capture": 282,
+            "wait_interruptible": 109,
+            "atomic_json": 85,
+            "save_account": 78,
+            "template": 4338,
+            "save_raw_evidence": 18,
+            "click_point": 30,
+            "click_template": 30,
+            "save_global": 7
+          },
+          "current": {
+            "switch_account": 36,
+            "recognition": 6720,
+            "capture": 282,
+            "wait_interruptible": 103,
+            "atomic_json": 85,
+            "save_account": 78,
+            "template": 4182,
+            "save_raw_evidence": 18,
+            "click_point": 30,
+            "click_template": 30,
+            "save_global": 7
+          }
+        },
+        "work_speedup": 23.034217256726887,
+        "with_virtual_wait_speedup": 1.4373123560718835
+      }
+    }
+  }
+}

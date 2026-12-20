@@ -1,0 +1,362 @@
+{
+  "accounts": 6,
+  "rounds": 3,
+  "scenarios": {
+    "stationary": {
+      "frames": 396,
+      "actions": 60,
+      "intents": 24,
+      "receipts": 12,
+      "wait_calls": 96,
+      "virtual_wait_s": 33.6,
+      "events": 457,
+      "trace_sha256": "f6bfe030a4fecd3fa43fa158510e9d81ece707371e0d8e57efd199808a1b3082",
+      "work_samples_s": {
+        "baseline": [
+          30.90448,
+          30.955407,
+          30.855054
+        ],
+        "prior": [
+          9.675793,
+          9.639368,
+          9.714546
+        ],
+        "current": [
+          1.090276,
+          1.05886,
+          1.077688
+        ]
+      },
+      "median_work_s": {
+        "baseline": 30.90448,
+        "prior": 9.675793,
+        "current": 1.077688
+      },
+      "median_with_virtual_wait_s": {
+        "baseline": 64.50448,
+        "prior": 43.275793,
+        "current": 34.677688
+      },
+      "work_speedup": 28.67664852907335,
+      "with_virtual_wait_speedup": 1.8601147804317288
+    },
+    "changing": {
+      "frames": 396,
+      "actions": 60,
+      "intents": 24,
+      "receipts": 12,
+      "wait_calls": 96,
+      "virtual_wait_s": 33.6,
+      "events": 457,
+      "trace_sha256": "d1a4dd46e3125e65a0710a056b7d1e0ecd5f38ca21ae967bccf4f2485da5c2a6",
+      "work_samples_s": {
+        "baseline": [
+          30.954696,
+          30.889772,
+          30.898777
+        ],
+        "prior": [
+          25.982651,
+          26.009218,
+          25.953857
+        ],
+        "current": [
+          1.515905,
+          1.495967,
+          1.493082
+        ]
+      },
+      "median_work_s": {
+        "baseline": 30.898777,
+        "prior": 25.982651,
+        "current": 1.495967
+      },
+      "median_with_virtual_wait_s": {
+        "baseline": 64.498777,
+        "prior": 59.582651,
+        "current": 35.095967
+      },
+      "work_speedup": 20.654718319321212,
+      "with_virtual_wait_speedup": 1.8377831561102163
+    },
+    "scrolling": {
+      "frames": 396,
+      "actions": 60,
+      "intents": 24,
+      "receipts": 12,
+      "wait_calls": 96,
+      "virtual_wait_s": 33.6,
+      "events": 457,
+      "trace_sha256": "f9cf188594beecd9ade9c25ce82895eb2a0fec176a0fe726979a1e6814ff31d3",
+      "work_samples_s": {
+        "baseline": [
+          30.959386,
+          30.896142,
+          30.985814
+        ],
+        "prior": [
+          26.10943,
+          26.124841,
+          26.129517
+        ],
+        "current": [
+          1.528718,
+          1.511908,
+          1.543097
+        ]
+      },
+      "median_work_s": {
+        "baseline": 30.959386,
+        "prior": 26.124841,
+        "current": 1.528718
+      },
+      "median_with_virtual_wait_s": {
+        "baseline": 64.559386,
+        "prior": 59.724841,
+        "current": 35.128718
+      },
+      "work_speedup": 20.251862017716803,
+      "with_virtual_wait_speedup": 1.8377951054177384
+    }
+  },
+  "interruptions": {
+    "baseline": [
+      {
+        "cut": "mail_claim_all_network_1",
+        "observation": "stamp",
+        "status": "done",
+        "result": 0,
+        "complete": true,
+        "new_claims": [
+          "welfare_claim_1",
+          "welfare_claim_2",
+          "welfare_claim_3"
+        ]
+      },
+      {
+        "cut": "mail_claim_all_network_1",
+        "observation": "empty",
+        "status": "pending",
+        "result": 0,
+        "complete": true,
+        "new_claims": [
+          "welfare_claim_1",
+          "welfare_claim_2",
+          "welfare_claim_3"
+        ]
+      },
+      {
+        "cut": "welfare_claim_1",
+        "observation": "claimed",
+        "status": "done",
+        "result": 0,
+        "complete": true,
+        "new_claims": [
+          "welfare_claim_2",
+          "welfare_claim_3"
+        ]
+      },
+      {
+        "cut": "welfare_claim_1",
+        "observation": "uncertain",
+        "status": "pending",
+        "result": 2,
+        "complete": false,
+        "new_claims": []
+      },
+      {
+        "cut": "welfare_claim_2",
+        "observation": "claimed",
+        "status": "done",
+        "result": 0,
+        "complete": true,
+        "new_claims": [
+          "welfare_claim_3"
+        ]
+      },
+      {
+        "cut": "welfare_claim_2",
+        "observation": "uncertain",
+        "status": "pending",
+        "result": 2,
+        "complete": false,
+        "new_claims": []
+      },
+      {
+        "cut": "welfare_claim_3",
+        "observation": "claimed",
+        "status": "done",
+        "result": 0,
+        "complete": true,
+        "new_claims": []
+      },
+      {
+        "cut": "welfare_claim_3",
+        "observation": "uncertain",
+        "status": "pending",
+        "result": 2,
+        "complete": false,
+        "new_claims": []
+      }
+    ],
+    "prior": [
+      {
+        "cut": "mail_claim_all_network_1",
+        "observation": "stamp",
+        "status": "done",
+        "result": 0,
+        "complete": true,
+        "new_claims": [
+          "welfare_claim_1",
+          "welfare_claim_2",
+          "welfare_claim_3"
+        ]
+      },
+      {
+        "cut": "mail_claim_all_network_1",
+        "observation": "empty",
+        "status": "pending",
+        "result": 0,
+        "complete": true,
+        "new_claims": [
+          "welfare_claim_1",
+          "welfare_claim_2",
+          "welfare_claim_3"
+        ]
+      },
+      {
+        "cut": "welfare_claim_1",
+        "observation": "claimed",
+        "status": "done",
+        "result": 0,
+        "complete": true,
+        "new_claims": [
+          "welfare_claim_2",
+          "welfare_claim_3"
+        ]
+      },
+      {
+        "cut": "welfare_claim_1",
+        "observation": "uncertain",
+        "status": "pending",
+        "result": 2,
+        "complete": false,
+        "new_claims": []
+      },
+      {
+        "cut": "welfare_claim_2",
+        "observation": "claimed",
+        "status": "done",
+        "result": 0,
+        "complete": true,
+        "new_claims": [
+          "welfare_claim_3"
+        ]
+      },
+      {
+        "cut": "welfare_claim_2",
+        "observation": "uncertain",
+        "status": "pending",
+        "result": 2,
+        "complete": false,
+        "new_claims": []
+      },
+      {
+        "cut": "welfare_claim_3",
+        "observation": "claimed",
+        "status": "done",
+        "result": 0,
+        "complete": true,
+        "new_claims": []
+      },
+      {
+        "cut": "welfare_claim_3",
+        "observation": "uncertain",
+        "status": "pending",
+        "result": 2,
+        "complete": false,
+        "new_claims": []
+      }
+    ],
+    "current": [
+      {
+        "cut": "mail_claim_all_network_1",
+        "observation": "stamp",
+        "status": "done",
+        "result": 0,
+        "complete": true,
+        "new_claims": [
+          "welfare_claim_1",
+          "welfare_claim_2",
+          "welfare_claim_3"
+        ]
+      },
+      {
+        "cut": "mail_claim_all_network_1",
+        "observation": "empty",
+        "status": "pending",
+        "result": 2,
+        "complete": false,
+        "new_claims": [
+          "welfare_claim_1",
+          "welfare_claim_2",
+          "welfare_claim_3"
+        ]
+      },
+      {
+        "cut": "welfare_claim_1",
+        "observation": "claimed",
+        "status": "done",
+        "result": 0,
+        "complete": true,
+        "new_claims": [
+          "welfare_claim_2",
+          "welfare_claim_3"
+        ]
+      },
+      {
+        "cut": "welfare_claim_1",
+        "observation": "uncertain",
+        "status": "pending",
+        "result": 2,
+        "complete": false,
+        "new_claims": []
+      },
+      {
+        "cut": "welfare_claim_2",
+        "observation": "claimed",
+        "status": "done",
+        "result": 0,
+        "complete": true,
+        "new_claims": [
+          "welfare_claim_3"
+        ]
+      },
+      {
+        "cut": "welfare_claim_2",
+        "observation": "uncertain",
+        "status": "pending",
+        "result": 2,
+        "complete": false,
+        "new_claims": []
+      },
+      {
+        "cut": "welfare_claim_3",
+        "observation": "claimed",
+        "status": "done",
+        "result": 0,
+        "complete": true,
+        "new_claims": []
+      },
+      {
+        "cut": "welfare_claim_3",
+        "observation": "uncertain",
+        "status": "pending",
+        "result": 2,
+        "complete": false,
+        "new_claims": []
+      }
+    ]
+  }
+}
